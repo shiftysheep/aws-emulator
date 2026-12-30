@@ -1479,8 +1479,257 @@ async fn every_event_reports_the_branch_it_was_created_on() {
     }
 }
 
-/// A `BranchFilter` naming the default thread keeps exactly the events created without
-/// a `branch`, and the parent walk of a branch forked from one of them reaches it.
+/// RULE: a `Branch` that names a `rootEventId` forks at that event, so the event has to be
+/// one the actor's conversation holds; a root the container holds nothing for is refused with
+/// the modelled `ValidationException` and no event is stored.
+#[tokio::test]
+async fn a_branch_forks_only_at_an_event_the_container_holds() {
+    let router = emulator();
+    const SESSION: &str = "fork-points";
+
+    // The event every accepted fork below is rooted at.
+    let (status, root) = create_event(
+        &router,
+        MEMORY,
+        json!({
+            "actorId": "actor-1",
+            "sessionId": SESSION,
+            "eventTimestamp": 1_700_000_000,
+            "payload": [conversational("USER", "the fork point")],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "the fork point: expected HTTP 201, got {status} with {root:?}"
+    );
+    let root_id = root["event"]["eventId"]
+        .as_str()
+        .expect("the fork point reports its eventId")
+        .to_string();
+    // An event of ANOTHER actor, which this actor's conversation does not hold.
+    let (status, other) = create_event(
+        &router,
+        MEMORY,
+        json!({
+            "actorId": "actor-2",
+            "sessionId": SESSION,
+            "eventTimestamp": 1_700_000_000,
+            "payload": [conversational("USER", "another actor's turn")],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "the other actor's event: expected HTTP 201, got {status} with {other:?}"
+    );
+    let other_actors_id = other["event"]["eventId"]
+        .as_str()
+        .expect("that event reports its eventId")
+        .to_string();
+
+    // (case, the session the fork is written into, the rootEventId it names, whether it is
+    // served). The rows differ along WHERE the root resolves: the same session, another
+    // session of the same actor, another actor's session, an id of the modelled form that
+    // names nothing, and no root at all.
+    let rows: [(&str, &str, Option<&str>, bool); 5] = [
+        ("rooted in the same session", "fork-a", Some(&root_id), true),
+        (
+            "rooted in another session of the same actor",
+            "fork-b",
+            Some(&root_id),
+            true,
+        ),
+        (
+            "rooted at another actor's event",
+            "fork-c",
+            Some(&other_actors_id),
+            false,
+        ),
+        (
+            // `EventId` is `^[0-9]+#[a-fA-F0-9]+$` (source: smithy_query query="shape"
+            // shape="Branch"), so this is a well-formed id that names nothing.
+            "rooted at an id that names nothing",
+            "fork-d",
+            Some("0000001700000000000#deadbeef"),
+            false,
+        ),
+        ("naming no root at all", "fork-e", None, true),
+    ];
+
+    for (case, session, root_event_id, served) in rows {
+        let session = if case == "rooted in the same session" {
+            SESSION.to_string()
+        } else {
+            session.to_string()
+        };
+        let mut branch = json!({"name": "forked"});
+        if let Some(root_event_id) = root_event_id {
+            branch["rootEventId"] = json!(root_event_id);
+        }
+        let (status, answer) = create_event(
+            &router,
+            MEMORY,
+            json!({
+                "actorId": "actor-1",
+                "sessionId": session,
+                "eventTimestamp": 1_700_000_500,
+                "payload": [conversational("USER", case)],
+                "branch": branch,
+            }),
+        )
+        .await;
+        let expected = if served { 201 } else { 400 };
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected HTTP {expected} from CreateEvent, got {status} with \
+             {answer:?}"
+        );
+        if served {
+            continue;
+        }
+        assert_eq!(
+            (error_code(&answer), answer["message"].as_str()),
+            (
+                "ValidationException",
+                Some(
+                    format!(
+                        "Unable to find event with id {}",
+                        root_event_id.expect("a refused row names a root")
+                    )
+                    .as_str()
+                )
+            ),
+            "case {case:?}: expected the modelled error naming the root, got {answer:?}"
+        );
+        // Nothing of the refused request is stored: the session it addressed holds no event.
+        let (status, page) =
+            list_events(&router, MEMORY, "actor-1", &session, json!({})).await;
+        assert_eq!(
+            (status, page["events"].as_array().map(Vec::len)),
+            (200, Some(0)),
+            "case {case:?}: expected the refused write to store nothing, got {status} with \
+             {page:?}"
+        );
+    }
+}
+
+/// RULE: a branch filter that includes the parent branches reaches the history the branch
+/// forked FROM — the fork point and what precedes it — and not what the parent thread went on
+/// to record after the fork, which belongs to that thread and not to this one.
+#[tokio::test]
+async fn a_branch_filter_reaches_the_history_it_forked_from() {
+    let router = emulator();
+    const SESSION: &str = "forked-history";
+
+    // The conversation: two turns on the default thread, a fork taken at the FIRST of them,
+    // and two more turns on the default thread after the fork. Each event is written with
+    // its own `eventTimestamp`, so the order is the order below.
+    let (status, first) = create_event(
+        &router,
+        MEMORY,
+        json!({
+            "actorId": "actor-1",
+            "sessionId": SESSION,
+            "eventTimestamp": 1_700_000_001,
+            "payload": [conversational("USER", "first")],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "the fork point: expected HTTP 201, got {status} with {first:?}"
+    );
+    let root_id = first["event"]["eventId"]
+        .as_str()
+        .expect("the fork point reports its eventId")
+        .to_string();
+
+    for (case, timestamp, branch) in [
+        ("second", 1_700_000_002, Value::Null),
+        (
+            "fork",
+            1_700_000_003,
+            json!({"name": "side", "rootEventId": root_id}),
+        ),
+        ("third", 1_700_000_004, Value::Null),
+        ("fourth", 1_700_000_005, Value::Null),
+    ] {
+        let mut request = json!({
+            "actorId": "actor-1",
+            "sessionId": SESSION,
+            "eventTimestamp": timestamp,
+            "payload": [conversational("USER", case)],
+        });
+        if !branch.is_null() {
+            request["branch"] = branch;
+        }
+        let (status, created) = create_event(&router, MEMORY, request).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected HTTP 201, got {status} with {created:?}"
+        );
+    }
+
+    // (case, the filter, the events it must keep)
+    let rows: [(&str, Value, Vec<&str>); 4] = [
+        (
+            "the fork with its parent history",
+            json!({"name": "side", "includeParentBranches": true}),
+            vec!["fork", "first"],
+        ),
+        (
+            "the fork alone",
+            json!({"name": "side", "includeParentBranches": false}),
+            vec!["fork"],
+        ),
+        (
+            "the parent thread itself, which the fork does not belong to",
+            json!({"name": "main", "includeParentBranches": true}),
+            vec!["first", "second", "third", "fourth"],
+        ),
+        (
+            "the parent thread without its parents, which it has none of",
+            json!({"name": "main", "includeParentBranches": false}),
+            vec!["first", "second", "third", "fourth"],
+        ),
+    ];
+
+    for (case, filter, expected) in rows {
+        let (status, page) = list_events(
+            &router,
+            MEMORY,
+            "actor-1",
+            SESSION,
+            json!({"filter": {"branch": filter}}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {page:?}"
+        );
+        let mut seen: Vec<String> = page["events"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|event| {
+                event["payload"][0]["conversational"]["content"]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        seen.sort();
+        let mut want: Vec<String> = expected.iter().map(|text| (*text).to_string()).collect();
+        want.sort();
+        assert_eq!(
+            seen, want,
+            "case {case:?}: expected the filter to keep {want:?}, got {seen:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_branch_filter_selects_the_default_thread() {
     let router = emulator();

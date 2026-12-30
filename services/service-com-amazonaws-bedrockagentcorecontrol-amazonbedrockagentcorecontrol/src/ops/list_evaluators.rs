@@ -161,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
                 ListEvaluatorsErrorModeled::ValidationException(
-                    crate::state::unissued_page_token(),
+                    crate::state::invalid_next_token(),
                 )
             })?),
         };

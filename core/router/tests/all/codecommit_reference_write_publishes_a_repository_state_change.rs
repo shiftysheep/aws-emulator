@@ -39,6 +39,12 @@
 //! no parent and as a fast-forward, `CreateBranch`, `CreateCommit`, `DeleteFile`,
 //! `DeleteBranch`), whether the reference existed before (and so whether the envelope
 //! names a commit it pointed at before), and which repository the write is on.
+//!
+//! What a REFUSED write leaves is read by
+//! [`crate::codecommit_refused_stale_parent_write_changes_nothing`], over every write face
+//! that names `parentCommitId` rather than over the one face this suite could drive it on:
+//! the refusal's wording, the unmoved branch, the untouched path, the envelope withheld, the
+//! queue's own reported depth, and the accepted write after it.
 
 use std::collections::BTreeMap;
 
@@ -47,14 +53,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cloudwatch_alarm_action_reaches_its_subscribed_queue::{authorization, router};
+use crate::codecommit_event_wire::{
+    codecommit, codecommit_answered, delivered, drain, events, sqs, REGION,
+};
 use crate::query_wire::element;
-
-/// The Region the whole wiring lives in: the repository, the bus, the rule and its queue.
-const REGION: &str = "us-west-2";
-
-/// CodeCommit's `X-Amz-Target` prefix and its signing name.
-const CODECOMMIT_TARGET_PREFIX: &str = "CodeCommit_20150413";
-const CODECOMMIT_SIGNING_NAME: &str = "codecommit";
 
 /// What the envelope says about itself, spelled out here rather than imported from the
 /// service crate, so a wrong constant in the implementation cannot make this suite pass.
@@ -86,130 +88,6 @@ const MAIN: &str = "main";
 const RELEASE: &str = "release";
 const FILE: &str = "README.md";
 const EXTRA_FILE: &str = "extra.txt";
-
-/// How many times a leg polls a queue before calling an envelope undelivered, and the long
-/// poll each look makes.
-///
-/// Generous on purpose: together they bound a loop that ends as soon as the envelopes are
-/// on the queue, so a fast machine never waits for the whole budget and a machine running
-/// the whole workspace's tests at once is not failed by it.
-const POLLS: usize = 30;
-const WAIT_TIME_SECONDS: u32 = 1;
-
-/// One `X-Amz-Target` RPC call, with whatever status it answered.
-async fn rpc_answered(
-    router: &MultiServiceRouter,
-    signing_name: &str,
-    target_prefix: &str,
-    content_type: &str,
-    operation: &str,
-    body: &Value,
-) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
-        .header("authorization", authorization(signing_name, REGION))
-        .header("content-type", content_type)
-        .header("x-amz-target", format!("{target_prefix}.{operation}"))
-        .body(Bytes::from(body.to_string()))
-        .expect("the test request is well formed");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let parsed: Value = if response.body().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-    };
-    (status, parsed)
-}
-
-/// The same call, which must answer 200.
-async fn rpc(
-    router: &MultiServiceRouter,
-    case: &str,
-    signing_name: &str,
-    target_prefix: &str,
-    content_type: &str,
-    operation: &str,
-    body: &Value,
-) -> Value {
-    let (status, parsed) = rpc_answered(
-        router,
-        signing_name,
-        target_prefix,
-        content_type,
-        operation,
-        body,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected HTTP 200 from {signing_name} {operation}, got {status} with \
-         {parsed}"
-    );
-    parsed
-}
-
-/// One CodeCommit call (`awsJson1_1`, `CodeCommit_20150413.<Operation>`) that must answer
-/// 200.
-async fn codecommit(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
-    rpc(
-        router,
-        case,
-        CODECOMMIT_SIGNING_NAME,
-        CODECOMMIT_TARGET_PREFIX,
-        "application/x-amz-json-1.1",
-        operation,
-        body,
-    )
-    .await
-}
-
-/// One CodeCommit call with whatever status it answered: what a REFUSED write is read by.
-async fn codecommit_answered(
-    router: &MultiServiceRouter,
-    operation: &str,
-    body: &Value,
-) -> (u16, Value) {
-    rpc_answered(
-        router,
-        CODECOMMIT_SIGNING_NAME,
-        CODECOMMIT_TARGET_PREFIX,
-        "application/x-amz-json-1.1",
-        operation,
-        body,
-    )
-    .await
-}
-
-/// One EventBridge call (`awsJson1_1`, `AWSEvents.<Operation>`) that must answer 200.
-async fn events(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
-    rpc(
-        router,
-        case,
-        "events",
-        "AWSEvents",
-        "application/x-amz-json-1.1",
-        operation,
-        body,
-    )
-    .await
-}
-
-/// One Amazon SQS call (`awsJson1_0`, `AmazonSQS.<Operation>`) that must answer 200.
-async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
-    rpc(
-        router,
-        case,
-        "sqs",
-        "AmazonSQS",
-        "application/x-amz-json-1.0",
-        operation,
-        body,
-    )
-    .await
-}
 
 /// The ARN `sts:GetCallerIdentity` answers for the credential every write below is signed
 /// with: the identity the event must name as the one whose call moved the reference.
@@ -315,61 +193,6 @@ fn pattern(repository_arn: Option<&str>) -> Value {
         pattern["resources"] = json!([repository_arn]);
     }
     pattern
-}
-
-/// Every envelope waiting on the queue at `url`, deleting what it hands over so a later
-/// look reads only what arrived since.
-async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
-    let received = sqs(
-        router,
-        case,
-        "ReceiveMessage",
-        &json!({
-            "QueueUrl": url,
-            "MaxNumberOfMessages": 10,
-            "WaitTimeSeconds": WAIT_TIME_SECONDS,
-        }),
-    )
-    .await;
-    let messages = received["Messages"].as_array().cloned().unwrap_or_default();
-    let mut envelopes = Vec::with_capacity(messages.len());
-    for message in &messages {
-        let body = message["Body"].as_str().unwrap_or_default();
-        envelopes.push(serde_json::from_str::<Value>(body).unwrap_or_else(|error| {
-            panic!("case {case:?}: the message body is not an event envelope ({error}): {body}")
-        }));
-        if let Some(handle) = message["ReceiptHandle"].as_str() {
-            sqs(
-                router,
-                case,
-                "DeleteMessage",
-                &json!({ "QueueUrl": url, "ReceiptHandle": handle }),
-            )
-            .await;
-        }
-    }
-    envelopes
-}
-
-/// Poll the queue at `url` until `wanted` envelopes have arrived or the polls run out.
-///
-/// The leg waits for the ENVELOPES rather than for a span: one not delivered yet is looked
-/// for again, and one that is never delivered leaves the collection short, which is what
-/// the caller asserts on.
-async fn delivered(
-    router: &MultiServiceRouter,
-    case: &str,
-    url: &str,
-    wanted: usize,
-) -> Vec<Value> {
-    let mut arrived: Vec<Value> = Vec::new();
-    for _ in 0..POLLS {
-        if arrived.len() >= wanted {
-            break;
-        }
-        arrived.extend(drain(router, case, url).await);
-    }
-    arrived
 }
 
 /// A repository of this emulator; answers its ARN and the `repositoryId` the create
@@ -736,99 +559,11 @@ async fn every_accepted_reference_write_publishes_its_repository_state_change() 
     }
 }
 
-#[tokio::test]
-async fn a_write_refused_for_a_stale_parent_publishes_nothing() {
-    let router = router();
-    let setup = "the wiring the refusal is read through";
-    let repository = "stale-parent-publishes-nothing";
-    let (repository_arn, repository_id) = given_repository(&router, setup, repository).await;
-    let (queue_url, queue_arn) = given_queue(&router, setup, "codecommit-stale-parent").await;
-    given_rule(
-        &router,
-        setup,
-        "codecommit-stale-parent",
-        &pattern(Some(&repository_arn)),
-        &queue_arn,
-    )
-    .await;
-    let caller = caller_arn(&router, setup).await;
-
-    // Two accepted writes, so the branch has a tip and a tip it has already left behind.
-    let seed = put_file(&router, setup, repository, MAIN, None, "seed\n").await;
-    let tip = put_file(
-        &router,
-        setup,
-        repository,
-        MAIN,
-        Some(&seed),
-        "the current tip\n",
-    )
-    .await;
-    let accepted = delivered(&router, setup, &queue_url, 2).await;
-    assert_eq!(
-        accepted.len(),
-        2,
-        "case {setup:?}: the two accepted writes must publish two envelopes, got {accepted:?}"
-    );
-
-    // The same content, against the parent the branch has already left behind.
-    let case = "a write naming a parent the branch has moved past";
-    let (status, refused) = put_file_answered(
-        &router,
-        repository,
-        MAIN,
-        Some(&seed),
-        "content offered twice\n",
-    )
-    .await;
-    assert_eq!(
-        status, 400,
-        "case {case:?}: a stale parentCommitId must be refused, got {status} with {refused}"
-    );
-    let code = refused["__type"].as_str().unwrap_or_default();
-    assert!(
-        code.ends_with("ParentCommitIdOutdatedException"),
-        "case {case:?}: expected ParentCommitIdOutdatedException, got {code:?} with {refused}"
-    );
-
-    // The same content against the CURRENT tip is accepted, and its envelope is the only
-    // one on the queue: the refused call moved no reference, so it published nothing.
-    let released = "the same content committed against the current tip";
-    let after = put_file(
-        &router,
-        released,
-        repository,
-        MAIN,
-        Some(&tip),
-        "content offered twice\n",
-    )
-    .await;
-    let envelopes = delivered(&router, released, &queue_url, 1).await;
-    assert_eq!(
-        envelopes.len(),
-        1,
-        "case {released:?}: exactly the accepted write's envelope must arrive, got {envelopes:?}"
-    );
-    assert_envelope(
-        &envelopes[0],
-        &Expected {
-            case: released,
-            event: REFERENCE_UPDATED,
-            branch: MAIN,
-            commit_id: &after,
-            old_commit_id: Some(&tip),
-            repository,
-            repository_id: &repository_id,
-            repository_arn: &repository_arn,
-            caller_arn: &caller,
-        },
-    );
-    let nothing = drain(&router, case, &queue_url).await;
-    assert!(
-        nothing.is_empty(),
-        "case {case:?}: the refused write must publish nothing, got {nothing:?}"
-    );
-}
+// What a write REFUSED for a stale `parentCommitId` leaves — no envelope, an unmoved
+// branch, an untouched path and a queue that reports an empty depth — is read by
+// `codecommit_refused_stale_parent_write_changes_nothing`, over every write face that names
+// `parentCommitId`. It was read here too, on `PutFile` alone, which made this suite a second
+// copy of one row of that table.
 
 #[tokio::test]
 async fn a_rule_pinned_to_one_repository_is_handed_that_repositorys_writes_alone() {

@@ -179,18 +179,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an identifier nothing answers to is the modelled refusal rather than a panic.
         let key = store.cluster_key(&input.cluster_name);
         let Some(cluster) = key.and_then(|key| store.clusters.get_mut(&key)) else {
-            // WHICH form arrived decides the sentence: a NAME is resolved in the control
-            // plane's own directory, which states the identifier the request carried
-            // (`store.cluster_not_found`), while an ARN addresses one minted cluster and
-            // this report words that miss with the class that answers for it in front of
-            // the condition ([`crate::state::cluster_not_exists`]) — the same sentence the
-            // node-volume attachment states for an ARN, and not the bare condition the node
-            // inventory and the node batches state.
-            let message = if input.cluster_name.starts_with(crate::state::ARN_PREFIX) {
-                crate::state::cluster_not_exists()
-            } else {
-                store.cluster_not_found(&input.cluster_name)
-            };
+            // WHICH form arrived decides what the sentence can carry: a NAME is resolved in the
+            // control plane's own directory, which states the identifier the request carried,
+            // while an ARN carries only the minted cluster id and is answered the fixed
+            // sentence THIS operation words the fact with — the class that answers for it in
+            // front of the condition, the same sentence the node-volume attachment states and
+            // not the bare condition the node inventory and the node batches state. Both arms
+            // go through the one per-operation wording (`store.cluster_not_found`).
+            let message = store.cluster_not_found(Self::NAME, &input.cluster_name);
             return Err(DescribeClusterErrorModeled::ResourceNotFound(ResourceNotFound {
                 message: Some(message),
             })

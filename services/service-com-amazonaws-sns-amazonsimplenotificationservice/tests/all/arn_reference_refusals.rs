@@ -718,9 +718,11 @@ async fn an_absent_required_member_is_refused_by_the_layer_that_judges_it() {
 /// value that is NOT in that form: `(protocol, a good endpoint, a bad one)`.
 ///
 /// Each bad value is one SNS can still READ as the kind of reference its protocol takes —
-/// an ARN, for the protocols whose endpoint is one — so every row is refused by the
-/// member-named sentence. A value SNS cannot read as an ARN at all is the other half of
-/// the rule, and lives with it in `subscribe_endpoint_form_refusals`.
+/// an ARN, for the protocols whose endpoint is one — so every row addressed by a resource
+/// reference is refused by the member-named sentence, and the two protocols addressed by a
+/// mailbox or a phone by their own ([`endpoint_refusal`]). A value SNS cannot read as an
+/// ARN at all is the other half of the rule, and lives with it in
+/// `subscribe_endpoint_form_refusals`.
 const ENDPOINTS: &[(&str, &str, &str)] = &[
     ("http", "http://example.test/hook", "ftp://example.test/hook"),
     ("https", "https://example.test/hook", "http://example.test/hook"),
@@ -749,14 +751,26 @@ const ENDPOINTS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The sentence `Subscribe` refuses `endpoint` for `protocol` with: the kind of reference
+/// the value was not where the protocol addresses a mailbox or a phone, and the input
+/// member's own name for every protocol addressed by a resource reference — including a
+/// request that carries no endpoint at all.
+fn endpoint_refusal(protocol: &str, endpoint: Option<&str>) -> String {
+    match (protocol, endpoint) {
+        ("email" | "email-json", Some(_)) => "Invalid parameter: Email address".to_string(),
+        ("sms", Some(value)) => format!("Invalid SMS endpoint: {value}"),
+        _ => "Invalid parameter: Endpoint".to_string(),
+    }
+}
+
 /// An `Endpoint` SNS reads as the kind of reference the requested `Protocol` takes and
 /// does not accept is refused with the sentence naming the input MEMBER and nothing else —
-/// not the protocol, not the form it wanted, and no part of the value — whatever protocol
-/// was asked for; the endpoint each protocol does take is subscribed.
+/// not the protocol, not the form it wanted, and no part of the value — wherever that
+/// protocol addresses a resource, and with the protocol's own sentence where it addresses a
+/// mailbox or a phone; the endpoint each protocol does take is subscribed.
 #[tokio::test]
 async fn a_subscribe_endpoint_that_does_not_match_its_protocol_names_the_member() {
     let sns = Sns::new();
-    let want = "Invalid parameter: Endpoint";
 
     for (index, (protocol, good, bad)) in ENDPOINTS.iter().enumerate() {
         let topic = sns.topic(&format!("endpoint-form-{index:02}")).await;
@@ -764,6 +778,7 @@ async fn a_subscribe_endpoint_that_does_not_match_its_protocol_names_the_member(
             (format!("a {protocol} endpoint of the wrong form"), Some(*bad)),
             (format!("a {protocol} subscription with no endpoint"), None),
         ] {
+            let want = endpoint_refusal(protocol, endpoint);
             let mut params: Vec<(&str, &str)> =
                 vec![("TopicArn", topic.as_str()), ("Protocol", protocol)];
             if let Some(endpoint) = endpoint {
@@ -783,7 +798,7 @@ async fn a_subscribe_endpoint_that_does_not_match_its_protocol_names_the_member(
             );
             assert_eq!(
                 answer.element("Message").as_deref(),
-                Some(want),
+                Some(want.as_str()),
                 "case {case:?}: expected {want:?}, got {}",
                 answer.body
             );

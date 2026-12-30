@@ -205,6 +205,9 @@ async fn run_on<Eng: Send + Sync + 'static>(
     // the continuation the retried state's next ATTEMPT rather than the states after a
     // wait ([`super::PlannedWait::retries_taken`]).
     let retries_taken = parked.retries_taken.clone();
+    // And the variables that were in scope at the state the wait held, which the states
+    // from there on read ([`super::asl::ParkedWait::variables`]).
+    let scope = parked.variables.clone();
 
     // Phase 2, OUTSIDE the lock: the continuation is interpreted, from the `Wait` state
     // itself. The states after it may be service integrations, so their calls are made
@@ -242,6 +245,7 @@ async fn run_on<Eng: Send + Sync + 'static>(
                 &frames,
                 entered_at,
                 &retries_taken,
+                &scope,
                 previous_event_id,
                 tasks,
             )

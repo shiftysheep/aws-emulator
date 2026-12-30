@@ -194,6 +194,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if pool.region_withholds_pool_write(region.as_deref(), now) {
             return Err(operation_not_enabled_in_region());
         }
+
+        // The plan-gated feature boundary of this family, asked BEFORE the
+        // recovery is looked up, for the reason the start states: a pool on a
+        // plan that serves no recovery holds none to look up
+        // ([`crate::state::feature_plan_refusal`]).
+        if let Some(message) = crate::state::feature_plan_refusal(
+            &pool.user_pool_tier,
+            crate::state::ESSENTIALS_USER_POOL_TIER,
+            crate::state::POINT_IN_TIME_RECOVERY_FEATURE,
+        ) {
+            return Err(feature_unavailable_in_tier(message));
+        }
         let restoration = pool
             .restoration_mut(&input.restore_id)
             .ok_or_else(|| restoration_not_found(&input.restore_id))?;
@@ -240,6 +252,17 @@ fn operation_not_enabled_in_region() -> CancelPointInTimeRecoveryError {
     CancelPointInTimeRecoveryErrorModeled::OperationNotEnabledException(
         OperationNotEnabledException {
             message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
+    .into()
+}
+
+/// This operation's `FeatureUnavailableInTierException` for a pool whose feature
+/// plan does not include point-in-time recovery, carrying `message`.
+fn feature_unavailable_in_tier(message: String) -> CancelPointInTimeRecoveryError {
+    CancelPointInTimeRecoveryErrorModeled::FeatureUnavailableInTierException(
+        FeatureUnavailableInTierException {
+            message: Some(message),
         },
     )
     .into()

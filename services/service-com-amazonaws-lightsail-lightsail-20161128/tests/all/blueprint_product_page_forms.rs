@@ -281,11 +281,16 @@ async fn no_published_image_reports_a_page_or_licence_form_that_is_not_its_own()
             )
         });
         forms.insert(form);
-        assert!(
-            pages.insert(product_url.clone()),
-            "case {case}: a page is the image's own, so no two images report one, got \
-             {product_url:?}"
-        );
+        // A Marketplace LISTING is one product's, so no two rows report one. A page
+        // of the AWS product site is published for an image SET, so the rows of that
+        // set report it together.
+        if form != PageForm::AwsProductSite {
+            assert!(
+                pages.insert(product_url.clone()),
+                "case {case}: a listing is the image's own, so no two images report one, got \
+                 {product_url:?}"
+            );
+        }
 
         let license_url = blueprint["licenseUrl"].as_str();
         let licence = licence_form(license_url, &product_url).unwrap_or_else(|| {

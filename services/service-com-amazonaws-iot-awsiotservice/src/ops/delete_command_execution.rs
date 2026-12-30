@@ -20,13 +20,17 @@
 //! WHICH device `targetArn` names is read off the ARN
 //! ([`crate::state::command_execution_target`]): a value that is no ARN at all carries no
 //! account to read it in, so it is a malformed MEMBER — the modelled `ValidationException`
-//! (HTTP 400) naming it — and that is the only way this member is refused.
+//! (HTTP 400) naming it — and that is the only way THIS handler refuses the member. A value
+//! that IS an ARN but names no device of the caller's own account never reaches the handler:
+//! the removal is authorized against the device it would delete from, so that ARN is refused
+//! in FRONT of the request's own shape, as the authorization refusal it is
+//! (`crate::service::command_execution_target`).
 //!
 //! This operation models exactly four errors
 //! (`smithy_query(query="operation",operation="DeleteCommandExecution")`:
 //! `ConflictException`, `InternalServerException`, `ThrottlingException`,
-//! `ValidationException`), so no answer of it is an access-denied one and none is a
-//! not-found: an ARN that names no device this account holds anything of
+//! `ValidationException`), so no answer of it is a not-found: an ARN of this account naming a
+//! device this account holds nothing of
 //! ([`crate::state::command_execution_device`]) holds no execution either, and an id the
 //! named device holds nothing under names no execution of it, so EITHER leaves nothing to
 //! delete and the delete is the idempotent success — HTTP 200 with the empty body the model

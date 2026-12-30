@@ -44,6 +44,8 @@ use aws_emulator_router::{build_router, InMemoryEngine};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::sized_thread::on_a_sized_thread;
+
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
 const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
 
@@ -536,10 +538,7 @@ fn provision(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime) -> 
 /// document that names no tenant.
 #[test]
 fn the_tags_a_web_identity_token_carries_scope_its_sessions_object_reads() {
-    std::thread::Builder::new()
-        .name("web-identity-session-tags".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    on_a_sized_thread("web-identity-session-tags", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -661,10 +660,7 @@ fn the_tags_a_web_identity_token_carries_scope_its_sessions_object_reads() {
                     }
                 }
             }
-        })
-        .expect("spawn the web-identity-session-tags thread")
-        .join()
-        .expect("the tags a token carries must scope its session's reads");
+    });
 }
 
 /// A role whose trust policy admits only the assume cannot be assumed WITH the tags a token
@@ -672,10 +668,7 @@ fn the_tags_a_web_identity_token_carries_scope_its_sessions_object_reads() {
 /// the same token's pool is still exchanged.
 #[test]
 fn a_tagged_web_identity_exchange_needs_the_tag_session_grant() {
-    std::thread::Builder::new()
-        .name("web-identity-tag-session-grant".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    on_a_sized_thread("web-identity-tag-session-grant", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -788,10 +781,7 @@ fn a_tagged_web_identity_exchange_needs_the_tag_session_grant() {
                     );
                 }
             }
-        })
-        .expect("spawn the web-identity-tag-session-grant thread")
-        .join()
-        .expect("a tagged web identity exchange must need the tag-session grant");
+    });
 }
 
 /// The other place a token's principal tags come from: the pool's own
@@ -801,10 +791,7 @@ fn a_tagged_web_identity_exchange_needs_the_tag_session_grant() {
 /// names another tenant reaches only that tenant's prefix.
 #[test]
 fn a_pools_mapped_user_attribute_becomes_the_exchanged_sessions_session_tag() {
-    std::thread::Builder::new()
-        .name("web-identity-mapped-attribute-tags".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    on_a_sized_thread("web-identity-mapped-attribute-tags", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -1082,10 +1069,7 @@ fn a_pools_mapped_user_attribute_becomes_the_exchanged_sessions_session_tag() {
                     }
                 }
             }
-        })
-        .expect("spawn the web-identity-mapped-attribute-tags thread")
-        .join()
-        .expect("a pool's mapped user attribute must become the session's tag");
+    });
 }
 
 /// The tag key an identity-based CONDITION is written over, and the two values the rows span.
@@ -1151,10 +1135,7 @@ fn department_guarded_bucket_policy(role_arn: &str) -> String {
 /// token carried, whether that statement lives in the role's own policy or in the bucket's.
 #[test]
 fn a_condition_on_the_tokens_tag_decides_both_documents_that_can_grant() {
-    std::thread::Builder::new()
-        .name("web-identity-tag-conditioned-grants".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    on_a_sized_thread("web-identity-tag-conditioned-grants", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -1326,8 +1307,5 @@ fn a_condition_on_the_tokens_tag_decides_both_documents_that_can_grant() {
                     );
                 }
             }
-        })
-        .expect("spawn the web-identity-tag-conditioned-grants thread")
-        .join()
-        .expect("a condition on the token's tag must decide both documents that can grant");
+    });
 }

@@ -385,8 +385,9 @@ pub struct ComAmazonawsInterconnectInterconnectState {
     /// refused. Keyed by the Region too ([`idempotency_key`]): a token is scoped to
     /// the regional endpoint that first carried it, so the same token sent to another
     /// Region is one that endpoint has never seen. Every
-    /// entry names a connection in `connections`, and a dangling one is dropped on
-    /// the next operation, so this map is bounded by [`MAX_STORED_RECORDS`] however
+    /// entry names a connection in `connections`, and a dangling one is dropped by the
+    /// next call that reaches this store, so this map is bounded by
+    /// [`MAX_STORED_RECORDS`] however
     /// many tokens a caller invents. The create an entry names is resolved through
     /// [`Self::idempotent_create_in`], so a token whose connection belongs to another
     /// Region, or has had a `DeleteConnection` made on it, resolves to nothing.
@@ -414,9 +415,9 @@ pub struct ComAmazonawsInterconnectInterconnectState {
     /// `StartPartnerAvailabilitySearch` replays the first outcome instead of starting a
     /// second search. Keyed by the Region too ([`idempotency_key`]), like the create's
     /// own token index, and resolved through [`Self::search_for_token`]; every entry
-    /// names a search in `searches` and a dangling one is dropped on the next
-    /// operation, so this map is bounded by that cap however many tokens a caller
-    /// invents.
+    /// names a search in `searches` and a dangling one is dropped by the next call that
+    /// reaches this store, so this map is bounded by that cap however many tokens a
+    /// caller invents.
     pub search_tokens: BTreeMap<(String, String), String>,
 }
 
@@ -437,12 +438,25 @@ impl Default for ComAmazonawsInterconnectInterconnectState {
 impl ComAmazonawsInterconnectInterconnectState {
     /// Apply every state change the clock has already made due.
     ///
-    /// Called at the top of each connection operation, including the reporting
-    /// ones: a newly created connection is accepted and then provisioned, a
-    /// `deleting` connection becomes `deleted`, and an `updating` one settles back,
-    /// at the instant stored when the call that started the change ran — whether or
-    /// not anybody asked in between. It materialises only what was already owed, so
-    /// it never moves a state a call did not start.
+    /// WHERE IT RUNS, stated here once for the whole crate: [`settled_store`] runs it
+    /// before it hands a handler the guard, and that is the one way a handler takes
+    /// this store's lock — so the pass runs at the top of every handler that reaches
+    /// a stored record, the reporting ones included, and no call site decides for
+    /// itself whether to run it. A handler that reaches no record of this store at
+    /// all takes no lock and runs no pass; the change stays owed at the instant it
+    /// fell due, and the next handler to take the lock applies it, so nothing any
+    /// caller can read is ever unsettled.
+    ///
+    /// WHAT IT SETTLES is every clock-owed change this store holds: a newly created
+    /// connection is accepted and then provisioned, a `deleting` connection becomes
+    /// `deleted`, and an `updating` one settles back, at the instant stored when the
+    /// call that started the change ran — whether or not anybody asked in between; a
+    /// terminal record whose [`DELETED_RECORD_RETENTION`] has run out leaves the
+    /// store with its index entries; and a partner availability search past the
+    /// retention its documentation gives it leaves it too
+    /// ([`Self::expire_due_searches`]). It materialises only what was already owed,
+    /// so it never moves a state a call did not start, which is what makes it a
+    /// materialisation rather than a write a read decided on.
     ///
     /// A progression of several legs ([`owed_progression`]) is materialised leg by
     /// leg in ONE pass, each leg due a span after the one before it rather than
@@ -502,8 +516,9 @@ impl ComAmazonawsInterconnectInterconnectState {
     /// and `idempotency_tokens` names a connection in `connections`, and that map
     /// holds at most [`MAX_STORED_RECORDS`] records, so neither index can grow past
     /// that however many `clientToken`s a caller invents. Cheap (a scan of at most
-    /// a few hundred entries) and called on every connection operation, so the
-    /// invariant does not depend on each removal site remembering it.
+    /// a few hundred entries) and run by the one pass every handler that reaches this
+    /// store goes through ([`Self::materialise_due_transitions`]), so the invariant
+    /// does not depend on each removal site remembering it.
     pub fn drop_dangling_index_entries(&mut self) {
         let connections = &self.connections;
         self.activation_keys
@@ -674,13 +689,32 @@ impl ComAmazonawsInterconnectInterconnectState {
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
-/// Answer `None` with a modelled server error, never with a fresh engine.
+/// Answer `None` with a modelled server error, never with a fresh engine. Take the lock
+/// on what it hands back through [`settled_store`].
 pub fn service_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
 ) -> Option<::engine::ServiceState<ComAmazonawsInterconnectInterconnectState>> {
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsInterconnectInterconnectState>)
+}
+
+/// The ONE way a handler takes this store's lock: the guard it hands back has already
+/// had every change the clock made due applied to it
+/// ([`ComAmazonawsInterconnectInterconnectState::materialise_due_transitions`]).
+///
+/// Locking and settling are one step so that WHICH handlers settle the clock is not a
+/// census each call site keeps: a handler cannot reach a record without going through
+/// here, so none of them can read a transition, a retention or a search expiry the clock
+/// already owed. `now` is the handler's reading of the clock, so a call that settles the
+/// store and then times a change it starts uses one instant for both.
+pub fn settled_store(
+    state: &::engine::ServiceState<ComAmazonawsInterconnectInterconnectState>,
+    now: Instant,
+) -> ::std::sync::MutexGuard<'_, ComAmazonawsInterconnectInterconnectState> {
+    let mut store = state.lock();
+    store.materialise_due_transitions(now);
+    store
 }
 
 /// The Region this request is served in, which is the Region every identifier the

@@ -131,6 +131,7 @@
 
 pub mod addressing;
 pub mod authorization;
+pub mod fragment_notification;
 pub mod matroska;
 pub mod put_media;
 pub mod read_plane;

@@ -161,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             IMPORT_SNAPSHOT_DISK_IMAGE_FORMATS, IMPORT_SNAPSHOT_TASK_STATUS_MESSAGE_PENDING,
             IMPORT_SNAPSHOT_TASK_TAGGABLE_RESOURCE, IMPORT_TASK_STATE_ACTIVE,
             ImportSnapshotTaskSpec, MAX_CLIENT_TOKEN_CHARS, MAX_KMS_KEY_ID_CHARS,
-            MAX_STORED_BYTES, MAX_STORED_IMPORT_SNAPSHOT_TASKS,
+            MAX_STORED_BYTES, MAX_STORED_IMPORT_SNAPSHOT_TASKS, imported_disk_image_bytes,
             import_snapshot_task_payload_bytes, request_region, require_service_state,
             resource_count_exceeded, tags_from_specifications, unusable_vm_import_service_role,
         };
@@ -275,13 +275,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The size of the uploaded disk image, in GiB" (`ClientData$UploadSize`) is the one
         // member of the client data that states a fact of the disk, and "the size of the disk
-        // in the snapshot, in GiB" (`SnapshotTaskDetail$DiskImageSize`) is the task's member
-        // for it; the comment and the upload window are the uploader's own notes, which no
-        // member of either shape reports.
-        let disk_image_size = input
+        // in the snapshot" (`SnapshotTaskDetail$DiskImageSize`) is the task's member for it —
+        // reported in BYTES, which is what a task AWS ran reports for a disk image of a few
+        // hundred bytes. So the size is the LENGTH OF THE OBJECT the container names, read out
+        // of the Amazon S3 this emulator serves ([`disk_image_object_bytes`]): the import reads
+        // that object, so the disk it imports is as large as the object is. A container naming
+        // a URL this service cannot read, and an object Amazon S3 does not serve, leave the
+        // size as the uploader's own note — the upload size, converted out of the GiB its own
+        // member documents — and a request carrying neither reports no size at all. The
+        // comment and the upload window are the uploader's own notes, which no member of
+        // either shape reports.
+        let stated_size = input
             .client_data
             .as_ref()
             .and_then(|client_data| client_data.upload_size);
+        let disk_image_size = imported_disk_image_bytes(
+            ctx,
+            &region,
+            container.user_bucket.as_ref().map(|bucket| {
+                (
+                    bucket.s3_bucket.as_deref().unwrap_or_default(),
+                    bucket.s3_key.as_deref().unwrap_or_default(),
+                )
+            }),
+            stated_size,
+        )
+        .await;
 
         // The task's detail as it will be stored, all but the description the store writes
         // onto both halves of the task and the snapshot the clock mints.
@@ -416,3 +435,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
     }
 }
+
+// How large the disk image this import reads IS — the length of the object the container names,
+// read out of this emulator's own Amazon S3 — and the GiB the stated upload size is converted
+// out of live in `crate::state::imported_disk_images`, beside the volume size that disk needs:
+// `ImportImage` reads the same objects for the disks of a whole machine, so both imports size a
+// disk one way.

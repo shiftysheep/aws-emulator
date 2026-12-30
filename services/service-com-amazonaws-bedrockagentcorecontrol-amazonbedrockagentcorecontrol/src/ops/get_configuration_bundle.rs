@@ -193,16 +193,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 })?;
 
-            // "Gets the latest version of a configuration bundle. By default,
-            // returns the latest version on the mainline branch." A branch this
-            // bundle holds no commit on has no version to report, so there is no
-            // bundle to get on that branch: the same modelled 404, in the same words
-            // — the family's sentence names the bundle however the lookup failed.
+            // "Gets the latest version of a configuration bundle." A read that
+            // pins no branch resolves the bundle's own newest version, whatever
+            // branch it was committed on; one that names a branch resolves that
+            // branch's tip. The BUNDLE in the path resolved above, so a branch it
+            // never had a commit on is a miss one level in, reported as the branch
+            // it is rather than as a bundle this account does not hold.
             let version = record
                 .latest_on_branch(input.branch_name.as_deref())
                 .ok_or_else(|| {
                     GetConfigurationBundleErrorModeled::ResourceNotFoundException(
-                        crate::state::configuration_bundle_not_found(),
+                        if input.branch_name.is_some() {
+                            crate::state::configuration_bundle_branch_not_found()
+                        } else {
+                            crate::state::configuration_bundle_not_found()
+                        },
                     )
                 })?;
             let fenced = version

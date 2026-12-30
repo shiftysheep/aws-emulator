@@ -391,22 +391,38 @@ pub(crate) struct Metric {
     pub(crate) class: &'static str,
     pub(crate) resource: &'static str,
     pub(crate) usage_type: &'static str,
+    /// The ONE resource a series counted PER RESOURCE is scoped to, as its `ResourceId`
+    /// dimension names it — `None` for a series counted for the account, which is what most
+    /// published rows are metered by.
+    pub(crate) resource_id: Option<&'static str>,
 }
 
 impl Metric {
     /// The `MetricInfo` JSON this series is published as.
     pub(crate) fn published(&self) -> Value {
+        let mut dimensions = json!({
+            "Service": self.usage_service,
+            "Class": self.class,
+            "Resource": self.resource,
+            "Type": self.usage_type,
+        });
+        if let Some(resource_id) = self.resource_id {
+            dimensions["ResourceId"] = json!(resource_id);
+        }
         json!({
             "MetricNamespace": "AWS/Usage",
             "MetricName": self.metric_name,
             "MetricStatisticRecommendation": self.statistic,
-            "MetricDimensions": {
-                "Service": self.usage_service,
-                "Class": self.class,
-                "Resource": self.resource,
-                "Type": self.usage_type,
-            },
+            "MetricDimensions": dimensions,
         })
+    }
+
+    /// The same series scoped to ONE resource: a plane counted per resource publishes the
+    /// resource its count is read for beside the series name, so the dimension set still
+    /// identifies that one resource's count.
+    pub(crate) const fn scoped_to(mut self, resource_id: &'static str) -> Self {
+        self.resource_id = Some(resource_id);
+        self
     }
 }
 
@@ -438,6 +454,7 @@ pub(crate) const fn classed_resource_count(
         class,
         resource,
         usage_type: "Resource",
+        resource_id: None,
     }
 }
 
@@ -457,6 +474,7 @@ pub(crate) const fn summed_resource_count(
         class: "None",
         resource,
         usage_type: "Resource",
+        resource_id: None,
     }
 }
 
@@ -470,6 +488,7 @@ pub(crate) const fn call_count(usage_service: &'static str, api: &'static str) -
         class: "None",
         resource: api,
         usage_type: "API",
+        resource_id: None,
     }
 }
 

@@ -61,6 +61,11 @@ rusqlite = { version = "0.41", features = ["bundled", "functions", "hooks", "lim
 # joined as text, which is what makes a quoted field carrying a comma, a newline or an escaped
 # quote one field — see `state::lookup_table`.
 csv = "1.4"
+# `bigdecimal`: an evaluator's average is the mean of the DECIMAL scores the producer
+# reported ("The service keeps up to 12 decimal places"), so the sum is taken exactly with it
+# rather than by accumulating doubles, whose rounding error reaches the reported figure — see
+# `state::experiment_run_outcome`.
+bigdecimal = "0.4"
 # `service-common` carries the workspace's ONE wording of a constraint-violation refusal —
 # the clause, the envelope, the `@pattern` rendering and the order an enumerated type's
 # value set is listed in — which `service::validation` delegates to.

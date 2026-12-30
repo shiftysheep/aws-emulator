@@ -70,11 +70,11 @@ mod evaluation;
 
 pub use evaluation::{RunCancellation, RunPermit, MAX_RUN_WAIT, TELEMETRY_INSTANT_FIELD};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use ::sqlparser::ast::{
-    BinaryOperator, Expr, ObjectName, ObjectNamePart, Query, Statement, Visit, Visitor,
+    BinaryOperator, Expr, ObjectName, ObjectNamePart, Query, SetExpr, Statement, Visit, Visitor,
 };
 
 /// How many query records the store keeps.
@@ -746,6 +746,26 @@ fn is_datastore(named: &str) -> bool {
     TELEMETRY_DATASTORES.contains(&named)
 }
 
+/// How deeply a statement this service admits may nest.
+///
+/// A statement's nesting is what every walk of its parse tree — this store's readings of it and
+/// the rewriting the engine is handed — descends through, and a caller chooses it: the text a
+/// `queryString` or a view `definition` may carry is thousands of characters, and a chain such
+/// as `SELECT 1 UNION SELECT 1 UNION …` nests once per link, which the parser's own recursive
+/// descent never counts. The bound is the store's OWN, set far above any statement a reader
+/// writes — the parser's own default limit is 50 levels — and a statement past it is refused
+/// at admission, so no walk of an admitted statement can descend further than this.
+pub(super) const MAX_STATEMENT_NESTING: usize = 100;
+
+/// Whether `statement` nests deeper than this store admits ([`MAX_STATEMENT_NESTING`]).
+///
+/// Read with the same bounded walk: the walk STOPS at the limit rather than descending to the
+/// bottom of whatever was submitted, so reading the depth costs no more stack than admitting
+/// the statement does.
+pub(super) fn nests_too_deeply(statement: &Statement) -> bool {
+    StatementWalk::of(statement).too_deep
+}
+
 /// The tables `statement` reads: every relation it names, at any depth, less the names it
 /// defined for itself in a `WITH` clause.
 ///
@@ -753,105 +773,73 @@ fn is_datastore(named: &str) -> bool {
 /// `errors` in a schema `view`), and a quoted identifier reads as its value, so a view
 /// addressed as `"view"."errors"` resolves like the bare name.
 fn read_tables(statement: &Statement) -> Vec<String> {
-    let mut walk = TableWalk::default();
-    let _ = statement.visit(&mut walk);
+    let walk = StatementWalk::of(statement);
     walk.relations
-        .into_iter()
-        .filter(|named| !walk.defined.contains(named))
+        .iter()
+        .filter(|named| !walk.defined.contains(*named))
+        .cloned()
         .collect()
 }
 
-/// The relations a statement names, and the names it defines for itself.
+/// What ONE reading of a statement collects: the relations it names, the names it defined for
+/// itself, the directions each of its fields is bounded in, and every field it names.
+///
+/// The three readings taken off a statement share one walk — and so one visitor — because each
+/// is a pass over the same parse tree, and the parser's walk is compiled once per visitor it is
+/// driven with.
 #[derive(Debug, Default)]
-struct TableWalk {
+pub(super) struct StatementWalk {
     /// Every relation named, in the order the walk met them, each once.
     relations: Vec<String>,
     /// The names a `WITH` clause defined, which no table has to resolve.
     defined: HashSet<String>,
     /// The relations already recorded, so one named twice is recorded once.
     seen: HashSet<String>,
-}
-
-impl Visitor for TableWalk {
-    /// The walk never stops early: every relation of the statement is read.
-    type Break = ();
-
-    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
-        for cte in query.with.iter().flat_map(|with| with.cte_tables.iter()) {
-            self.defined.insert(cte.alias.name.value.clone());
-        }
-        ControlFlow::Continue(())
-    }
-
-    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
-        let named = dotted_name(relation);
-        if self.seen.insert(named.clone()) {
-            self.relations.push(named);
-        }
-        ControlFlow::Continue(())
-    }
-}
-
-/// The name an `ObjectName` spells: its identifier parts' values joined by the period that
-/// separated them.
-fn dotted_name(relation: &ObjectName) -> String {
-    let parts: Vec<String> = relation
-        .0
-        .iter()
-        .map(|part| {
-            ObjectNamePart::as_ident(part)
-                .map_or_else(|| part.to_string(), |ident| ident.value.clone())
-        })
-        .collect();
-    parts.join(".")
-}
-
-/// Whether `statement` bounds the window a scan reads: some field constrained from BELOW
-/// and from ABOVE.
-///
-/// Decided on the FORM of the constraint rather than on the name of the field it is on, so
-/// whichever field a dataset carries its instants in, a `BETWEEN` over it and a pair of
-/// comparisons around it both bound the scan, and a predicate that selects values without
-/// bounding a range does not.
-fn bounds_a_range(statement: &Statement) -> bool {
-    let mut walk = RangeWalk::default();
-    let _ = statement.visit(&mut walk);
-    walk.bounded
-        .values()
-        .any(|bounds| bounds.below && bounds.above)
-}
-
-/// Which directions each field of a statement is bounded in.
-#[derive(Debug, Default)]
-struct RangeWalk {
     /// Field name -> the bounds the statement puts on it.
     bounded: HashMap<String, Bounds>,
+    /// Every field named, each once: the fields of the record the statement reads.
+    pub(super) fields: BTreeSet<String>,
+    /// How many levels of the parse tree the walk currently stands in.
+    depth: usize,
+    /// Whether the walk met a level past [`MAX_STATEMENT_NESTING`], at which point it stopped
+    /// rather than descending further.
+    too_deep: bool,
 }
 
-/// The two sides a field can be bounded on.
-#[derive(Debug, Default, Clone, Copy)]
-struct Bounds {
-    /// A lower bound: `field >= x`, `field > x` or a `BETWEEN`'s low end.
-    below: bool,
-    /// An upper bound: `field <= x`, `field < x` or a `BETWEEN`'s high end.
-    above: bool,
-}
+impl StatementWalk {
+    /// What one walk of `statement` collects.
+    pub(super) fn of(statement: &Statement) -> Self {
+        let mut walk = Self::default();
+        let _ = statement.visit(&mut walk);
+        walk
+    }
 
-impl RangeWalk {
     /// Record that `field` is bounded below, above, or both.
     fn record(&mut self, field: String, below: bool, above: bool) {
         let bounds = self.bounded.entry(field).or_default();
         bounds.below |= below;
         bounds.above |= above;
     }
-}
 
-impl Visitor for RangeWalk {
-    /// The walk never stops early: every expression of the statement is read.
-    type Break = ();
+    /// Step one level DOWN the parse tree, answering whether the walk may read that level at
+    /// all — a level past the nesting this store admits ends the walk where it stands.
+    fn descend(&mut self) -> ControlFlow<()> {
+        self.depth = self.depth.saturating_add(1);
+        if self.depth > MAX_STATEMENT_NESTING {
+            self.too_deep = true;
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    }
 
-    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
-        match expr {
+    /// Step back UP a level.
+    fn ascend(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    /// Record what `expression` bounds, where it bounds a field at all.
+    fn record_bounds(&mut self, expression: &Expr) {
+        match expression {
             // `field BETWEEN low AND high` bounds the field on both sides at once; the
             // negated form excludes a range rather than bounding one.
             Expr::Between {
@@ -881,8 +869,122 @@ impl Visitor for RangeWalk {
             }
             _ => {}
         }
+    }
+
+    /// Record the field `expression` names, where it names one.
+    fn record_field(&mut self, expression: &Expr) {
+        let named = match expression {
+            Expr::Identifier(ident) => Some(ident.value.clone()),
+            // A qualified name is the field its last part spells; what qualifies it is the
+            // relation it is read from.
+            Expr::CompoundIdentifier(parts) => parts.last().map(|ident| ident.value.clone()),
+            _ => None,
+        };
+        if let Some(named) = named.filter(|named| !named.is_empty()) {
+            self.fields.insert(named);
+        }
+    }
+}
+
+impl Visitor for StatementWalk {
+    /// The walk never stops early: every relation and every expression of the statement is
+    /// read.
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
+        for cte in query.with.iter().flat_map(|with| with.cte_tables.iter()) {
+            self.defined.insert(cte.alias.name.value.clone());
+        }
+        // How many branches a set operation chains is read BEFORE the walk descends into them,
+        // because the parser builds that chain without recursion of its own: a statement
+        // chaining more of them than this store walks is stopped where it stands rather than
+        // read to the bottom.
+        if chains_past(&query.body, MAX_STATEMENT_NESTING.saturating_sub(self.depth)) {
+            self.too_deep = true;
+            return ControlFlow::Break(());
+        }
+        self.descend()
+    }
+
+    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<Self::Break> {
+        self.ascend();
         ControlFlow::Continue(())
     }
+
+    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
+        let named = dotted_name(relation);
+        if self.seen.insert(named.clone()) {
+            self.relations.push(named);
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<Self::Break> {
+        self.record_bounds(expression);
+        self.record_field(expression);
+        self.descend()
+    }
+
+    fn post_visit_expr(&mut self, _expression: &Expr) -> ControlFlow<Self::Break> {
+        self.ascend();
+        ControlFlow::Continue(())
+    }
+}
+
+/// Whether the branches `body` chains nest deeper than `levels`.
+///
+/// Read over an explicit list of the branches still to read rather than by calling itself, so a
+/// statement chaining thousands of branches costs one entry of that list each instead of one
+/// stack frame each.
+fn chains_past(body: &SetExpr, levels: usize) -> bool {
+    let mut unread: Vec<(&SetExpr, usize)> = vec![(body, 1)];
+    while let Some((body, depth)) = unread.pop() {
+        if depth > levels {
+            return true;
+        }
+        if let SetExpr::SetOperation { left, right, .. } = body {
+            unread.push((left, depth.saturating_add(1)));
+            unread.push((right, depth.saturating_add(1)));
+        }
+    }
+    false
+}
+
+/// The name an `ObjectName` spells: its identifier parts' values joined by the period that
+/// separated them.
+fn dotted_name(relation: &ObjectName) -> String {
+    let parts: Vec<String> = relation
+        .0
+        .iter()
+        .map(|part| {
+            ObjectNamePart::as_ident(part)
+                .map_or_else(|| part.to_string(), |ident| ident.value.clone())
+        })
+        .collect();
+    parts.join(".")
+}
+
+/// Whether `statement` bounds the window a scan reads: some field constrained from BELOW
+/// and from ABOVE.
+///
+/// Decided on the FORM of the constraint rather than on the name of the field it is on, so
+/// whichever field a dataset carries its instants in, a `BETWEEN` over it and a pair of
+/// comparisons around it both bound the scan, and a predicate that selects values without
+/// bounding a range does not.
+fn bounds_a_range(statement: &Statement) -> bool {
+    StatementWalk::of(statement)
+        .bounded
+        .values()
+        .any(|bounds| bounds.below && bounds.above)
+}
+
+/// The two sides a field can be bounded on.
+#[derive(Debug, Default, Clone, Copy)]
+struct Bounds {
+    /// A lower bound: `field >= x`, `field > x` or a `BETWEEN`'s low end.
+    below: bool,
+    /// An upper bound: `field <= x`, `field < x` or a `BETWEEN`'s high end.
+    above: bool,
 }
 
 /// The field an expression names, when it names one: an identifier, bare or qualified.

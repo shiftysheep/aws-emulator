@@ -2,13 +2,13 @@
 
 //! A Price List query that selects nothing is a successful empty page.
 //!
-//! The rule under test: in the catalog LISTING operations every input member is a
-//! SELECTOR over the catalog — `DescribeServices$ServiceCode`,
+//! The rule under test: in the catalog LISTING operations every input member that
+//! SELECTS over the catalog — `DescribeServices$ServiceCode`,
 //! `GetProducts$ServiceCode`/`Filters`, `GetAttributeValues$ServiceCode`/`AttributeName`
-//! and `ListPriceLists$ServiceCode`/`RegionCode`/`EffectiveDate` — so a selection that
-//! matches no item answers HTTP 200 with that operation's list member present, empty,
-//! and no `NextToken`; the not-found errors these operations model belong to a request
-//! that names ONE resource to resolve, which only `GetPriceListFileUrl` does.
+//! and `ListPriceLists$RegionCode`/`EffectiveDate` — answers a selection that matches no
+//! item with HTTP 200, that operation's list member present and empty, and no `NextToken`;
+//! the not-found errors these operations model belong to a member that NAMES a resource to
+//! resolve, which `GetPriceListFileUrl$PriceListArn` and `ListPriceLists$ServiceCode` do.
 //!
 //! The rows span what the rule generalises over: which operation, which selector
 //! misses, how many selectors miss at once, and the kind of miss (an unknown value, an
@@ -19,7 +19,8 @@
 use serde_json::{json, Value};
 
 use super::pricing_support::{
-    attribute_values, call, err, list_member, ok, router, service_codes, JAN_1_2022, JUL_1_2024,
+    attribute_values, call, err, error_message, list_member, ok, router, service_codes,
+    JAN_1_2022, JUL_1_2024,
 };
 
 /// A service code no catalog publishes offers for. Nothing in the API reserves it; it
@@ -141,16 +142,6 @@ async fn a_selection_that_matches_nothing_is_an_empty_page() {
             "GetAttributeValues",
             json!({ "ServiceCode": "AmazonEC2", "AttributeName": "instanceType " }),
             "AttributeValues",
-        ),
-        (
-            "ListPriceLists for a service the catalog has no price lists for",
-            "ListPriceLists",
-            json!({
-                "ServiceCode": ABSENT_SERVICE_CODE,
-                "CurrencyCode": "USD",
-                "EffectiveDate": JUL_1_2024,
-            }),
-            "PriceLists",
         ),
         (
             "ListPriceLists for a Region no price list covers",
@@ -334,8 +325,10 @@ async fn a_request_that_names_one_resource_still_refuses_an_unresolvable_one() {
     )
     .await;
 
-    // A listing for the same absent service is still an empty page, not that refusal.
-    let listed = ok(
+    // And `ListPriceLists$ServiceCode` names the service whose price lists are listed, so
+    // a code the API publishes no service for is refused too, with the API's fixed
+    // sentence — not answered as a service that simply publishes nothing.
+    let refused = err(
         &router,
         "ListPriceLists",
         &json!({
@@ -343,10 +336,13 @@ async fn a_request_that_names_one_resource_still_refuses_an_unresolvable_one() {
             "CurrencyCode": "USD",
             "EffectiveDate": JUL_1_2024,
         }),
+        400,
+        "ResourceNotFoundException",
     )
     .await;
-    assert!(
-        list_member(&listed, "PriceLists").is_empty(),
-        "case the absent service's listing: expected an empty PriceLists, got {listed}"
+    assert_eq!(
+        error_message(&refused),
+        "The specified service does not exist.",
+        "case the absent service's listing: expected the API's fixed sentence, got {refused}"
     );
 }

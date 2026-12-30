@@ -19,9 +19,9 @@
 //! whose recordings show that body it is the catalog's own error DOCUMENT,
 //! `{"Message":"<sentence>"}`, so a client decoding the member reads the sentence back out of
 //! it; for the ones whose recordings show the text, the member is the sentence alone
-//! ([`crate::wire::catalog_refusal_message`] holds that per-operation reading). The sentence
-//! itself is always reported beside it, under the lowercase `message` an SDK reads a JSON
-//! error's text from.
+//! ([`crate::wire::catalog_refusal_message`] holds that per-operation reading). The SENTENCE
+//! that catalog stated is always carried out beside it, under the lowercase
+//! `message` an SDK reads a JSON error's text from.
 //!
 //! Each sentence is fixed text over the one identifier or name the REQUEST carried, so the
 //! rows below differ along what the rule generalises over: the operation stating the refusal
@@ -42,8 +42,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, catalog_refusal_message, constraint_message, emulator, error_code, error_message, ok,
-    CATALOG_SENTENCE_OPERATIONS,
+    call, carried_catalog_answer, catalog_refusal_message, constraint_message, emulator,
+    error_code, error_message, ok, CATALOG_SENTENCE_OPERATIONS,
 };
 
 /// The member the catalog's own refusal document states its sentence in, which is also the
@@ -277,12 +277,13 @@ async fn a_catalog_entity_refusal_carries_the_catalogs_own_answer() {
             );
         }
 
-        // Whichever form the modelled member takes, the text every client is told is the
-        // sentence itself.
+        // Whichever form the modelled member takes, what every client is told is the SENTENCE
+        // that catalog stated.
+        let carried = carried_catalog_answer(Some(sentence));
         assert_eq!(
-            &constraint_message(&body),
-            sentence,
-            "case {case:?}: expected the sentence {sentence:?} itself, got {body}"
+            constraint_message(&body),
+            carried,
+            "case {case:?}: expected the stated sentence {carried:?}, got {body}"
         );
     }
 }

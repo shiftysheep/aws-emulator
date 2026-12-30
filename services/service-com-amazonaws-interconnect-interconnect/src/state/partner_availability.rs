@@ -659,10 +659,11 @@ impl ComAmazonawsInterconnectInterconnectState {
     /// Drop every search whose documented [`SEARCH_RETENTION`] has elapsed, and every
     /// token entry naming a search the store no longer holds.
     ///
-    /// Called from [`Self::materialise_due_transitions`], which runs at the top of
-    /// every operation: the expiry is owed at the instant the retention runs out
-    /// whether or not anybody asks, so materialising it is not a write a read decided
-    /// on. Dropping the dangling token entries is what BOUNDS that index: every entry
+    /// The expiry is owed at the instant the retention runs out whether or not anybody
+    /// asks, so materialising it is not a write a read decided on. It is reached from
+    /// [`Self::materialise_due_transitions`], the one pass this store settles every
+    /// clock-owed change in, which states where it runs rather than this doc restating
+    /// it. Dropping the dangling token entries is what BOUNDS that index: every entry
     /// names a search in `searches`, which holds at most [`MAX_SEARCHES`] records, so
     /// the index cannot grow past that however many `clientToken`s a caller invents.
     pub fn expire_due_searches(&mut self, now: Instant) {
@@ -1250,6 +1251,70 @@ mod tests {
                     answered.partner_id
                 );
             }
+        }
+    }
+
+    /// RULE: the ONE pass this store settles every clock-owed change in is what expires a
+    /// search — a search leaves the store at the instant its documented
+    /// [`SEARCH_RETENTION`] runs out and at no earlier one, whether or not anybody asked,
+    /// and the `clientToken` entry that names it leaves with it.
+    ///
+    /// What this adds to the connection legs asserted beside the pass itself is that the
+    /// search half is REACHED by that one pass rather than by a call of its own: the rows
+    /// drive `materialise_due_transitions`, the function every handler that takes this
+    /// store's lock goes through, and differ along how long after the search started the
+    /// next call comes — up to the published bound, at it, and past it. Handing the store
+    /// the instant the call comes at is how every owed change of this service is
+    /// materialised, so nothing here waits for the clock or depends on how fast the host
+    /// runs.
+    #[test]
+    fn the_one_clock_pass_expires_a_search_when_its_documented_retention_runs_out() {
+        let table: [(&str, Duration, bool); 5] = [
+            ("the call comes at the start itself", Duration::ZERO, true),
+            ("half way through the retention", SEARCH_RETENTION / 2, true),
+            (
+                "a moment before the retention is out",
+                SEARCH_RETENTION - Duration::from_nanos(1),
+                true,
+            ),
+            ("the instant the retention is out", SEARCH_RETENTION, false),
+            (
+                "long after the retention is out",
+                SEARCH_RETENTION * 3,
+                false,
+            ),
+        ];
+
+        for (case, elapsed, held) in table {
+            let started = Instant::now();
+            let mut store = ComAmazonawsInterconnectInterconnectState::default();
+            let id = new_search_id();
+            store.searches.insert(
+                id.clone(),
+                search(
+                    address("2121 Cooperative Way", "20147", "US"),
+                    None,
+                    started,
+                ),
+            );
+            store
+                .search_tokens
+                .insert(crate::state::idempotency_key("us-east-1", "a-token"), id.clone());
+
+            // The next call of this service, at the instant it comes.
+            store.materialise_due_transitions(started + elapsed);
+
+            let still_held = store.searches.contains_key(&id);
+            assert_eq!(
+                still_held, held,
+                "case {case:?}: expected the store to hold the search = {held}, got {still_held}"
+            );
+            let token_held = store.search_tokens.values().any(|named| *named == id);
+            assert_eq!(
+                token_held, held,
+                "case {case:?}: expected the token entry naming it to be held = {held}, got \
+                 {token_held}"
+            );
         }
     }
 }

@@ -588,8 +588,8 @@ async fn a_repeated_name_conflicts_and_an_unpublished_version_is_refused() {
 /// produced, rather than adding a second one — the `@idempotencyToken` the model marks it
 /// with.
 ///
-/// The rows differ along what the replayed request carries: the same body, and a body whose
-/// other members changed, which the token still short-circuits.
+/// The rows differ along what the repeated request carries: the same body, and a body whose
+/// other members changed, which is another request under one token.
 #[tokio::test]
 async fn a_replayed_client_token_answers_with_the_first_endpoint() {
     let router = router();
@@ -610,26 +610,36 @@ async fn a_replayed_client_token_answers_with_the_first_endpoint() {
     );
     let created = at(&first.body, "/endpoint");
 
-    // (case, the body the replay sends)
-    let rows: Vec<(&str, Value)> = vec![
-        ("the same body", json!({"endpointName": "live", "clientToken": token.clone()})),
+    // (case, the body the repeat sends, the status it is answered with)
+    let rows: Vec<(&str, Value, u16)> = vec![
         (
+            "the same body",
+            json!({"endpointName": "live", "clientToken": token.clone()}),
+            201,
+        ),
+        (
+            // One token stands for ONE request: presented for another endpoint it asks for
+            // one this service never added under it, which is refused.
             "a body whose other members changed",
             json!({
                 "endpointName": "replayed",
                 "clientToken": token.clone(),
                 "description": "a different endpoint entirely",
             }),
+            409,
         ),
     ];
 
-    for (case, body) in rows {
+    for (case, body, expected) in rows {
         let replay = create_endpoint(&router, &harness_id, &body).await;
         assert_eq!(
-            replay.status, 201,
-            "case {case:?}: a replayed idempotency token is not an error, got {} with {}",
+            replay.status, expected,
+            "case {case:?}: expected HTTP {expected}, got {} with {}",
             replay.status, replay.body
         );
+        if expected != 201 {
+            continue;
+        }
         assert_eq!(
             at(&replay.body, "/endpoint/endpointName"),
             at(&created, "/endpointName"),
@@ -644,7 +654,8 @@ async fn a_replayed_client_token_answers_with_the_first_endpoint() {
         );
     }
 
-    // The replays added nothing: the name they carried never became an endpoint of its own.
+    // Neither repeat added anything: the name they carried never became an endpoint of its
+    // own.
     let invented = get_endpoint(&router, &harness_id, "replayed").await;
     assert_eq!(
         invented.status, 404,

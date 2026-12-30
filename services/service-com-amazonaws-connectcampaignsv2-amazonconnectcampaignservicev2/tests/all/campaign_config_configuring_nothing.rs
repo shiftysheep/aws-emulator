@@ -2,11 +2,11 @@
 
 //! A campaign configuration that configures NOTHING, end to end over the wire.
 //!
-//! Every member of `ChannelSubtypeConfig` (`telephony`, `sms`, `email`, `whatsApp`) and
-//! of `CommunicationLimitsConfig` (`allChannelSubtypes`, `instanceLimitsHandling`) is
-//! optional, and both members that carry them on `Campaign` are optional too, so a
-//! request can carry a config holding no member at all. What each of the two members
-//! does with one is its own rule, and both are under test here:
+//! Every member of `ChannelSubtypeConfig` (`telephony`, `sms`, `email`, `whatsApp` and
+//! `task`) and of `CommunicationLimitsConfig` (`allChannelSubtypes`,
+//! `instanceLimitsHandling`) is optional, and both members that carry them on `Campaign`
+//! are optional too, so a request can carry a config holding no member at all. What each
+//! of the two members does with one is its own rule, and both are under test here:
 //!
 //! * an override holding no member overrides nothing, so it is TAKEN and the record
 //!   carries NO `communicationLimitsOverride` rather than an empty structure — whichever
@@ -24,8 +24,15 @@
 //! The rows span what the rules generalise over: which of the two members is written,
 //! which path writes it (create or update), how many members the config holds (none,
 //! one, two, every one of them), which member that is — the channels from the model's
-//! `ChannelSubtype` catalog (`CHANNEL_SUBTYPE_VALUES`) and the handling values from
+//! `ChannelSubtype` catalog (`CHANNEL_SUBTYPE_VALUES`), the `task` block, which the
+//! model declares beside them but that catalog has no value for (so no reader reports it
+//! and no removal can name it), and the handling values from
 //! `INSTANCE_LIMITS_HANDLING_VALUES` — and what the record held before the write.
+//!
+//! The emptiness test counts EVERY block the structure carries, the task block included,
+//! so a config holding the task block alone configures a channel and is taken by both
+//! writers; what that block then means for a dial and for a removal is owned by
+//! `task_channel_subtype.rs`.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::{
@@ -36,7 +43,8 @@ use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::sta
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::common::{
-    call, create_campaign_with, describe_campaign, error_code, router, stored_config, Harness,
+    call, create_campaign_with, describe_campaign, error_code, listed_channel_subtypes, router,
+    stored_config, Harness,
 };
 
 // The fixtures below are this suite's own, as every suite in this crate keeps its own:
@@ -46,8 +54,10 @@ use super::common::{
 /// The `ChannelSubtypeConfig` member that carries the block of one `ChannelSubtype`
 /// value.
 ///
-/// Source: the `ChannelSubtypeConfig` shape, whose per-channel members are `telephony`,
-/// `sms`, `email` and `whatsApp`.
+/// Source: the `ChannelSubtypeConfig` shape, whose members are `telephony`, `sms`,
+/// `email`, `whatsApp` and `task`. The first four are the blocks of the `ChannelSubtype`
+/// catalog's own values, which this maps; the fifth is [`TASK_MEMBER`], a block no
+/// catalog value names, so it is reached through [`with_task`] instead.
 fn member_of(channel_subtype: &str) -> &'static str {
     match channel_subtype {
         "EMAIL" => "email",
@@ -96,8 +106,36 @@ fn block(channel_subtype: &str) -> Value {
     }
 }
 
+/// The fifth member of `ChannelSubtypeConfig`: the task channel's block. The model
+/// declares it beside the four catalog channels' members, but `ChannelSubtype` — the
+/// catalog a reader reports and a removal names — carries no value for it, so it is named
+/// here rather than derived from `CHANNEL_SUBTYPE_VALUES`.
+const TASK_MEMBER: &str = "task";
+
+/// The `task` block, in the minimal form its own shape requires:
+/// `TaskChannelSubtypeConfig` marks `outboundMode` and `defaultOutboundConfig`
+/// `@required`, and `TaskOutboundConfig` asks for at least one of `contactFlowId` and
+/// `taskTemplateId`.
+fn task_block() -> Value {
+    json!({
+        "outboundMode": {"agentless": {}},
+        "defaultOutboundConfig": {"contactFlowId": "flow-0002"}
+    })
+}
+
+/// `config` with the task block added — how a row reaches the one member of the structure
+/// no `ChannelSubtype` value names, so the rules below are asserted over all five blocks
+/// and not only over the catalog's four.
+fn with_task(mut config: Value) -> Value {
+    config[TASK_MEMBER] = task_block();
+    config
+}
+
 /// A `channelSubtypeConfig` configuring each channel in `channels` — and, for an empty
 /// `channels`, the config that configures no channel at all.
+///
+/// `channels` holds `ChannelSubtype` catalog values, so this builds the four catalog
+/// channels' blocks; [`with_task`] adds the fifth.
 fn subtype_config(channels: &[&str]) -> Value {
     let mut config = json!({});
     for channel in channels {
@@ -209,37 +247,6 @@ async fn delete_block(
     );
 }
 
-/// The `channelSubtypes` `ListCampaigns` derives for the campaign `id`.
-async fn listed_channel_subtypes(
-    router: &MultiServiceRouter,
-    region: &str,
-    id: &str,
-    case: &str,
-) -> Vec<String> {
-    let (status, listed) = call(router, region, "POST", "/v2/campaigns-summary", &json!({})).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: ListCampaigns expected 200, got {status} {listed}"
-    );
-    let summaries = listed["campaignSummaryList"]
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: ListCampaigns returned no list: {listed}"));
-    let summary = summaries
-        .iter()
-        .find(|summary| summary["id"].as_str() == Some(id))
-        .unwrap_or_else(|| panic!("case {case:?}: no summary for {id}: {listed}"));
-    summary["channelSubtypes"]
-        .as_array()
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// Assert the campaign `id` holds exactly what a write of `written` leaves on the
 /// record: the config itself when it holds a member, and NO member at all when it holds
 /// none.
@@ -276,9 +283,9 @@ async fn assert_record_holds(
 ///
 /// The rows span both members, the number of members a config holds (one, two, every
 /// one, and none for the member that takes an empty one), each entry of the model's
-/// `ChannelSubtype` catalog and each entry of `InstanceLimitsHandling`. A
-/// `channelSubtypeConfig` configuring no channel is refused rather than stored, which is
-/// the test below.
+/// `ChannelSubtype` catalog, the `task` block no catalog value names, and each entry of
+/// `InstanceLimitsHandling`. A `channelSubtypeConfig` configuring no channel is refused
+/// rather than stored, which is the test below.
 #[tokio::test]
 async fn a_config_configuring_nothing_leaves_the_record_holding_no_member() {
     let region = "us-west-2";
@@ -292,9 +299,14 @@ async fn a_config_configuring_nothing_leaves_the_record_holding_no_member() {
             subtype_config(&["TELEPHONY", "SMS"]),
         ),
         (
-            "a channel subtype config configuring every channel".to_string(),
+            "a channel subtype config holding every member of the structure".to_string(),
             channel_subtype_member("EMAIL"),
-            subtype_config(CHANNEL_SUBTYPE_VALUES),
+            with_task(subtype_config(CHANNEL_SUBTYPE_VALUES)),
+        ),
+        (
+            "a channel subtype config holding the task block alone".to_string(),
+            channel_subtype_member("EMAIL"),
+            with_task(json!({})),
         ),
         (
             "an override holding no member".to_string(),
@@ -378,11 +390,7 @@ async fn a_config_configuring_nothing_leaves_the_record_holding_no_member() {
         // `ListCampaigns` derives `channelSubtypes` from the same record, so a campaign
         // configured for no channel is listed with no channel subtype.
         if member.campaign_member == "channelSubtypeConfig" {
-            let expected: Vec<String> = CHANNEL_SUBTYPE_VALUES
-                .iter()
-                .filter(|channel| config.get(member_of(channel)).is_some())
-                .map(|channel| (*channel).to_string())
-                .collect();
+            let expected = configured_subtypes(config);
             for (id, case) in [(&created, &created_case), (&updated, &updated_case)] {
                 let listed = listed_channel_subtypes(&router, region, id, case).await;
                 assert_eq!(
@@ -428,8 +436,9 @@ async fn a_config_configuring_nothing_leaves_the_record_holding_no_member() {
 ///
 /// Driven over every entry of the model's `ChannelSubtype` catalog and of
 /// `CommunicationLimitsConfigType`, so each removal the service models is compared with
-/// the update that reaches the same meaning. A channel-subtype row keeps a second
-/// channel configured: a campaign always keeps at least one channel subtype, so the
+/// the update that reaches the same meaning, plus one row whose surviving block is the
+/// `task` block no catalog value names. A channel-subtype row keeps a second channel
+/// configured: a campaign always keeps at least one channel subtype, so the
 /// removal of the LAST block is refused rather than emptying the config (which
 /// `campaign_channel_subtype_config_deletion` owns), while an override emptied of its
 /// last member is the rule above.
@@ -464,6 +473,17 @@ async fn an_emptied_config_is_the_same_record_whichever_call_emptied_it() {
             json!({}),
         ));
     }
+    // The block that SURVIVES a removal need not be a catalog channel's: the task block
+    // is a configured channel too, so the removal of a campaign's last catalog block is
+    // not the removal of its last block, and the update that reaches the same record
+    // carries the task block alone.
+    let catalog_channel = CHANNEL_SUBTYPE_VALUES[0];
+    rows.push((
+        format!("the last catalog block, {catalog_channel}, beside the task block"),
+        channel_subtype_member(catalog_channel),
+        with_task(subtype_config(&[catalog_channel])),
+        with_task(json!({})),
+    ));
 
     for (index, (case, member, config, reduced)) in rows.iter().enumerate() {
         let extra = request_for(member, config);
@@ -588,6 +608,10 @@ fn assert_no_channel_refusal(status: u16, response: &Value, case: &str) {
 
 /// The `ChannelSubtype` values a config configures, in the model catalog's own order —
 /// what `ListCampaigns` derives from the stored config.
+///
+/// The task block is not among them: the catalog carries no value for it, so no reader
+/// reports that channel even though the config holds its block (`task_channel_subtype.rs`
+/// owns that rule).
 fn configured_subtypes(config: &Value) -> Vec<String> {
     CHANNEL_SUBTYPE_VALUES
         .iter()
@@ -604,9 +628,10 @@ fn configured_subtypes(config: &Value) -> Vec<String> {
 ///
 /// The rows differ along what the rule generalises over: what the campaign the update is
 /// held against is configured with — each entry of the model's `ChannelSubtype` catalog
-/// alone, two channels, every channel, and no config at all — so the refusal turns on
-/// the config the REQUEST carried and not on what the record held. Each row then takes a
-/// config configuring one channel, so the emptiness is what is refused and not the call.
+/// alone, the `task` block alone, two channels, every member of the structure, and no
+/// config at all — so the refusal turns on the config the REQUEST carried and not on what
+/// the record held. Each row then takes a config configuring one channel, so the
+/// emptiness is what is refused and not the call.
 #[tokio::test]
 async fn a_channel_subtype_config_configuring_no_channel_is_refused_by_every_writer() {
     let region = "us-east-1";
@@ -615,45 +640,46 @@ async fn a_channel_subtype_config_configuring_no_channel_is_refused_by_every_wri
     let member = channel_subtype_member(CHANNEL_SUBTYPE_VALUES[0]);
     let configuring_nothing = subtype_config(&[]);
 
-    // (case, the channels the campaign under test was created configured for — an empty
-    //  list meaning a campaign created with the optional member left out, which is the
-    //  record's own representation of a campaign configured for no channel)
-    let mut rows: Vec<(String, Vec<&str>)> = vec![
-        ("no channel subtype config at all".to_string(), Vec::new()),
+    // (case, the config the campaign under test was created with — `Value::Null` meaning
+    //  a campaign created with the optional member left out, which is the record's own
+    //  representation of a campaign configured for no channel)
+    let mut rows: Vec<(String, Value)> = vec![
+        ("no channel subtype config at all".to_string(), Value::Null),
         (
             "two channels configured".to_string(),
-            vec!["TELEPHONY", "SMS"],
+            subtype_config(&["TELEPHONY", "SMS"]),
         ),
         (
-            "every channel configured".to_string(),
-            CHANNEL_SUBTYPE_VALUES.to_vec(),
+            "every member of the structure configured".to_string(),
+            with_task(subtype_config(CHANNEL_SUBTYPE_VALUES)),
+        ),
+        (
+            "the task block alone configured".to_string(),
+            with_task(json!({})),
         ),
     ];
     // One row per channel the model's catalog holds, so the rule is asserted against a
     // campaign configured for each of them and not only for the ones a report cited.
     for channel in CHANNEL_SUBTYPE_VALUES {
-        rows.push((format!("{channel} alone configured"), vec![channel]));
+        rows.push((
+            format!("{channel} alone configured"),
+            subtype_config(&[channel]),
+        ));
     }
 
-    for (index, (case, channels)) in rows.iter().enumerate() {
+    for (index, (case, created)) in rows.iter().enumerate() {
         // The campaign the update is held against. A config configuring no channel is
         // not one a create may carry either, so the row about a campaign holding none
         // creates one with the member left out.
-        let configured = subtype_config(channels);
-        let created = if channels.is_empty() {
-            Value::Null
-        } else {
-            configured.clone()
-        };
         let id = create_campaign_with(
             &router,
             region,
             instance,
             &format!("configured-{index}"),
-            request_for(&member, &created),
+            request_for(&member, created),
         )
         .await;
-        assert_record_holds(&router, region, &id, &member, &created, case).await;
+        assert_record_holds(&router, region, &id, &member, created, case).await;
 
         // The create: a request carrying the config configuring no channel mints
         // nothing at all.
@@ -691,9 +717,9 @@ async fn a_channel_subtype_config_configuring_no_channel_is_refused_by_every_wri
             )
             .await;
             assert_no_channel_refusal(status, &body, &update_case);
-            assert_record_holds(&router, region, &id, &member, &created, &update_case).await;
+            assert_record_holds(&router, region, &id, &member, created, &update_case).await;
             let listed = listed_channel_subtypes(&router, region, &id, &update_case).await;
-            let expected = configured_subtypes(&configured);
+            let expected = configured_subtypes(created);
             assert_eq!(
                 listed, expected,
                 "case {update_case:?}: expected channelSubtypes {expected:?}, got {listed:?}"

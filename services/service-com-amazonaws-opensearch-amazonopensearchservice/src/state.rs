@@ -411,7 +411,15 @@ use crate::ops::types::{
 /// the latest version and what every upgrade path ends on. A release added to the
 /// current line therefore goes here, at the end — the one place both reads of the
 /// catalog project — and gets its row in [`SERVICE_SOFTWARE_RELEASES`] with it.
-pub const SUPPORTED_ENGINE_VERSIONS: [&str; 37] = [
+///
+/// Membership is the whole of what the catalog states, so an entry belongs here only for a
+/// release the service actually OFFERS: every read derived from this set advertises its
+/// entries as releases a caller may run, upgrade onto and ask the per-release catalogs
+/// about — the head of the published listing most of all, since that is the release a
+/// version-less create runs and the one a refusal offers as the newest retry. A release
+/// the service does not offer is therefore not projected from here by extrapolating the
+/// line one minor further.
+pub const SUPPORTED_ENGINE_VERSIONS: [&str; 36] = [
     "Elasticsearch_1.5",
     "Elasticsearch_2.3",
     "Elasticsearch_5.1",
@@ -448,7 +456,6 @@ pub const SUPPORTED_ENGINE_VERSIONS: [&str; 37] = [
     "OpenSearch_3.3",
     "OpenSearch_3.5",
     "OpenSearch_3.7",
-    "OpenSearch_3.9",
 ];
 
 /// The published catalog in the order the service PUBLISHES it: newest release first,

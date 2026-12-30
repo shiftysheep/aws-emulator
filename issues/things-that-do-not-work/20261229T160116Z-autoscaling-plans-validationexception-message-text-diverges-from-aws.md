@@ -1,0 +1,76 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: autoscalingplans-customized-scaling-metric-statistic-enum-precedes-dimension-rule
+Issue-Step: task#3
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: autoscalingplans-customized-scaling-metric-statistic-enum-precedes-dimension-rule autoscalingplans-load-metric-resource-label-length autoscalingplans-load-metric-type-enum autoscalingplans-scaling-metric-type-enum autoscalingplans-scaling-plan-name-character-grammar autoscalingplans-scaling-plan-name-length-bounds autoscalingplans-forecast-data-type-enum-cells autoscalingplans-update-plan-metric-type-enums autoscalingplans-describe-plan-name-filter-grammar autoscalingplans-describe-plan-name-length-bounds autoscalingplans-create-plan-buffer-time-lower-bound
+Issue-Shape-Id: com.amazonaws.autoscalingplans#AnyScaleScalingPlannerFrontendService
+Issue-Key: autoscaling-plans|CreateScalingPlan|4xx->4xx|$.message
+Issue-Key: autoscaling-plans|GetScalingPlanResourceForecastData|4xx->4xx|$.message
+Issue-Key: autoscaling-plans|UpdateScalingPlan|4xx->4xx|$.message
+Issue-Key: autoscaling-plans|DescribeScalingPlans|4xx->4xx|$.message
+Issue-Key: autoscaling-plans|CreateScalingPlan|4xx->4xx|$.Message
+Issue-Finder-Service: com.amazonaws.autoscalingplans#AnyScaleScalingPlannerFrontendService
+Issue-Trace-Services: com.amazonaws.autoscalingplans#AnyScaleScalingPlannerFrontendService
+Issue-Commit: 3270b5c251969970d629a7774d333cb45d3f781e
+
+# autoscaling-plans ValidationException message text diverges from AWS wording for enum sets, list constraints and the buffer-time rule
+
+> _Note: this issue was identified against the code base at commit `3270b5c251969970d629a7774d333cb45d3f781e`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateScalingPlan
+
+## Description
+Three root causes in how this service WORDS a refusal it otherwise gets right: in every case the HTTP status (400) and the error code (ValidationException) match, and only the message text diverges. This bundle has 3 causes; ALL THREE must be closed before submitting.
+
+Related open issue: 20261229T120718Z-autoscaling-plans-3-net-new-causes-duplicate-plan.md, whose Cause 2 reports the same renderer emitting a SORTED enum value set for PredictiveScalingMode. It does NOT cover the three enums below (MetricStatistic, ForecastDataType, ScalingMetricType), whose AWS order is not the model's declared order either, nor Causes 2-3 here.
+
+Cause 1 of 3: the enum value set in a constraint-violation message is rendered in the model's declared order instead of the order AWS emits.
+AWS: Smithy: MetricStatistic values [Average, Minimum, Maximum, SampleCount, Sum]; ForecastDataType values [CapacityForecast, LoadForecast, ScheduledActionMinCapacity, ScheduledActionMaxCapacity]; ScalingMetricType values [ASGAverageCPUUtilization, ASGAverageNetworkIn, ASGAverageNetworkOut, DynamoDBReadCapacityUtilization, DynamoDBWriteCapacityUtilization, ECSServiceAverageCPUUtilization, ECSServiceAverageMemoryUtilization, ALBRequestCountPerTarget, RDSReaderAverageCPUUtilization, RDSReaderAverageDatabaseConnections, EC2SpotFleetRequestAverageCPUUtilization, EC2SpotFleetRequestAverageNetworkIn, EC2SpotFleetRequestAverageNetworkOut]; error ValidationException (errorKind client, httpError 400). Recorded behavior is the oracle for the ORDER: an off-list value is refused HTTP 400 with message "1 validation error detected: Value '<value>' at '<member path>' failed to satisfy constraint: Member must satisfy enum value set: [<set>]", and AWS renders that set in a fixed per-enum order that is NOT the declared order and NOT sorted — [Maximum, SampleCount, Sum, Minimum, Average] for MetricStatistic, [LoadForecast, ScheduledActionMinCapacity, CapacityForecast, ScheduledActionMaxCapacity] for ForecastDataType, and the recorded 13-value order for ScalingMetricType (EC2SpotFleetRequestAverageCPUUtilization first, ECSServiceAverageCPUUtilization last). The whole constraint sentence is fixed text; the variable parts are the rejected value, the lowerCamel member path built from the request, and the enum's value set rendered in that per-enum order. Hypothesis: AWS renders the set from an unordered collection whose iteration order is stable for a given value set.
+Emulator: identical status, code, value and member path, but the set is rendered in the Smithy model's declared order for all three enums.
+Why: the constraint-violation envelope is what every SDK surfaces verbatim, so a client or test that asserts on the refusal sentence of an enum member never matches, and the divergence is systematic for every enum this service renders this way rather than specific to one request.
+Fix: the shared constraint-violation renderer these enum checks feed (the enum value-set clause built from the <ENUM>_VALUES tables in services/service-com-amazonaws-autoscalingplans-anyscalescalingplannerfrontendservice/src/ops/types.rs, used by create_scaling_plan.rs, update_scaling_plan.rs and get_scaling_plan_resource_forecast_data.rs) must emit each enum's set in that enum's AWS message order, carried per enum rather than derived from the model order or sorted.
+Traces: autoscalingplans-customized-scaling-metric-statistic-enum-precedes-dimension-rule#task#3 (MetricStatistic, with 7 further affected steps across autoscalingplans-load-metric-resource-label-length, -load-metric-type-enum, -scaling-metric-type-enum, -scaling-plan-name-character-grammar and -scaling-plan-name-length-bounds), autoscalingplans-forecast-data-type-enum-cells#task#1 and #task#2 (ForecastDataType), autoscalingplans-update-plan-metric-type-enums#task#1 and #task#2 (ScalingMetricType on UpdateScalingPlan).
+
+Cause 2 of 3: a violation on a LIST member is reported per-member instead of as AWS's whole-list, multi-constraint sentence.
+AWS: Smithy: DescribeScalingPlansRequest$ScalingPlanNames is a list whose member is ScalingPlanName with @length 1..128 and @pattern ^[\p{Print}&&[^|:/]]+$. Recorded behavior: a bad element is refused HTTP 400 ValidationException with "1 validation error detected: Value '[<the whole list, comma-joined, in brackets>]' at 'scalingPlanNames' failed to satisfy constraint: Member must satisfy constraint: [Member must have length less than or equal to 128, Member must have length greater than or equal to 1, Member must satisfy regular expression pattern: [\p{Print}&&[^|:/]]+]" — i.e. the reported value is the LIST rendered in brackets, the member path is the list member 'scalingPlanNames' with no index, and the constraint clause enumerates ALL of the member's modeled constraints in that order, not just the one that failed.
+Emulator: reports "1 validation error detected: Value '<the single element>' at 'scalingPlanNames.1.member' failed to satisfy constraint: Member must satisfy regular expression pattern: [\p{Print}&&[^|:/]]+" — element instead of list, an indexed '.1.member' path, and only the failing constraint.
+Why: a client matching AWS's sentence cannot tell which input was rejected (it expects the list it sent) and sees a member path AWS does not use for this shape; the divergence applies to every list-member constraint this service validates, not to one name.
+Fix: the constraint-violation renderer in src/ops/types.rs must, for a violation on a list's member shape, report the whole list value, the un-indexed list member path, and the combined constraint list — keeping the per-member indexed form only where AWS uses it (as in the nested scalingInstructions.N.member paths of Cause 1).
+Traces: autoscalingplans-describe-plan-name-filter-grammar#task#1, autoscalingplans-describe-plan-name-length-bounds#task#1 and #task#3.
+
+Cause 3 of 3: the ScheduledActionBufferTime-without-load-metric refusal is reworded by the emulator.
+AWS: Smithy: ScalingInstruction$ScheduledActionBufferTime (@range min 0) is documented as valid only when configuring predictive scaling, which requires a PredefinedLoadMetricSpecification or CustomizedLoadMetricSpecification; error ValidationException (httpError 400). Recorded behavior: an instruction that sets ScheduledActionBufferTime with neither load metric specification is refused HTTP 400 with Message "A load metric specification must be specified when scheduled action buffer time is specified" — the whole sentence is fixed text, with no variable part (note the 'Message' key, not 'message').
+Emulator: same status and code, but Message reads "ScalingInstructions[0].ScheduledActionBufferTime: only valid when configuring predictive scaling, which requires a load metric specification" — an emulator-authored sentence prefixed with a PascalCase indexed member path AWS does not use for this class of refusal.
+Why: the message is part of the contract; a client distinguishing this semantic refusal from the input-shape violations the same operation raises matches AWS's sentence and does not match here.
+Fix: the semantic-validation branch for ScheduledActionBufferTime in the CreateScalingPlan handler (src/ops/create_scaling_plan.rs, shared with update_scaling_plan.rs) must emit AWS's sentence, with the string held beside this service's other refusal wording rather than composed from a member path.
+Traces: autoscalingplans-create-plan-buffer-time-lower-bound#task#6.
+
+## Evidence
+Trace set simparity-wire-aws-v1, service autoscaling-plans (22 fixtures replayed, 113/144 steps passed, 31 mismatched). No cluster in this bundle carries stub_path or owned_by. In all three causes the status and error code match and only the message text diverges.
+
+Cause 1 — fixture autoscalingplans-customized-scaling-metric-statistic-enum-precedes-dimension-rule, step task#3 (CreateScalingPlan), 400 -> 400, key $.message:
+  expected "1 validation error detected: Value 'sum' at 'scalingInstructions.1.member.targetTrackingConfigurations.1.member.customizedScalingMetricSpecification.statistic' failed to satisfy constraint: Member must satisfy enum value set: [Maximum, SampleCount, Sum, Minimum, Average]"
+  actual   "... Member must satisfy enum value set: [Average, Minimum, Maximum, SampleCount, Sum]"
+  (8 affected steps in this cluster, incl. autoscalingplans-load-metric-type-enum#task#1/#task#2, -scaling-metric-type-enum#task#1/#task#2, -scaling-plan-name-character-grammar#task#4, -scaling-plan-name-length-bounds#task#3, -load-metric-resource-label-length#task#2.)
+  fixture autoscalingplans-forecast-data-type-enum-cells, step task#1 (GetScalingPlanResourceForecastData): expected "...Value 'loadForecast' at 'forecastDataType' ... enum value set: [LoadForecast, ScheduledActionMinCapacity, CapacityForecast, ScheduledActionMaxCapacity]", actual "...[CapacityForecast, LoadForecast, ScheduledActionMinCapacity, ScheduledActionMaxCapacity]".
+  fixture autoscalingplans-update-plan-metric-type-enums, step task#1 (UpdateScalingPlan): expected "...Value 'ASGAverageCpuUtilization' at 'scalingInstructions.1.member.targetTrackingConfigurations.1.member.predefinedScalingMetricSpecification.predefinedScalingMetricType' ... enum value set: [EC2SpotFleetRequestAverageCPUUtilization, RDSReaderAverageDatabaseConnections, ASGAverageCPUUtilization, ECSServiceAverageMemoryUtilization, EC2SpotFleetRequestAverageNetworkOut, ASGAverageNetworkOut, DynamoDBReadCapacityUtilization, ASGAverageNetworkIn, EC2SpotFleetRequestAverageNetworkIn, DynamoDBWriteCapacityUtilization, RDSReaderAverageCPUUtilization, ALBRequestCountPerTarget, ECSServiceAverageCPUUtilization]", actual the model's declared order [ASGAverageCPUUtilization, ASGAverageNetworkIn, ASGAverageNetworkOut, DynamoDBReadCapacityUtilization, DynamoDBWriteCapacityUtilization, ECSServiceAverageCPUUtilization, ECSServiceAverageMemoryUtilization, ALBRequestCountPerTarget, RDSReaderAverageCPUUtilization, RDSReaderAverageDatabaseConnections, EC2SpotFleetRequestAverageCPUUtilization, EC2SpotFleetRequestAverageNetworkIn, EC2SpotFleetRequestAverageNetworkOut].
+
+Cause 2 — fixture autoscalingplans-describe-plan-name-filter-grammar, step task#1 (DescribeScalingPlans), 400 -> 400, key $.message:
+  expected "1 validation error detected: Value '[sim2real-probe-asp-dgram-<id>:v1]' at 'scalingPlanNames' failed to satisfy constraint: Member must satisfy constraint: [Member must have length less than or equal to 128, Member must have length greater than or equal to 1, Member must satisfy regular expression pattern: [\p{Print}&&[^|:/]]+]"
+  actual   "1 validation error detected: Value 'sim2real-probe-asp-dgram-<id>:v1' at 'scalingPlanNames.1.member' failed to satisfy constraint: Member must satisfy regular expression pattern: [\p{Print}&&[^|:/]]+"
+  Same cluster: autoscalingplans-describe-plan-name-length-bounds#task#1 and #task#3.
+
+Cause 3 — fixture autoscalingplans-create-plan-buffer-time-lower-bound, step task#6 (CreateScalingPlan), 400 -> 400, key $.Message:
+  expected "A load metric specification must be specified when scheduled action buffer time is specified"
+  actual   "ScalingInstructions[0].ScheduledActionBufferTime: only valid when configuring predictive scaling, which requires a load metric specification"
+
+Model evidence (services/service-com-amazonaws-autoscalingplans-anyscalescalingplannerfrontendservice/smithy-model/com-amazonaws-autoscalingplans-anyscalescalingplannerfrontendservice.json): MetricStatistic / ForecastDataType / ScalingMetricType value lists as quoted above; ScalingPlanNames member @length 1..128 + @pattern ^[\p{Print}&&[^|:/]]+$; ScalingInstruction$ScheduledActionBufferTime @range min 0 with the "Only valid when configuring predictive scaling" documentation; ValidationException errorKind client / httpError 400 / awsQueryError code ValidationException.
+
+## Steps to Reproduce
+1. Boot the emulator from this checkout and replay the simparity-wire-aws-v1 corpus (replay_wire_corpus), or drive the calls below by hand.
+2. Cause 1: CreateScalingPlan with TargetTrackingConfigurations[0].CustomizedScalingMetricSpecification.Statistic = 'sum' -> 400 ValidationException whose enum value set reads [Average, Minimum, Maximum, SampleCount, Sum] instead of [Maximum, SampleCount, Sum, Minimum, Average]. Repeat with GetScalingPlanResourceForecastData ForecastDataType='loadForecast' and with UpdateScalingPlan PredefinedScalingMetricSpecification.PredefinedScalingMetricType='ASGAverageCpuUtilization' for the other two enums.
+3. Cause 2: DescribeScalingPlans with ScalingPlanNames = ['<name>:v1'] (a colon, excluded by the member pattern) -> the message reports the single element at 'scalingPlanNames.1.member' with only the pattern clause, instead of the bracketed list at 'scalingPlanNames' with the combined length+length+pattern clause. Same with an over-long/empty name (fixture autoscalingplans-describe-plan-name-length-bounds).
+4. Cause 3: CreateScalingPlan with one instruction that sets ScheduledActionBufferTime (e.g. 0) and supplies neither PredefinedLoadMetricSpecification nor CustomizedLoadMetricSpecification -> 400 ValidationException whose Message is the emulator's 'ScalingInstructions[0].ScheduledActionBufferTime: ...' sentence instead of "A load metric specification must be specified when scheduled action buffer time is specified".

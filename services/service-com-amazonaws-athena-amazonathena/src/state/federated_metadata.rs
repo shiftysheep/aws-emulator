@@ -570,9 +570,16 @@ fn arrow_schema(bytes: &[u8]) -> Option<::arrow_schema::Schema> {
     if let Ok(schema) = ::arrow_ipc::convert::try_schema_from_ipc_buffer(bytes) {
         return Some(schema);
     }
-    let message = ::arrow_ipc::root_as_message(bytes).ok()?;
-    let schema = message.header_as_schema()?;
-    ::arrow_ipc::convert::try_fb_to_schema(schema).ok()
+    // A BARE flatbuffer message carries none of the framing the reader above requires, so it
+    // is framed the way the format states a message is — a four-byte little-endian length
+    // ahead of the message — and read through that same FALLIBLE reader. Reading it that way
+    // rather than converting the flatbuffer by hand is what keeps a malformed schema an
+    // answer of `None` instead of a decode this code would have to judge itself.
+    let length = u32::try_from(bytes.len()).ok()?;
+    let mut framed = Vec::with_capacity(bytes.len() + 4);
+    framed.extend_from_slice(&length.to_le_bytes());
+    framed.extend_from_slice(bytes);
+    ::arrow_ipc::convert::try_schema_from_ipc_buffer(&framed).ok()
 }
 
 /// What a column of `arrow` type is reported as, in the type names Athena reports a

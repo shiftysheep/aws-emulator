@@ -134,10 +134,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_FILTERS, MAX_PAGE_SIZE, MatchBudget,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it — an allocation
-        // is named by the pool it came out of, which carries its own Region. The store is
-        // reached through the engine held on `self`.
-        let _ = ctx;
+        // "The Region you use should be the IPAM pool locale" (`GetIpamPoolAllocations`), so
+        // the Region the request was signed for is read: a pool is available for allocations in
+        // its locale alone, which is where its allocations are read
+        // ([`crate::state::require_ipam_pool_allocations_readable_in`]). The store is reached
+        // through the engine held on `self`.
+        let region = crate::state::request_region(ctx.parts());
 
         // "The token for the next page of results" (`$NextToken`) — anything else is refused
         // rather than read as a position, and it is refused before any other member is looked
@@ -222,6 +224,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // dispatch for a request whose page size the model's walk would otherwise refuse first
         // ([`crate::service::resolution_order`]).
         crate::state::require_known_ipam_pool(&store, pool_id)?;
+
+        // "The Region you use should be the IPAM pool locale. The locale is the Amazon Web
+        // Services Region where this IPAM pool is available for allocations"
+        // (`GetIpamPoolAllocations`): a pool localed to ANOTHER Region is not available here, so
+        // this Region's endpoint has no allocations of it to report — asked through the crate's
+        // one reading of that question, which answers the same thing an id this Region holds no
+        // pool for is answered.
+        crate::state::require_ipam_pool_allocations_readable_in(&store, pool_id, &region)?;
 
         // The allocations made out of the pool, with every filter then holding ("If you
         // specify multiple filters, the filters are joined with an AND" — `Filter`). Every

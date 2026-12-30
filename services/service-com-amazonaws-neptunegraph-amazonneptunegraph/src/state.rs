@@ -4532,7 +4532,7 @@ macro_rules! graph_record_output {
                     // that carries a provisioned graph's `memory` and a graph session's
                     // `minMemory` (see `GraphCompute::reported_memory`).
                     provisioned_memory: graph.compute.reported_memory(),
-                    compute_configuration: Some(graph.compute.as_wire()),
+                    compute_configuration: graph.compute.as_wire(),
                     endpoint: Some(graph.endpoint.clone()),
                     public_connectivity: Some(graph.public_connectivity),
                     vector_search_configuration: graph.vector_search_configuration.clone(),
@@ -4569,7 +4569,7 @@ impl From<&Graph> for crate::ops::types::GraphSummary {
             arn: graph.arn.clone(),
             status: Some(graph.status.as_wire().to_string()),
             provisioned_memory: graph.compute.reported_memory(),
-            compute_configuration: Some(graph.compute.as_wire()),
+            compute_configuration: graph.compute.as_wire(),
             public_connectivity: Some(graph.public_connectivity),
             endpoint: Some(graph.endpoint.clone()),
             replica_count: Some(graph.replica_count),

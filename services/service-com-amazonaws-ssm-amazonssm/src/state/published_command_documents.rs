@@ -334,10 +334,13 @@ pub const RUN_DOCUMENT: &str = r#"{
 
 /// Makes the agent apply its associations again, immediately.
 ///
-/// Published at schema 1.2, the agent's legacy plugin model: its one plugin is declared
-/// under `runtimeConfig`, and nothing about that plugin restricts the node platform.
+/// Published at schema 2.0, the generation of the command schema whose steps are declared as
+/// `mainSteps` — "the schema version" is a fact of the ONE document Amazon published rather
+/// than of the command family, and the catalogue holds this document at that generation
+/// while it still holds others at the legacy 1.2 one. Nothing about the step's plugin
+/// restricts the node platform.
 pub const REFRESH_ASSOCIATION: &str = r#"{
-  "schemaVersion": "1.2",
+  "schemaVersion": "2.0",
   "description": "Apply the State Manager associations of a managed node immediately.",
   "parameters": {
     "associationIds": {
@@ -346,16 +349,15 @@ pub const REFRESH_ASSOCIATION: &str = r#"{
       "default": []
     }
   },
-  "runtimeConfig": {
-    "aws:refreshAssociation": {
-      "properties": [
-        {
-          "id": "0.aws:refreshAssociation",
-          "associationIds": "{{ associationIds }}"
-        }
-      ]
+  "mainSteps": [
+    {
+      "action": "aws:refreshAssociation",
+      "name": "refreshAssociation",
+      "inputs": {
+        "associationIds": "{{ associationIds }}"
+      }
     }
-  }
+  ]
 }"#;
 
 /// Joins a node to an AWS Directory Service domain.

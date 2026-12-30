@@ -657,6 +657,11 @@ service-com-amazonaws-eventbridge-awsevents = { workspace = true }
 # deployed document the handler polls is served by the data plane.
 service-com-amazonaws-appconfig-amazonappconfig = { workspace = true }
 service-com-amazonaws-appconfigdata-appconfigdata = { workspace = true }
+# The AppConfig CLOUD EXTENSION, mounted beside them for the suite over the local HTTP
+# interface the Cloud Extensions runtime serves inside a sandbox: the read a handler makes on
+# that loopback port is answered by this service, out of the configuration the suite deployed
+# through AppConfig's own operations.
+service-com-amazonaws-appconfigcloudextension-appconfig = { workspace = true }
 # The image analysis service a handler's own call asks what an object holds, mounted beside
 # lambda on ONE engine: the labels a handler records are asserted against what that service
 # answers for the same image when a client calls it directly.

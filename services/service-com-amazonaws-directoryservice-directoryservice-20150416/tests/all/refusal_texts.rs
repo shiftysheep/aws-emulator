@@ -39,7 +39,7 @@ use crate::certificates::{
     certificate_pem, connector_in_service, TYPE_CLIENT_CERT_AUTH, TYPE_CLIENT_LDAPS,
 };
 use crate::directory_lifecycle::{
-    call, create_directory, minimal_create, ok, service, string, PAST_ONE_SPAN,
+    await_in_service, call, create_directory, minimal_create, ok, service, string, PAST_ONE_SPAN,
 };
 use crate::microsoft_ad::{create_microsoft_ad, minimal_microsoft_ad};
 use crate::shared_directories::{consumer_account, share_body, SHARE_METHOD_CATALOG};
@@ -637,7 +637,11 @@ async fn an_unresolvable_snapshot_filter_is_an_invalid_parameter() {
         "snapshot filters",
     )
     .await;
-    tokio::time::sleep(PAST_ONE_SPAN).await;
+    // A snapshot can only be taken of a directory that is IN SERVICE, so both of them are
+    // POLLED into that stage — the condition the case needs — rather than waited out.
+    for id in [&directory_id, &doomed_directory] {
+        await_in_service(&router, id, "snapshot filters").await;
+    }
 
     let kept = string(
         &ok(
@@ -724,21 +728,39 @@ async fn an_unresolvable_snapshot_filter_is_an_invalid_parameter() {
         );
     }
 
-    // The `DirectoryId` filter is the other family: an id no directory is stored under is
+    // The `DirectoryId` filter is the other family: an id this account was NEVER issued is
     // reported as an invalid directory id under the lookup refusal, so the two filters are
     // not collapsed into one class.
+    let never_issued = "d-00000000ff";
     let directory_filter = refusal(
         &router,
         "DescribeSnapshots",
-        json!({ "DirectoryId": &doomed_directory }),
+        json!({ "DirectoryId": never_issued }),
         "EntityDoesNotExistException",
         "a directory filter naming no directory",
     )
     .await;
     assert_eq!(
         stated(&directory_filter),
-        format!("Invalid directory ID: {doomed_directory}."),
+        format!("Invalid directory ID: {never_issued}."),
         "case \"a directory filter naming no directory\": unexpected diagnostic"
+    );
+
+    // ...while an id whose directory this account HELD and has since deleted is one it was
+    // issued: the listing is served and reports the snapshots that are there, which is none —
+    // they went with the directory.
+    let gone = ok(
+        &router,
+        "DescribeSnapshots",
+        json!({ "DirectoryId": &doomed_directory }),
+        "a directory filter naming a deleted directory",
+    )
+    .await;
+    assert_eq!(
+        gone["Snapshots"],
+        json!([]),
+        "case \"a directory filter naming a deleted directory\": expected the snapshots of the \
+         deleted {doomed_directory} to be reported as none, got {gone}"
     );
 
     // The snapshot that IS stored still lists, so the refusals above are about the absent

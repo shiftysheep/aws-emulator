@@ -354,6 +354,10 @@ impl ComAmazonawsEc2Amazonec2State {
         member: &str,
         cidr: &str,
     ) -> Result<(), Scaffolded<E>> {
+        // A pool nothing has been provisioned to holds no space AT ALL, which is a different
+        // cause from a range sitting outside the space it holds, and is the one EC2 reports
+        // first ([`ipam_pool_without_provisioned_cidrs`]).
+        self.require_provisioned_ipam_pool_space(pool_id)?;
         match self.ipam_pool_space_fault(pool_id, cidr) {
             None => Ok(()),
             Some(IpamPoolSpaceFault::OutsideProvisionedSpace) => {
@@ -369,6 +373,26 @@ impl ComAmazonawsEc2Amazonec2State {
                 )))
             }
         }
+    }
+
+    /// Hold the pool `pool_id` to having SPACE to hand out at all: a pool nothing has been
+    /// provisioned to can serve no allocation of any size.
+    ///
+    /// "Provision a CIDR to an IPAM pool. You can use this action to provision new CIDRs to a
+    /// top-level pool or to transfer a CIDR from a top-level pool to a pool within it"
+    /// (`ProvisionIpamPoolCidr`): until something has been provisioned, the pool holds no
+    /// addresses, so every request for one is refused for the POOL rather than for the range or
+    /// the size it asked for ([`ipam_pool_without_provisioned_cidrs`] is the wording). The ONE
+    /// reading of that question, asked by every path that takes space out of a pool, so the
+    /// empty-pool cause reads one way however the request named the space it wanted.
+    pub fn require_provisioned_ipam_pool_space<E>(
+        &self,
+        pool_id: &str,
+    ) -> Result<(), Scaffolded<E>> {
+        if self.ipam_pool_provisioned_cidrs(pool_id).is_empty() {
+            return Err(ipam_pool_without_provisioned_cidrs(pool_id));
+        }
+        Ok(())
     }
 
     /// Why the pool `pool_id` cannot hand out the range `cidr` — `None` for a range it can.
@@ -413,6 +437,10 @@ impl ComAmazonawsEc2Amazonec2State {
         allowed: &[String],
         disallowed: &[String],
     ) -> Result<String, Scaffolded<E>> {
+        // The pool's own space first: a pool nothing has been provisioned to has no free block
+        // of ANY size, and EC2 says so about the pool rather than about the size that was asked
+        // for ([`ipam_pool_without_provisioned_cidrs`]).
+        self.require_provisioned_ipam_pool_space(pool_id)?;
         let space = self.ipam_pool_provisioned_cidrs(pool_id);
         let taken = self.ipam_pool_allocated_cidrs(pool_id);
         let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
@@ -717,23 +745,82 @@ pub fn require_compliant_allocation_cidr<E>(
     require_compliant_allocation_length(pool, pool_id, member, length)
 }
 
+/// Refuse a request for space out of an IPAM pool nothing has been provisioned to: HTTP 400
+/// `InvalidParameterValue`.
+///
+/// Recorded behaviour: the sentence is `The pool <pool id> does not have any pool cidrs
+/// provisioned.`, whose fixed text is `The pool `, ` does not have any pool cidrs
+/// provisioned.` and whose one variable part is the pool the request named — the pool is the
+/// thing at fault, so neither the range nor the size the request asked for is named.
+///
+/// The ONE wording of that cause, so a caller that named a range and one that named only a
+/// netmask length are told the same thing about the same empty pool. The echo of the id is
+/// bounded by the one reader every refusal of this crate quotes a caller-chosen id through
+/// ([`echoed_resource_id`]).
+pub fn ipam_pool_without_provisioned_cidrs<E>(pool_id: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "The pool {pool_id} does not have any pool cidrs provisioned.",
+        pool_id = echoed_resource_id(pool_id),
+    ))
+}
+
+/// `()` if the allocations of the pool `pool_id` are READ in this Region, or the refusal a
+/// request made at another Region's endpoint earns.
+///
+/// "The Region you use should be the IPAM pool locale. The locale is the Amazon Web Services
+/// Region where this IPAM pool is available for allocations" (`GetIpamPoolAllocations`): a pool
+/// hands out space in its locale and nowhere else, so the allocations OF that space belong to
+/// that Region's endpoint — reading them anywhere else is an operation that Region does not
+/// support for that pool, which is what EC2 answers it as. Recorded behaviour: HTTP 400
+/// `UnsupportedOperation` with `The operation GetIpamPoolAllocations is not supported for pool
+/// <ipam-pool-id> in <region> region.`, whose variable parts are the pool the request named and
+/// the Region it was made in.
+///
+/// A pool that names NO locale is available in any Region of its IPAM ("default is none and
+/// means any locale", `CreateIpamPoolRequest$Locale`), so its allocations are read wherever it
+/// is, and a pool this store does not hold is resolved by [`require_known_ipam_pool`] before
+/// this is asked.
+pub fn require_ipam_pool_allocations_readable_in<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    pool_id: &str,
+    region: &str,
+) -> Result<(), Scaffolded<E>> {
+    let localed_elsewhere = store
+        .ipam_pools
+        .get(pool_id)
+        .and_then(|pool| pool.locale.as_deref())
+        .is_some_and(|locale| locale != region);
+    if localed_elsewhere {
+        return Err(unsupported_operation(format!(
+            "The operation GetIpamPoolAllocations is not supported for pool {pool_id} in \
+             {region} region.",
+            pool_id = echoed_resource_id(pool_id),
+        )));
+    }
+    Ok(())
+}
+
 /// `pool` held to being a pool a RESOURCE of `region` may take its range out of.
 ///
 /// "The locale is the Amazon Web Services Region where this IPAM pool is available for
 /// allocations" (`AllocateIpamPoolCidr`): a resource is created IN one Region, so the pool its
-/// CIDR comes out of has to be available in that Region — one whose locale is another Region
-/// is not, and neither is one that names no locale, which is available in no Region in
-/// particular ("default is none and means any locale",
-/// `CreateIpamPoolRequest$Locale`). Either way a resource of this Region cannot be given space
-/// out of it, which EC2 refuses naming the resource type that is not valid for the pool and
-/// the locale the pool reports ([`reported_ipam_pool`], so the sentence spells a pool without
-/// one the way every read of it does).
+/// CIDR comes out of has to be available in that Region. The two ways a pool can fail that are
+/// answered as the two causes they are, each in its own recorded sentence:
 ///
-/// This says nothing about what the pool itself may HOLD: a pool created without a locale
-/// still takes space anywhere its IPAM operates ([`IPAM_POOL_LOCALE_NONE`] and the locale
-/// readings beside it), and `AllocateIpamPoolCidr`, which assigns a range to no resource at
-/// all, asks this of no pool. What a locale decides here is only whether a REGION-BOUND
-/// RESOURCE can be the holder of one of the pool's ranges.
+/// * a pool whose locale is ANOTHER Region is simply not here — `The pool <ipam-pool-id> is not
+///   in the current Region <region>.`, whose variable parts are the pool the request named and
+///   the Region the request was made in;
+/// * a pool that names NO locale is available in no Region in particular ("default is none and
+///   means any locale", `CreateIpamPoolRequest$Locale`), so it is no pool for a REGION-BOUND
+///   resource to come out of at all — which EC2 refuses naming the resource type that is not
+///   valid for the pool and the locale the pool reports ([`reported_ipam_pool`], so the sentence
+///   spells a pool without one the way every read of it does).
+///
+/// This says nothing about what the pool itself may HOLD: a pool created without a locale still
+/// takes space anywhere its IPAM operates ([`IPAM_POOL_LOCALE_NONE`] and the locale readings
+/// beside it), and `AllocateIpamPoolCidr`, which assigns a range to no resource at all, asks
+/// this of no pool. What a locale decides here is only whether a REGION-BOUND RESOURCE can be
+/// the holder of one of the pool's ranges.
 ///
 /// `resource_type` is the `IpamPoolAllocationResourceType` of the resource being created, so
 /// the sentence names what the allocation would have been for. The ONE reader of that
@@ -745,14 +832,17 @@ pub fn require_ipam_pool_allocates_in<E>(
     resource_type: &str,
     region: &str,
 ) -> Result<(), Scaffolded<E>> {
-    if pool.locale.as_deref() == Some(region) {
-        return Ok(());
+    match pool.locale.as_deref() {
+        Some(locale) if locale == region => Ok(()),
+        Some(_) => Err(invalid_parameter_value(format!(
+            "The pool {pool_id} is not in the current Region {region}.",
+            pool_id = echoed_resource_id(pool_id),
+        ))),
+        None => Err(invalid_parameter_value(format!(
+            "The resource type {resource_type} is not valid for pool {pool_id} with \
+             {IPAM_POOL_LOCALE_NONE} locale."
+        ))),
     }
-    let locale = pool.locale.as_deref().unwrap_or(IPAM_POOL_LOCALE_NONE);
-    Err(invalid_parameter_value(format!(
-        "The resource type {resource_type} is not valid for pool {pool_id} with {locale} \
-         locale."
-    )))
 }
 
 /// What an IPv6 block taken out of `pool` reports about where its space came from: the

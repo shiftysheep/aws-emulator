@@ -99,10 +99,19 @@ pub(super) fn violations_of<Op: Operation>(
     if !any_of(Op::NAME) {
         return Vec::new();
     }
-    let submitted = submitted_request_leaves::<Op>(protocol, req);
+    unsatisfied_patterns(Op::NAME, &submitted_request_leaves::<Op>(protocol, req))
+}
+
+/// [`violations_of`]'s own work, over the leaves one request sent: the clause each member
+/// of `operation` whose unenforced pattern that request does not satisfy earns.
+///
+/// It names no operation TYPE — the operation arrives as its modelled name and the leaves
+/// as plain data — so one copy of this body serves every operation of this service rather
+/// than one copy per operation.
+fn unsatisfied_patterns(operation: &str, submitted: &[(String, String)]) -> Vec<Violation> {
     UNENFORCED_PATTERNS
         .iter()
-        .filter(|unenforced| unenforced.operation == Op::NAME)
+        .filter(|unenforced| unenforced.operation == operation)
         .filter_map(|unenforced| {
             let (_, value) = submitted
                 .iter()

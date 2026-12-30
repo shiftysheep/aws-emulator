@@ -169,6 +169,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides this call before anything of this service is read or written
+        // (`crate::service::authorization`): a caller whose policies do not allow the
+        // action on the key it addressed is refused, and the store is never reached.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::key_resource(&*self.engine, &input.key_identifier),
+        )
+        .map_err(GetCertificateSigningRequestErrorModeled::AccessDeniedException)?;
         // Every modelled constraint on this input is refused by the centralized walk
         // before this body runs: `KeyIdentifier`, `SigningAlgorithm` and
         // `CertificateSubject` being present, the `KeyArnOrKeyAliasType` pattern and

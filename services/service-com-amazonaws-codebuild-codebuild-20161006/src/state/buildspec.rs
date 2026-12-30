@@ -85,6 +85,13 @@ pub const BUILD_STATUS_SUCCEEDED: &str = "SUCCEEDED";
 /// See [`BUILD_STATUS_SUCCEEDED`].
 pub const BUILD_STATUS_FAILED: &str = "FAILED";
 
+/// The `StatusType` a build CodeBuild itself could not carry to an outcome reports
+/// (`smithy_query(query="shape",shape="StatusType")`: SUCCEEDED, FAILED, FAULT, TIMED_OUT,
+/// IN_PROGRESS, STOPPED). It is the outcome of a build neither the client's own declaration
+/// nor its commands decided: the service did not get the build to an answer
+/// ([`run_faulted`]).
+pub const BUILD_STATUS_FAULT: &str = "FAULT";
+
 /// The `StatusType` the phase a build's EXECUTION timeout ended reports
 /// (`smithy_query(query="shape",shape="StatusType")`: SUCCEEDED, FAILED, FAULT, TIMED_OUT,
 /// IN_PROGRESS, STOPPED, documented on `BuildPhase$phaseStatus` as "the build phase timed
@@ -880,6 +887,46 @@ pub fn environment_failure(start_millis: i64, due_millis: i64, context: PhaseCon
         environment_provisioned: false,
         // Nothing of this build ran, so its last phase ended where the environment it was
         // to be given failed to appear.
+        ended_millis: due_millis,
+    }
+}
+
+/// The `PhaseContext$statusCode` a phase reports when what stopped it was neither the
+/// build's own declaration nor one of its commands, but the service failing to carry the
+/// build to an answer — the counterpart of [`super::build_source::CLIENT_ERROR`] on the
+/// service's own side of that line.
+const INTERNAL_ERROR: &str = "INTERNAL_ERROR";
+
+/// What a build whose RUN never answered reports: `FAULT`, with the phase that provisions
+/// the build carrying `message`, and no phase after it.
+///
+/// A build's run performs its steps in process and reports what each one answered
+/// ([`super::build_run`]); a step that does not come back at all leaves the service with no
+/// account of the build to record. That is not the client's declaration failing and not a
+/// command exiting non-zero — the two outcomes `FAILED` covers — so it is the build's own
+/// `FAULT`, which is the one `StatusType` value documented for a build the service itself
+/// could not carry through. The build ENDS there rather than waiting in flight for ever,
+/// because the outcome a build reaches is what every client of it waits on.
+pub fn run_faulted(start_millis: i64, due_millis: i64, message: &str) -> BuildRun {
+    let mut phases = leading_phases(start_millis, due_millis);
+    phases.push(finished_phase(
+        PHASE_PROVISIONING,
+        BUILD_STATUS_FAULT,
+        due_millis,
+        due_millis,
+        Some(vec![PhaseContext {
+            status_code: Some(INTERNAL_ERROR.to_string()),
+            message: Some(message.to_string()),
+        }]),
+    ));
+    phases.push(open_phase(PHASE_COMPLETED, due_millis));
+    BuildRun {
+        status: BUILD_STATUS_FAULT.to_string(),
+        phases,
+        exported_variables: None,
+        environment_provisioned: false,
+        // Nothing of this build is claimed to have run, so its last phase ended where the
+        // run it was performing stopped answering.
         ended_millis: due_millis,
     }
 }

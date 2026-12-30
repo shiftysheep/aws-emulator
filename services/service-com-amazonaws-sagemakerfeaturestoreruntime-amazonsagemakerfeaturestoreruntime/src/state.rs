@@ -709,9 +709,10 @@ pub fn prepare_record(
 ) -> Result<PreparedRecord, String> {
     // `Record` is modelled `len 1..` and refused at the boundary; read it fallibly all
     // the same, so a caller reached with an empty list refuses it instead of storing a
-    // record with no feature values.
-    if record.is_empty() {
-        return Err("Record must carry at least one FeatureValue".to_owned());
+    // record with no feature values ([`empty_list_refusal`], this crate's ONE statement of
+    // that rule).
+    if let Some(message) = empty_list_refusal("Record", "FeatureValue", record.len()) {
+        return Err(message);
     }
 
     // A feature group cannot DECLARE a feature named after one of the columns Feature Store
@@ -1032,18 +1033,37 @@ pub fn undeclared_value<'a>(
         .find(|value| !declared.contains(value))
 }
 
-/// The refusal message for a `TargetStores` list carrying a value the model's
-/// `TargetStore` enum does not declare, or `None` when every value it carries is
-/// declared (an absent list always is).
+/// The refusal message for a list a handler was reached with EMPTY, or `None` when it
+/// carries at least one element.
+///
+/// Every list member this service's requests carry is modelled with a minimum length of
+/// one, so an empty one is invalid input. The boundary validator refuses it first; every
+/// place that reads such a member reads it fallibly all the same, because the work below a
+/// list reads "none of these" as nothing to do — so a handler reached with an empty list
+/// would report a read, a write or an update that touched nothing as a success. Stated ONCE
+/// here, over `member` (the member as the model names it) and `element` (its element
+/// shape), so no two of the places that hold a list to its minimum word it differently.
+pub fn empty_list_refusal(member: &str, element: &str, len: usize) -> Option<String> {
+    (len == 0).then(|| format!("{member} must carry at least one {element}"))
+}
+
+/// The refusal message for a `TargetStores` list no write can act on — one carrying a value
+/// the model's `TargetStore` enum does not declare, or carrying nothing at all — or `None`
+/// when it names only declared stores (an absent list always does).
 ///
 /// Every write of this data plane reads the list the same way — "is the OnlineStore
 /// among these?" ([`targets_online_store`]) — so an undeclared value would be read as
-/// "not the OnlineStore" and silently turn the write into a no-op success. The boundary
-/// validator refuses it first; this is the handlers' own guard, stated once so no two of
+/// "not the OnlineStore", and an empty list (modelled `len 1..2`) as neither store,
+/// silently turning the write into a no-op success. The boundary validator refuses both
+/// first; this is the handlers' own guard, stated once so no two of
 /// them word it differently.
-pub fn undeclared_target_store(target_stores: Option<&Vec<String>>) -> Option<String> {
+pub fn target_stores_refusal(target_stores: Option<&Vec<String>>) -> Option<String> {
+    let stores = target_stores?;
+    if let Some(message) = empty_list_refusal("TargetStores", "TargetStore", stores.len()) {
+        return Some(message);
+    }
     let unknown = undeclared_value(
-        target_stores?.iter().map(String::as_str),
+        stores.iter().map(String::as_str),
         crate::ops::types::TARGET_STORE_VALUES,
     )?;
     Some(format!(
@@ -1059,7 +1079,7 @@ pub fn undeclared_target_store(target_stores: Option<&Vec<String>>) -> Option<St
 /// value would be read as "not a HardDelete" and silently soft-delete a record the caller
 /// asked to have removed. The boundary validator refuses it first; this is the handler's
 /// own guard, stated here over the crate's one lookup ([`undeclared_value`]) beside
-/// [`undeclared_target_store`] and [`expiration_time_enabled`], so no two of them word it
+/// [`target_stores_refusal`] and [`expiration_time_enabled`], so no two of them word it
 /// differently.
 pub fn undeclared_deletion_mode(deletion_mode: Option<&str>) -> Option<String> {
     let unknown = undeclared_value(deletion_mode, crate::ops::types::DELETION_MODE_VALUES)?;
@@ -1079,7 +1099,7 @@ pub fn undeclared_deletion_mode(deletion_mode: Option<&str>) -> Option<String> {
 /// plain string and a value outside the enum has no span to add to an event time: it is
 /// refused with the modelled `ValidationError` rather than read as no TTL at all. The
 /// boundary validator refuses it first; this is the handlers' own guard, stated once so no
-/// two of them word it differently, beside [`undeclared_target_store`] and
+/// two of them word it differently, beside [`target_stores_refusal`] and
 /// [`expiration_time_enabled`].
 pub fn declared_ttl_seconds(ttl: &crate::ops::types::TtlDuration) -> Result<f64, String> {
     ttl_seconds(ttl).ok_or_else(|| {
@@ -1443,9 +1463,10 @@ pub fn undefined_feature_names(group: &str, names: &[&str]) -> String {
     )
 }
 
-/// The refusal a READ answers for the `FeatureNames` it projects with, held against the
-/// SCHEMA of the feature group it reads ([`undefined_feature_names`]), or `None` when every
-/// name it states is a feature that group declares.
+/// The refusal a READ answers for the `FeatureNames` it projects with — a list naming a
+/// feature the group it reads does not declare ([`undefined_feature_names`]), or naming no
+/// feature at all ([`empty_list_refusal`]) — or `None` when every name it states is a
+/// feature that group declares.
 ///
 /// The rule a projection is held to: a feature group serves only the features its
 /// `FeatureDefinitions` declare, so a name outside them names no column of that group and
@@ -1467,6 +1488,14 @@ pub fn projection_refusal(
     feature_names: Option<&Vec<String>>,
 ) -> Option<String> {
     let names = feature_names?;
+    // `FeatureNames` is modelled `len 1..` and refused at the boundary; read it fallibly
+    // all the same ([`empty_list_refusal`]): a projection naming no feature matches no
+    // value, so a read reached with an empty list would serve an empty record for a record
+    // it holds instead of refusing the request. Held BEFORE the schema, which a list naming
+    // nothing names nothing of — including a group recorded with no schema at all.
+    if let Some(message) = empty_list_refusal("FeatureNames", "FeatureName", names.len()) {
+        return Some(message);
+    }
     let declared = definition.features_by_name();
     if declared.is_empty() {
         return None;

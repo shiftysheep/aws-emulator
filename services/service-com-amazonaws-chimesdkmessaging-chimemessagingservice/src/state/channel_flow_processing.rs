@@ -234,15 +234,27 @@ impl ChannelMessageRecord {
 }
 
 /// The `Message` a `ChannelFlowCallback` for a message no channel flow is processing is
-/// refused with, beside the modelled `ConflictException` (HTTP 409, `Code` `Conflict`) —
-/// "The request could not be processed because of conflict in the current state of the
-/// resource", which is what a message already settled, denied, or never put through a flow
-/// is.
+/// refused with, beside the modelled `BadRequestException` (HTTP 400, `Code` `BadRequest`) —
+/// "The input parameters don't match the service's restrictions".
 ///
-/// Fixed text: it names neither the message, the channel nor the status the message carries
-/// instead.
-pub const MESSAGE_NOT_IN_FLOW_PROCESSING_MESSAGE: &str =
-    "The specified channel message is not being processed by a channel flow.";
+/// A message already settled, already denied, or sent to a channel that carries no channel
+/// flow is not PENDING, so there is no processing for this answer to complete: the request
+/// names a message this answer cannot be applied to, which is a defect in the request the
+/// caller has to correct rather than a state the same request would succeed in later. The
+/// sentence names the three identifiers the processor needs to correlate the failure with
+/// the callback it sent: the `CallbackId` and the `ChannelMessage.MessageId` the body
+/// carried, and the `ChannelArn` the request was addressed to.
+#[must_use]
+pub fn non_pending_message_message(
+    callback_id: &str,
+    message_id: &str,
+    channel_arn: &str,
+) -> String {
+    format!(
+        "Unable to complete processing of non-pending message for callback id: {callback_id}, \
+         message id: {message_id}, and channel arn: {channel_arn}"
+    )
+}
 
 /// The `Message` a `ChannelFlowCallback` whose `CallbackId` was already used for a DIFFERENT
 /// answer is refused with, beside the modelled `ConflictException`.

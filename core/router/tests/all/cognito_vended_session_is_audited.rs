@@ -351,10 +351,7 @@ fn describe_pool(
 
 #[test]
 fn a_vended_session_and_its_assume_are_auditable() {
-    std::thread::Builder::new()
-        .name("cognito-vended-session-audit".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("cognito-vended-session-audit", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -519,10 +516,7 @@ fn a_vended_session_and_its_assume_are_auditable() {
                     "case {case:?}: no audit record may carry it, got {recorded}"
                 );
             }
-        })
-        .expect("spawn the vended-session audit thread")
-        .join()
-        .expect("a vended session and its assume must be auditable");
+    });
 }
 
 /// RULE: a Cognito Identity CONTROL-PLANE call is a management event of this service, so
@@ -536,10 +530,7 @@ fn a_vended_session_and_its_assume_are_auditable() {
 /// SERVES the call and read back through CloudTrail, two services over ONE engine.
 #[test]
 fn cognito_control_plane_calls_are_in_event_history() {
-    std::thread::Builder::new()
-        .name("cognito-control-plane-audit".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("cognito-control-plane-audit", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -624,8 +615,5 @@ fn cognito_control_plane_calls_are_in_event_history() {
                      {names:?}"
                 );
             }
-        })
-        .expect("spawn the control-plane audit thread")
-        .join()
-        .expect("Cognito Identity control-plane calls must be in event history");
+    });
 }

@@ -56,6 +56,16 @@ pub const ASSET_TYPE_API_GATEWAY_API: &str = "API_GATEWAY_API";
 /// shares and the keys and key prefixes of that bucket it shares.
 pub const ASSET_TYPE_S3_DATA_ACCESS: &str = "S3_DATA_ACCESS";
 
+/// `AssetType` for an asset that IS an Amazon Redshift datashare — another of the
+/// model's `AssetType` values (see [`ASSET_TYPE_S3_SNAPSHOT`]). The model pairs it with
+/// `AssetDetails.RedshiftDataShareAsset`.
+pub const ASSET_TYPE_REDSHIFT_DATA_SHARE: &str = "REDSHIFT_DATA_SHARE";
+
+/// `AssetType` for an asset that IS an AWS Lake Formation data permission — another of
+/// the model's `AssetType` values (see [`ASSET_TYPE_S3_SNAPSHOT`]). The model pairs it
+/// with `AssetDetails.LakeFormationDataPermissionAsset`.
+pub const ASSET_TYPE_LAKE_FORMATION_DATA_PERMISSION: &str = "LAKE_FORMATION_DATA_PERMISSION";
+
 /// `Origin` for a subscriber's copy of someone else's data set — the other of the
 /// model's `Origin` values (see [`ORIGIN_OWNED`]), which a data grant or an AWS
 /// Marketplace subscription mints. An event action watches a data set this account
@@ -2003,6 +2013,23 @@ pub fn job_type_incompatible_with_origin(job_type: &str, origin: &str) -> Valida
     invalid_request(format!(
         "Cannot start the requested Job. Jobs with Type {job_type} are not compatible with Data \
          Sets where the value for Origin is {origin}."
+    ))
+}
+
+/// The modelled 400 for a job whose `Type` cannot work on the data set its details
+/// name, because of that data set's `AssetType`.
+///
+/// `asset_type` is the stored data set's `AssetType`, `job_type` the request's own job
+/// type and `required` the `AssetType` a job of that type works on; those three are the
+/// variable parts of the sentence and everything else about it is fixed.
+pub fn job_type_incompatible_with_asset_type(
+    asset_type: &str,
+    job_type: &str,
+    required: &str,
+) -> ValidationException {
+    invalid_request(format!(
+        "Cannot create job with incompatible asset type. The given data set's asset type: \
+         {asset_type} does not match the required asset type for a {job_type} job: {required}."
     ))
 }
 

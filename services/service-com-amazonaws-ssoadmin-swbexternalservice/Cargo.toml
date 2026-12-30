@@ -37,6 +37,12 @@ service-common = { path = "../common" }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# IAM Identity Center's own identity store, mounted BESIDE this service on one engine by the
+# cross-service unit suite in `src/state/identity_store_principals/`: the principal an
+# assignment names is a record of that service, so only an assembly holding both can assert
+# that this service resolves it there. A dev-dependency, because that crate depends on this
+# one for the account's instances — nothing in `src/` names it.
+service-com-amazonaws-identitystore-awsidentitystore = { workspace = true }
 # `rand`: the generator the property-based instance-projection suite draws its accounts
 # from (`tests/all/listed_instance_state_generated_accounts.rs`) — the instance count, each
 # instance's lifecycle value, name, kind and Region, and the page size the enumeration asks

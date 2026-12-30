@@ -525,10 +525,12 @@ fn every_refusal_keeps_its_own_code_status_and_sentence_in_the_assembled_router(
             }
 
             // -------------------------------------------------------------------------
-            // 4. ECR Public. An account-global control action is performed in ONE Region
-            //    of its surface, so a credential scope naming any other Region is the
-            //    service-common `UnsupportedCommandException` at HTTP 400, naming the
-            //    operation and the Region that does perform it.
+            // 4. ECR Public. The API performs its actions where it publishes a front door
+            //    (us-east-1, us-west-2) and its ACCOUNT-GLOBAL control action at the
+            //    primary one alone, so a credential scope naming any other Region is the
+            //    service-common `UnsupportedCommandException` at HTTP 400 for that write,
+            //    naming the operation and the Region that does perform it — while an
+            //    action performed at either front door is served there.
             // -------------------------------------------------------------------------
             for region in ["us-west-2", "us-east-2", "eu-west-3", "us-gov-west-1"] {
                 let case = format!("ecr-public writes its registry catalog from {region}");
@@ -547,6 +549,33 @@ fn every_refusal_keeps_its_own_code_status_and_sentence_in_the_assembled_router(
                     "PutRegistryCatalogData command is only supported in us-east-1.",
                 );
             }
+            // The other front door performs every other action, so the Region refusal above
+            // is the account-global write's and not the Region's: the companion read is
+            // served from us-west-2, while a Region publishing no front door of this API is
+            // refused that same read.
+            assert_served(
+                "ecr-public reads its registry catalog from us-west-2",
+                &emulator.json_rpc(
+                    "ecr-public",
+                    "us-west-2",
+                    "SpencerFrontendService",
+                    "GetRegistryCatalogData",
+                    &json!({}),
+                ),
+            );
+            assert_refused(
+                "ecr-public reads its registry catalog from eu-west-3",
+                &emulator.json_rpc(
+                    "ecr-public",
+                    "eu-west-3",
+                    "SpencerFrontendService",
+                    "GetRegistryCatalogData",
+                    &json!({}),
+                ),
+                400,
+                "UnsupportedCommandException",
+                "GetRegistryCatalogData command is only supported in us-east-1.",
+            );
             let written = emulator.json_rpc(
                 "ecr-public",
                 "us-east-1",

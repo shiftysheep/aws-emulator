@@ -585,38 +585,42 @@ async fn an_echoing_familys_list_clause_quotes_the_list_the_caller_sent() {
     );
 }
 
-/// An ABSENT `@required` member has no value to quote OR to suppress, so both policies
-/// report it as the null it was.
+/// An ABSENT `@required` member has no value of the caller's at all, so a family that
+/// quotes values reports it as the null it was, while a value-less family states no value
+/// token — the same half of the clause it drops for a value the request did carry.
 #[tokio::test]
 async fn an_absent_required_member_is_reported_as_the_null_it_was() {
     let router = router();
-    // (case, method, uri, the member the request omits)
-    let rows: [(&str, &str, &str, &str); 3] = [
+    // (case, method, uri, the member the request omits, the value half of the clause)
+    let rows: [(&str, &str, &str, &str, &str); 3] = [
         (
             "CreateWorkloadIdentity name, in a value-less family",
             "POST",
             "/identities/CreateWorkloadIdentity",
             "name",
+            "Value",
         ),
         (
             "CreateMemory name, in another value-less family",
             "POST",
             "/memories/create",
             "name",
+            "Value",
         ),
         (
             "CreateBrowserProfile name, in a family that quotes values",
             "PUT",
             "/browser-profiles",
             "name",
+            "Value null",
         ),
     ];
 
-    for (case, method, uri, member) in rows {
+    for (case, method, uri, member, subject) in rows {
         let answer = send(&router, method, uri, Some(&json!({}))).await;
         assert_refused(&answer, case);
         let expected = format!(
-            "1 validation error detected: Value null at '{member}' failed to satisfy \
+            "1 validation error detected: {subject} at '{member}' failed to satisfy \
              constraint: Member must not be null"
         );
         assert_eq!(

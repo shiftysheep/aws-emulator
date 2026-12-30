@@ -51,17 +51,28 @@
 //! declares `@timestampFormat("date-time")`, so each one is an RFC 3339 STRING on the wire
 //! rather than the epoch-seconds number `restJson1` defaults to. See the method below.
 //!
-//! Around that envelope sits one more wrapper every routable request goes through
-//! ([`addressed_monitor`]): a request whose URI addresses a monitor by a name the model's
-//! monitor-name pattern cannot admit is refused on its address, with the
-//! `ValidationException` those operations model, before the operation it names runs.
+//! Around that envelope sit two more wrappers every routable request goes through:
+//! [`addressed_monitor`], where a request whose URI addresses a monitor by a name the
+//! model's monitor-name pattern cannot admit is refused on its address with the
+//! `ValidationException` those operations model; and [`enforced_bounds`], where a request
+//! carrying a value outside a bound this service enforces ITSELF — a listing's page size,
+//! a monitor's health-event percentages — is refused with that operation's own modelled
+//! `ValidationException` rather than reaching a boundary walk that cannot word it.
+//!
+//! One seam more, [`override_routing_error`](Service::override_routing_error), answers the
+//! request whose route the framework's own lookup withholds because a `@required` query
+//! parameter is absent from it ([`missing_query_parameter`]): that request addresses the
+//! route its model binds, so it is refused as the incomplete request it is rather than
+//! reported as an operation nobody has written.
 //!
 //! `GetQueryResults` is served through one more wrapper around those
 //! ([`query_repository_body`]), for the one member of its answer no schema-driven
 //! serializer can leave out: the `Data` member of a query repository that holds no rows.
 
 pub mod addressed_monitor;
+pub mod enforced_bounds;
 pub mod error_code;
+pub mod missing_query_parameter;
 pub mod query_repository_body;
 
 use smithy_server_runtime::{
@@ -166,6 +177,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // [`addressed_monitor`] answers with the modelled `ValidationException` ahead of
         // this seam. A name carried in the request BODY (`CreateMonitor`'s) is a value of
         // the body, so it is this refusal.
+        //
+        // For the same reason, the bounds this service enforces ITSELF — a listing's page
+        // size and a monitor's health-event percentages — are refused ahead of this seam,
+        // with the operation's own modelled `ValidationException` and the sentence Internet
+        // Monitor states for that bound ([`enforced_bounds`]); a value outside the range the
+        // MODEL publishes is still the refusal worded here.
         match refusal {
             Refusal::Invalid(_) => Some(Refused {
                 code: "BadRequestException".to_string(),
@@ -183,10 +200,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // modeled operation — neither `override_operation` nor the generated
         // routing table resolved it. Returning `None` renders the protocol-correct
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
-        // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
-        // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501).
+        //
+        // One class of request reaches here having named an operation after all: the
+        // framework's route lookup withholds the route of a request that leaves a
+        // `@required` query parameter out, and this model binds such a route
+        // (`DELETE /tags/{ResourceArn}`, whose `tagKeys` is required). That request is
+        // refused as the incomplete request it is (see [`missing_query_parameter`]);
+        // everything else keeps the framework's own rendering.
+        missing_query_parameter::refusal_response(self, req)
     }
 
     fn override_framework_error(

@@ -52,7 +52,12 @@
 //!   restricted by its VALUE rather than its presence: a segment that asks a multiview
 //!   channel's endpoint not to bundle its audio tracks in a rendition group
 //!   (`MULTIVIEW_TS_USE_AUDIO_RENDITION_GROUP_DISABLED`,
-//!   [`crate::state::segment_audio_rendition_group_violation`]);
+//!   [`crate::state::segment_audio_rendition_group_violation`]), and the other such
+//!   setting: a segment asking for the packed-audio ID3 tag layout that shares one tag
+//!   with the transport stream timestamp on an endpoint the model does not offer it on
+//!   (`TS_ID3_CONFIGURATION_INCOMPATIBLE_CONTAINER_TYPE` /
+//!   `TS_ID3_CONFIGURATION_INCOMPATIBLE_INPUT_TYPE`,
+//!   [`crate::state::segment_ts_id3_configuration_violation`]);
 //! * a `Segment.Scte` block on an ISM container endpoint, which signals no SCTE-35
 //!   messages (`ISM_CONTAINER_TYPE_WITH_SCTE`,
 //!   [`crate::state::segment_scte_container_violation`]);
@@ -668,6 +673,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one segment member an endpoint of every input type carries at some values only.
         if let Some(rejection) = crate::state::segment_audio_rendition_group_violation(
             input.segment.as_ref(),
+            &input_type,
+        ) {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // The other value-restricted segment member, read off the same rule the create
+        // reads: the packed-audio ID3 tag layout that shares one tag with the transport
+        // stream timestamp is offered only on an endpoint that packages packed-audio
+        // segments under the ingest the model names, so one write cannot store a layout
+        // the other would refuse.
+        if let Some(rejection) = crate::state::segment_ts_id3_configuration_violation(
+            input.segment.as_ref(),
+            &input.container_type,
             &input_type,
         ) {
             return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());

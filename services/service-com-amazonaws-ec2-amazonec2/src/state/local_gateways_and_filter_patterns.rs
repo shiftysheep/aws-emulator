@@ -2041,10 +2041,23 @@ pub fn internal_error<E>(message: impl Into<String>) -> crate::scaffolded::Scaff
 /// request the policies in force do not allow is refused `UnauthorizedOperation` before any
 /// handler runs, for the actions that gate decides.
 pub fn dry_run_operation<E>() -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::service_error(
+    crate::scaffolded::Scaffolded::ServiceError(dry_run_operation_error())
+}
+
+/// The answer [`dry_run_operation`] gives, as the non-generic error itself.
+///
+/// `Scaffolded<E>` is a different type for every operation of this service, so the function
+/// above is compiled once per operation; this one carries no `E` and is kept out of line, so
+/// each of those copies holds a call rather than its own copy of the sentence and of the
+/// allocation that builds it — the reasoning
+/// [`crate::scaffolded::ServiceError::new`] records, applied to the one answer every dry run
+/// of this service shares.
+#[inline(never)]
+fn dry_run_operation_error() -> crate::scaffolded::ServiceError {
+    crate::scaffolded::ServiceError::new(
         DRY_RUN_OPERATION,
         DRY_RUN_OPERATION_STATUS,
-        DRY_RUN_OPERATION_MESSAGE,
+        DRY_RUN_OPERATION_MESSAGE.to_string(),
     )
 }
 

@@ -1,32 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! A transient status this service announces is still reported to the call a
-//! client makes STRAIGHT AFTERWARDS, on the emulator's ordinary running clock.
+//! client makes STRAIGHT AFTERWARDS.
 //!
 //! The RULE under test: **a resource this service admits in a non-terminal status
 //! keeps reporting that status for an observable window after the call that
 //! announced it — a window the next request a client issues is still served from
 //! inside — so an asynchronous call is distinguishable from a no-op, and the
 //! state refusals Amazon Redshift raises from those in-flight states are reachable
-//! rather than dead code.** A window the following request out-waits is
-//! indistinguishable from none at all: every read then finds the work already
-//! done, every gate keyed on it passes, and no client can exercise its own wait
-//! path.
+//! rather than dead code.**
 //!
 //! Every call a client makes straight after an announcing one is served from
 //! inside that window — the READ that reports the resource as well as the WRITE
 //! the state gate refuses — because nothing in this service sleeps a transition
 //! out on the client's behalf: the due instant is stored and the client polls,
-//! exactly as it does against Amazon Redshift
-//! ([`crate::clock_owed_transitions_are_due_by_the_next_read`] shows both sides of
-//! one window on a stopped clock).
+//! exactly as it does against Amazon Redshift.
 //!
-//! This is the half of the lifecycle the clock a SERVED client sees decides, so
-//! nothing here stops the clock: the probe is the very next request after the
-//! announcing one, exactly as a client issues it. Each row waits for a CONDITION
-//! and never for a fixed time, and the only limit any row depends on is the one
-//! under test — the provisioning window itself, which an in-process dispatch
-//! cannot come near.
+//! The window is held open by the clock it is measured against rather than by the
+//! host being slow enough: the emulator's clock is STOPPED before any work starts,
+//! so every due instant below stays in the future however long the host takes over
+//! the calls inside the window, and it is ADVANCED by the span when a row is ready
+//! to cross it. Nothing here sleeps for a span or measures elapsed time, and the
+//! probe is still the very next request after the announcing one, exactly as a
+//! client issues it.
 //!
 //! The rows span what the rule generalises over: WHICH resource carries the
 //! transient status (a cluster, a snapshot of one, a zero-ETL integration), WHICH
@@ -294,6 +290,9 @@ fn assert_probe(row: &Row, answer: &Answer) {
 #[tokio::test]
 async fn the_next_call_sees_the_work_in_flight() {
     let emulator = Emulator::new();
+    // Stopped BEFORE any work starts, so every due instant below is this clock's
+    // and the window stays open however long the host takes over the probe.
+    emulator.stop_clock();
 
     for row in rows() {
         let created = create(&emulator, &row).await;
@@ -310,18 +309,21 @@ async fn the_next_call_sees_the_work_in_flight() {
         }
         if row.serving_first {
             // The window this row is about is the ANNOUNCING call's, so the
-            // create's own is waited out first — by polling the read for the
-            // condition, never for a fixed time.
-            emulator
-                .poll_until(
-                    row.case,
-                    "DescribeClusters",
-                    &[("ClusterIdentifier", row.cluster)],
-                    |answer| {
-                        answer.text("ClusterStatus").as_deref() == Some(state::STATUS_AVAILABLE)
-                    },
-                )
+            // create's own is crossed first — by advancing the clock it is
+            // measured against, never by waiting for it.
+            emulator.advance_clock(state::PROVISIONING_SPAN);
+            let serving = emulator
+                .call("DescribeClusters", &[("ClusterIdentifier", row.cluster)])
                 .await;
+            assert_eq!(
+                serving.text("ClusterStatus").as_deref(),
+                Some(state::STATUS_AVAILABLE),
+                "case {}: expected the cluster to be serving before the row's own call, got \
+                 {:?} with body {}",
+                row.case,
+                serving.text("ClusterStatus"),
+                serving.body
+            );
         }
 
         // The revision target is read BEFORE the announcing call, so the probe
@@ -363,37 +365,36 @@ const BURST: usize = 4;
 
 /// Every row again, this time with the probe repeated as a client's own poll
 /// loop repeats it: the window the announcing call opened outlasts the WHOLE
-/// burst, and the client's reads then observe it close rather than finding the
-/// work already done.
+/// burst, and the advance across the span is what closes it.
 ///
-/// This is the half of the rule a single probe cannot show. A window shorter
-/// than a client's round trip still answers the transient status to a call made
-/// inside this process, where a dispatch costs microseconds, and yet is already
-/// over by the first call a client of the SERVED emulator makes — which is
-/// indistinguishable from no window at all. So each row here asserts that every
-/// call of the burst answered what the single probe answered, and that the
-/// transition is observed BY THE READ LOOP (it takes more than one poll).
+/// This is the half of the rule a single probe cannot show: a client does not
+/// make one call after an asynchronous one, it polls, so every round of the burst
+/// has to answer what the single probe answered — and then the resource settles
+/// when the CLOCK crosses the due instant, not because it was asked repeatedly.
 ///
-/// Nothing stops or advances the clock, and nothing waits for a fixed time: the
-/// settling is waited for as a CONDITION, under the harness's generous deadline,
-/// so a loaded host only costs a row more polls.
+/// The window is held open by the stopped clock and crossed by one advance, so
+/// nothing here sleeps for a span or depends on how fast the host runs.
 #[tokio::test]
-async fn the_window_outlasts_a_whole_burst_of_calls_and_the_reads_observe_it_close() {
+async fn the_window_outlasts_a_whole_burst_of_calls_and_the_clock_closes_it() {
     let emulator = Emulator::new();
+    emulator.stop_clock();
 
     for row in rows() {
         create(&emulator, &row).await;
         if row.serving_first {
-            emulator
-                .poll_until(
-                    row.case,
-                    "DescribeClusters",
-                    &[("ClusterIdentifier", row.cluster)],
-                    |answer| {
-                        answer.text("ClusterStatus").as_deref() == Some(state::STATUS_AVAILABLE)
-                    },
-                )
+            emulator.advance_clock(state::PROVISIONING_SPAN);
+            let serving = emulator
+                .call("DescribeClusters", &[("ClusterIdentifier", row.cluster)])
                 .await;
+            assert_eq!(
+                serving.text("ClusterStatus").as_deref(),
+                Some(state::STATUS_AVAILABLE),
+                "case {}: expected the cluster to be serving before the row's own call, got \
+                 {:?} with body {}",
+                row.case,
+                serving.text("ClusterStatus"),
+                serving.body
+            );
         }
 
         let revision = if row.probe_current_revision {
@@ -423,12 +424,11 @@ async fn the_window_outlasts_a_whole_burst_of_calls_and_the_reads_observe_it_clo
             assert_probe(&row, &answered);
         }
 
-        // And the client's READS observe the window close: the transition falls
-        // due during the loop rather than before its first poll, which is what a
-        // window shorter than a client's call cannot show. The read is the one
-        // that reports on the resource whose window this row is about — the row's
-        // own probe where that probe is a read, and the cluster the busy state is
-        // reported on where it is a gate.
+        // And the window closes when the CLOCK crosses the due instant, not
+        // because the resource was asked about: one advance across the span, and
+        // the resource the row's window belongs to reports the settled status —
+        // the row's own probe where that probe is a read, and the cluster the
+        // busy state is reported on where it is a gate.
         let (settle_action, settle_params, settle_member) = match &row.expected {
             Expected::ReportsTransient { member, .. } => (*action, params.clone(), *member),
             Expected::Refused { .. } => (
@@ -437,16 +437,15 @@ async fn the_window_outlasts_a_whole_burst_of_calls_and_the_reads_observe_it_clo
                 "ClusterStatus",
             ),
         };
-        let (settled, polls) = emulator
-            .poll_until(row.case, settle_action, &settle_params, |answer| {
-                answer.text(settle_member).as_deref() == Some(state::STATUS_AVAILABLE)
-            })
-            .await;
-        assert!(
-            polls > 1,
-            "case {}: expected the reads to observe {settle_member} leave its transient status, \
-             but the first poll already found it {:?} after {polls} poll(s); body {}",
+        emulator.advance_clock(state::PROVISIONING_SPAN);
+        let settled = emulator.call(settle_action, &settle_params).await;
+        assert_eq!(
+            settled.text(settle_member).as_deref(),
+            Some(state::STATUS_AVAILABLE),
+            "case {}: expected the read past the due instant to report {settle_member}={}, got \
+             {:?} with body {}",
             row.case,
+            state::STATUS_AVAILABLE,
             settled.text(settle_member),
             settled.body
         );
@@ -457,9 +456,14 @@ async fn the_window_outlasts_a_whole_burst_of_calls_and_the_reads_observe_it_clo
 /// warehouse has not finished taking is refused by the call made straight after
 /// the create, and an integration a delete accepted stays readable in the status
 /// the delete put it in for the read a client takes next.
+///
+/// The spans are crossed by advancing this emulator's clock rather than by
+/// waiting, so each window stays open for exactly the calls the case makes inside
+/// it.
 #[tokio::test]
 async fn an_integration_is_gated_and_then_readable_while_its_delete_drains() {
     let emulator = Emulator::new();
+    emulator.stop_clock();
     let cluster = "transient-integration-target";
     let created = emulator.create_minimal(cluster).await;
     assert_eq!(
@@ -470,14 +474,17 @@ async fn an_integration_is_gated_and_then_readable_while_its_delete_drains() {
     let namespace = created
         .text("ClusterNamespaceArn")
         .expect("case seed the target cluster: the cluster reports its namespace ARN");
-    emulator
-        .poll_until(
-            "seed the target cluster",
-            "DescribeClusters",
-            &[("ClusterIdentifier", cluster)],
-            |answer| answer.text("ClusterStatus").as_deref() == Some(state::STATUS_AVAILABLE),
-        )
+    emulator.advance_clock(state::PROVISIONING_SPAN);
+    let serving = emulator
+        .call("DescribeClusters", &[("ClusterIdentifier", cluster)])
         .await;
+    assert_eq!(
+        serving.text("ClusterStatus").as_deref(),
+        Some(state::STATUS_AVAILABLE),
+        "case seed the target cluster: expected it serving past its span, got {:?} with body {}",
+        serving.text("ClusterStatus"),
+        serving.body
+    );
     // The data warehouse is what AUTHORIZES an integration into it; the grant is
     // its own rule (see [`crate::zero_etl_integration_authorization`]).
     crate::zero_etl_integration_targets::authorize_target(
@@ -524,14 +531,18 @@ async fn an_integration_is_gated_and_then_readable_while_its_delete_drains() {
     // Once the create has settled the delete is accepted, and the record stays
     // readable in the status the delete put it in for the read a client takes
     // next — the documented way to watch a delete drain.
-    emulator
-        .poll_until(
-            "the integration becoming active",
-            "DescribeIntegrations",
-            &[("IntegrationArn", arn.as_str())],
-            |answer| answer.text("Status").as_deref() == Some(state::INTEGRATION_STATUS_ACTIVE),
-        )
+    emulator.advance_clock(state::PROVISIONING_SPAN);
+    let active = emulator
+        .call("DescribeIntegrations", &[("IntegrationArn", arn.as_str())])
         .await;
+    assert_eq!(
+        active.text("Status").as_deref(),
+        Some(state::INTEGRATION_STATUS_ACTIVE),
+        "case the integration becoming active: expected {} past its span, got {:?} with body {}",
+        state::INTEGRATION_STATUS_ACTIVE,
+        active.text("Status"),
+        active.body
+    );
     let deleted = emulator
         .call("DeleteIntegration", &[("IntegrationArn", arn.as_str())])
         .await;

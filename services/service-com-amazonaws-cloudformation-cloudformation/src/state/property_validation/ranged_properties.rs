@@ -393,6 +393,21 @@ pub const LAMBDA_FUNCTION_MIN_RETENTION_PERIOD_IN_DAYS: i64 = 1;
 /// See [`LAMBDA_FUNCTION_MIN_EXECUTION_TIMEOUT_SECONDS`].
 pub const LAMBDA_FUNCTION_MAX_RETENTION_PERIOD_IN_DAYS: i64 = 90;
 
+/// The bounds the `AWS::Lambda::EventInvokeConfig` schema admits its `MaximumRetryAttempts` in:
+/// how many times AWS Lambda retries an asynchronous invocation of the qualifier the
+/// configuration is held against.
+///
+/// Source: the bound the owning API's own member carries, which the type's registry schema
+/// carries as that property's `minimum`/`maximum` — `PutFunctionEventInvokeConfig$MaximumRetryAttempts`
+/// targets `MaximumRetryAttempts`, an `Integer` with `@range(min: 0, max: 2)`
+/// (`smithy_query(query="shape", shape="MaximumRetryAttempts",
+/// model_path="services/service-com-amazonaws-lambda-awsgirapiservice/smithy-model/\
+/// com-amazonaws-lambda-awsgirapiservice.json")`). A declaration outside it is one
+/// CloudFormation refuses before any resource of the stack is touched.
+pub const LAMBDA_MIN_MAXIMUM_RETRY_ATTEMPTS: i64 = 0;
+/// See [`LAMBDA_MIN_MAXIMUM_RETRY_ATTEMPTS`].
+pub const LAMBDA_MAX_MAXIMUM_RETRY_ATTEMPTS: i64 = 2;
+
 /// The properties this stage knows a schema-stated numeric bound of.
 ///
 /// Source for each row: the bound the resource type's REGISTRY SCHEMA states for the property,
@@ -709,6 +724,16 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["DurableConfig", "RetentionPeriodInDays"],
         minimum: Some(LAMBDA_FUNCTION_MIN_RETENTION_PERIOD_IN_DAYS),
         maximum: Some(LAMBDA_FUNCTION_MAX_RETENTION_PERIOD_IN_DAYS),
+        spelling: BoundSpelling::Whole,
+    },
+    // How many times AWS Lambda retries an asynchronous invocation under an
+    // `AWS::Lambda::EventInvokeConfig`, a property of the resource itself that the schema bounds
+    // at both ends ([`LAMBDA_MIN_MAXIMUM_RETRY_ATTEMPTS`]).
+    RangedProperty {
+        resource_type: "AWS::Lambda::EventInvokeConfig",
+        property: &["MaximumRetryAttempts"],
+        minimum: Some(LAMBDA_MIN_MAXIMUM_RETRY_ATTEMPTS),
+        maximum: Some(LAMBDA_MAX_MAXIMUM_RETRY_ATTEMPTS),
         spelling: BoundSpelling::Whole,
     },
 ];

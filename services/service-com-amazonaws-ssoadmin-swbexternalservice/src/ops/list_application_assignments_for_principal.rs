@@ -14,6 +14,13 @@
 //! whose creation has not finished — a window that serves only that instance's own describe
 //! and delete — is the modelled `AccessDeniedException`.
 //!
+//! The PRINCIPAL this enumeration is about is RESOLVED in the identity store connected to
+//! the instance (`crate::state::principal_is_absent`): a user or group that store answers it
+//! holds none of is the modelled `ResourceNotFoundException` too, naming the principal and
+//! the store it was looked for in, which is how a client learns the principal itself is
+//! gone. The stored assignments are left exactly as they are — only
+//! `DeleteApplicationAssignment` removes one.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -226,69 +233,112 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         let ordered: Vec<(String, ApplicationAssignmentForPrincipal)> = {
-            let mut store = state.lock();
-            // A READ, except for what the CLOCK already owes: an instance whose deletion
-            // instant has passed is gone, and the applications held inside it — with the
-            // assignments to them — with it. The account's ambient instance is enabled
-            // here too if nothing has decided the account's enablement yet, so this read
-            // resolves the instance every other read at this instant resolves.
-            store.on_request(
-                &crate::state::request_region(ctx.parts()),
-                ::std::time::SystemTime::now(),
-            );
-            // Assignments are enumerated UNDER an instance, so an `InstanceArn` this
-            // account holds no instance for is refused rather than answered with an empty
-            // page that would read as "this principal is assigned to no application".
-            if store.instance(&input.instance_arn).is_none() {
-                return Err(
-                    ListApplicationAssignmentsForPrincipalErrorModeled::ResourceNotFoundException(
-                        ResourceNotFoundException {
-                            message: Some(crate::state::instance_not_found_message(
-                                &input.instance_arn,
-                            )),
-                            // The model's `ResourceNotFoundExceptionReason` enum carries
-                            // only KMS key states, none of which this refusal is.
-                            reason: None,
-                        },
-                    )
-                    .into(),
+            let identity_store_id = {
+                let mut store = state.lock();
+                // A READ, except for what the CLOCK already owes: an instance whose deletion
+                // instant has passed is gone, and the applications held inside it — with the
+                // assignments to them — with it. The account's ambient instance is enabled
+                // here too if nothing has decided the account's enablement yet, so this read
+                // resolves the instance every other read at this instant resolves.
+                store.on_request(
+                    &crate::state::request_region(ctx.parts()),
+                    ::std::time::SystemTime::now(),
                 );
-            }
-            // An instance whose own CREATION has not finished serves only its own describe
-            // and delete ("While the instance is in the CREATE_IN_PROGRESS state, you can
-            // call only DescribeInstance and DeleteInstance operations"), so nothing held
-            // under it is enumerated here yet — asked through the gate every
-            // instance-scoped operation of this service asks
-            // (`crate::state::...::instance_creation_in_progress_gate`), and before the
-            // filter below, because the window withholds the call whatever that filter
-            // names. This operation models no `ConflictException`, the channel the
-            // instance's writes answer that window on, so the refusal goes on the modelled
-            // `AccessDeniedException`: an instance the caller may not act on yet is not a
-            // missing resource.
-            if let Err(message) = store.instance_creation_in_progress_gate(&input.instance_arn) {
-                return Err(
-                    ListApplicationAssignmentsForPrincipalErrorModeled::AccessDeniedException(
-                        AccessDeniedException {
-                            message: Some(message),
-                            reason: None,
-                        },
-                    )
-                    .into(),
-                );
-            }
-            // A filter naming an application this instance holds none of resolves to no
-            // application at all, which is a missing resource rather than an empty page —
-            // the same answer every other read of an unknown `ApplicationArn` gives.
-            if let Some(application_arn) = application_filter {
-                if store
-                    .application(application_arn)
-                    .is_none_or(|record| record.instance_arn != input.instance_arn)
+                // Assignments are enumerated UNDER an instance, so an `InstanceArn` this
+                // account holds no instance for is refused rather than answered with an empty
+                // page that would read as "this principal is assigned to no application".
+                if store.instance(&input.instance_arn).is_none() {
+                    return Err(
+                        ListApplicationAssignmentsForPrincipalErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(crate::state::instance_not_found_message(
+                                    &input.instance_arn,
+                                )),
+                                // The model's `ResourceNotFoundExceptionReason` enum carries
+                                // only KMS key states, none of which this refusal is.
+                                reason: None,
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                // An instance whose own CREATION has not finished serves only its own describe
+                // and delete ("While the instance is in the CREATE_IN_PROGRESS state, you can
+                // call only DescribeInstance and DeleteInstance operations"), so nothing held
+                // under it is enumerated here yet — asked through the gate every
+                // instance-scoped operation of this service asks
+                // (`crate::state::...::instance_creation_in_progress_gate`), and before the
+                // filter below, because the window withholds the call whatever that filter
+                // names. This operation models no `ConflictException`, the channel the
+                // instance's writes answer that window on, so the refusal goes on the modelled
+                // `AccessDeniedException`: an instance the caller may not act on yet is not a
+                // missing resource.
+                if let Err(message) = store.instance_creation_in_progress_gate(&input.instance_arn)
+                {
+                    return Err(
+                        ListApplicationAssignmentsForPrincipalErrorModeled::AccessDeniedException(
+                            AccessDeniedException {
+                                message: Some(message),
+                                reason: None,
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                // A filter naming an application this instance holds none of resolves to no
+                // application at all, which is a missing resource rather than an empty page —
+                // the same answer every other read of an unknown `ApplicationArn` gives.
+                if let Some(application_arn) = application_filter {
+                    if store
+                        .application(application_arn)
+                        .is_none_or(|record| record.instance_arn != input.instance_arn)
+                    {
+                        return Err(
+                            ListApplicationAssignmentsForPrincipalErrorModeled::ResourceNotFoundException(
+                                ResourceNotFoundException {
+                                    message: Some(crate::state::application_not_found_message(
+                                        application_arn,
+                                    )),
+                                    reason: None,
+                                },
+                            )
+                            .into(),
+                        );
+                    }
+                }
+                // The identity store of the resolved instance, carried OUT of the lock: the
+                // principal question below is put to the service that owns that record, and
+                // no guard of this store is held while it is asked.
+                crate::state::instance_identity_store_id(&store, &input.instance_arn)
+            };
+
+            // "Specifies the unique identifier of the principal for which you want to
+            // retrieve its assignments": this enumeration is ABOUT one principal, so the
+            // principal is RESOLVED in the identity store connected to the instance — a user
+            // or group that store answers it holds none of is refused on the modelled
+            // `ResourceNotFoundException`, naming the principal and the store it was looked
+            // for in, rather than answered with the rows a deleted identity would still read
+            // as live. The stored assignments themselves are untouched: they are removed by
+            // `DeleteApplicationAssignment` and by nothing else, which is why
+            // `ListApplicationAssignments` and `DescribeApplicationAssignment` keep answering
+            // for them.
+            if let Some(identity_store_id) = &identity_store_id {
+                if crate::state::principal_is_absent(
+                    ctx,
+                    &crate::state::request_region(ctx.parts()),
+                    identity_store_id,
+                    &input.principal_type,
+                    &input.principal_id,
+                )
+                .await
                 {
                     return Err(
                         ListApplicationAssignmentsForPrincipalErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException {
-                                message: Some(crate::state::application_not_found_message(
-                                    application_arn,
+                                message: Some(crate::state::principal_not_found_message(
+                                    &input.principal_type,
+                                    &input.principal_id,
+                                    identity_store_id,
                                 )),
                                 reason: None,
                             },
@@ -298,6 +348,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
 
+            let store = state.lock();
             // Exactly the stored rows whose principal is the one asked for, held under an
             // application of the instance asked for, keyed and ordered by `ApplicationArn`
             // — both the page order and the cursor order, and the one part of an

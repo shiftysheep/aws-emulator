@@ -336,6 +336,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 Ok(grants) => grants,
                 Err(refusal) => {
+                    // The class is what KMS answered and the SENTENCE is this service's own, as
+                    // the guardrail create words it ([`crate::state::kms_grant`]).
                     return Err(if refusal.unauthorized() {
                         UpdateGuardrailErrorModeled::AccessDeniedException(AccessDeniedException {
                             message: Some(
@@ -344,7 +346,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         })
                     } else {
                         UpdateGuardrailErrorModeled::ValidationException(ValidationException {
-                            message: Some(refusal.stated),
+                            message: Some(refusal.stated_by_this_service()),
                         })
                     }
                     .into());

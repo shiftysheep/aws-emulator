@@ -10,7 +10,11 @@
 //! answers exactly the tag set the store holds for that resource, `TagResource`
 //! adds or replaces only the keys it names, `UntagResource` removes only the keys
 //! it names, a successful mutation answers 204 (it reports no content), and an ARN
-//! the store does not hold is the modelled 404 for all three.
+//! of THIS vendor the store holds nothing under is refused 404 for all three, under
+//! the tagging surface's own not-found class and sentence
+//! (`tests/all/tagging_request_line_refusals.rs` pins those whole).
+//! An ARN of another vendor is a different condition, refused before the store is
+//! consulted (same suite).
 //! Every test asserts that over a SET of inputs — every taggable resource type
 //! (scope, monitor, performance monitor) and tag sets differing in count, key and
 //! value — so no row is privileged.
@@ -494,14 +498,23 @@ async fn an_arn_the_store_does_not_hold_is_404_for_every_tagging_operation() {
         };
         segments.join(":")
     };
-    let other_service = format!("arn:aws:ec2:{REGION}:{ACCOUNT_ID}:vpc/vpc-123");
+    // The real resource's own ARN with another account in its account segment: this
+    // vendor's ARN space, holding nothing.
+    let other_account = {
+        let mut segments: Vec<&str> = known.arn().split(':').collect();
+        segments[4] = "123456789012";
+        segments.join(":")
+    };
+    // An ARN of ANOTHER vendor is not a missing resource at all: the front door
+    // refuses it as a bad request before the store is consulted, which
+    // `tests/all/tagging_request_line_refusals.rs` asserts over the whole surface.
 
     for (case, arn) in [
         ("a scope id nothing was minted for", unknown_scope.as_str()),
         ("a monitor name nothing was minted for", unknown_monitor.as_str()),
         ("the ARN of a deleted monitor", deleted_arn.as_str()),
         ("a real resource's ARN in another Region", other_region.as_str()),
-        ("another service's ARN", other_service.as_str()),
+        ("a real resource's ARN in another account", other_account.as_str()),
     ] {
         assert_ne!(
             arn,
@@ -521,11 +534,12 @@ async fn an_arn_the_store_does_not_hold_is_404_for_every_tagging_operation() {
                 "case {case:?}/{operation}: expected 404, got {} with body {}",
                 answer.status, answer.body
             );
-            assert!(
-                answer.error_type.contains("ResourceNotFoundException")
-                    || answer.text("__type").contains("ResourceNotFoundException"),
-                "case {case:?}/{operation}: expected ResourceNotFoundException, got {:?} / body {}",
-                answer.error_type,
+            assert_eq!(
+                answer.class(),
+                "NotFoundException",
+                "case {case:?}/{operation}: expected the tagging surface's not-found class, \
+                 got {:?} / body {}",
+                answer.class(),
                 answer.body
             );
         }

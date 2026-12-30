@@ -57,7 +57,13 @@ use crate::scaffolded::NotFoundException;
 /// names — the one rule of this module that cannot be decided from the request alone.
 mod encryption_key;
 
+/// How a paginated read words its refusal of a `nextToken` it cannot resume from — the
+/// pagination layer's own report of the token, which is a different class from a member
+/// whose value broke a published constraint ([`validation_message`]).
+mod pagination_token;
+
 pub use encryption_key::{encryption_key_rejection, KMS_KEY_NOT_USABLE};
+pub use pagination_token::pagination_token_message;
 
 /// Characters an investigation-group id is built from.
 ///

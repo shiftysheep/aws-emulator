@@ -9,8 +9,8 @@
 //!    stated once at that MEMBER — no element position, no `member` step and no
 //!    value — with every requirement the element shape declares nested inside
 //!    `Member must satisfy constraint: [ … ]`. A constraint broken by the
-//!    collection ITSELF keeps its own clause, and a scalar member keeps the
-//!    value it echoes;
+//!    collection ITSELF keeps its own clause, and a scalar member keeps its own
+//!    clause too — and neither quotes the value that broke it;
 //! 2. a request that does not name exactly one stream — neither member or both —
 //!    is refused with ONE fixed sentence, whichever of the two cases it is;
 //! 3. a `StreamName` or `StreamARN` that resolves to no readable stream is
@@ -40,11 +40,12 @@ use crate::archived_media_read_path::{
 /// (`smithy_query(query="shape",shape="FragmentNumberList,FragmentNumberString")`
 /// — `@length(min: 1, max: 128)` and `@pattern("^[0-9]+$")`). Every element of
 /// that member has to satisfy all three, which is what the clause states
-/// whichever of them a request broke.
+/// whichever of them a request broke — with the expression quoted the way this
+/// endpoint quotes every `@pattern`, without the model's `^`/`$` pair.
 const FRAGMENT_ELEMENT_SET: &str = "Member must satisfy constraint: [Member must have length less \
                                     than or equal to 128, Member must have length greater than or \
                                     equal to 1, Member must satisfy regular expression pattern: \
-                                    ^[0-9]+$]";
+                                    [0-9]+]";
 
 /// The code this endpoint answers a modelled-constraint refusal with.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
@@ -175,11 +176,11 @@ async fn an_element_constraint_is_reported_against_the_collection_member() {
 }
 
 /// RULE: a constraint broken by a SCALAR member is still the framework's own
-/// clause — its path, its one requirement and the value the caller submitted —
-/// and the envelope counts one clause per refused member, in the order the
-/// model declares them.
+/// clause — its path and its one requirement — with NO value quoted back and a
+/// `@pattern` requirement stated as the expression alone, and the envelope
+/// counts one clause per refused member, in the order the model declares them.
 #[tokio::test]
-async fn a_scalar_member_keeps_its_own_clause_and_its_echoed_value() {
+async fn a_scalar_member_states_its_clause_without_the_value_it_submitted() {
     let harness = seeded();
     let valid = fragment_number(0);
     // (case, the request body, the message expected)
@@ -187,25 +188,25 @@ async fn a_scalar_member_keeps_its_own_clause_and_its_echoed_value() {
         (
             "a StreamName outside its pattern",
             serde_json::json!({ "StreamName": "bad name!", "Fragments": [valid.clone()] }),
-            "1 validation error detected: Value 'bad name!' at 'streamName' failed to satisfy \
-             constraint: Member must satisfy regular expression pattern: ^[a-zA-Z0-9_.-]+$"
+            "1 validation error detected: Value at 'streamName' failed to satisfy \
+             constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+"
                 .to_string(),
         ),
         (
             "a StreamARN outside its pattern",
             serde_json::json!({ "StreamARN": "not-an-arn", "Fragments": [valid.clone()] }),
-            "1 validation error detected: Value 'not-an-arn' at 'streamARN' failed to satisfy \
+            "1 validation error detected: Value at 'streamARN' failed to satisfy \
              constraint: Member must satisfy regular expression pattern: \
-             ^arn:[a-z\\d-]+:kinesisvideo:[a-z0-9-]+:[0-9]+:[a-z]+/[a-zA-Z0-9_.-]+/[0-9]+$"
+             arn:[a-z\\d-]+:kinesisvideo:[a-z0-9-]+:[0-9]+:[a-z]+/[a-zA-Z0-9_.-]+/[0-9]+"
                 .to_string(),
         ),
         (
             "a scalar member and an element, both refused",
             serde_json::json!({ "StreamName": "bad name!", "Fragments": ["nope"] }),
             format!(
-                "2 validation errors detected: Value 'bad name!' at 'streamName' failed to \
+                "2 validation errors detected: Value at 'streamName' failed to \
                  satisfy constraint: Member must satisfy regular expression pattern: \
-                 ^[a-zA-Z0-9_.-]+$; Value at 'fragments' failed to satisfy constraint: \
+                 [a-zA-Z0-9_.-]+; Value at 'fragments' failed to satisfy constraint: \
                  {FRAGMENT_ELEMENT_SET}"
             ),
         ),

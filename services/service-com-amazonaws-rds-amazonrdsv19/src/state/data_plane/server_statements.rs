@@ -651,6 +651,15 @@ pub fn create_database(
                 format!("database \"{name}\" already exists"),
             )
             .with_sqlstate("42P04")),
+            // SQL Server's `CREATE DATABASE` has no conditional form either, and names the
+            // database it already has (error 1801).
+            (EngineWire::Tds, _) => Err(EngineError::new(
+                EngineErrorKind::DuplicateObject,
+                format!(
+                    "Database '{name}' already exists. Choose a different database name."
+                ),
+            )
+            .with_tds_error(1801, 16)),
         };
     }
     database.create_database(&name)?;
@@ -661,7 +670,7 @@ pub fn create_database(
         // PostgreSQL's `CommandComplete` carries no count for a created database.
         match facts.wire {
             EngineWire::MySql => ResultSet::changed(1, 0),
-            EngineWire::Postgres => ResultSet::changed(0, 0),
+            EngineWire::Postgres | EngineWire::Tds => ResultSet::changed(0, 0),
         },
     );
     answer.databases_changed = true;
@@ -703,6 +712,21 @@ pub fn drop_database(
                 EngineErrorKind::UndefinedDatabase,
                 format!("database \"{name}\" does not exist"),
             )),
+            // SQL Server takes the conditional form ("DROP DATABASE [IF EXISTS]"), and names
+            // the database it does not have in one sentence that covers both reasons a drop
+            // reaches nothing (error 3701).
+            (EngineWire::Tds, true) => Ok(StatementAnswer::new(
+                format!("DROP {object}"),
+                ResultSet::changed(0, 0),
+            )),
+            (EngineWire::Tds, false) => Err(EngineError::new(
+                EngineErrorKind::UndefinedDatabase,
+                format!(
+                    "Cannot drop the database '{name}', because it does not exist or you do \
+                     not have permission."
+                ),
+            )
+            .with_tds_error(3701, 11)),
         };
     }
     // A MySQL server's own schemas are not a user's to drop, whatever that user holds on
@@ -793,6 +817,12 @@ pub fn transaction_control(
                             ),
                         )
                     }
+                    // SQL Server NESTS the transaction instead: "@@TRANCOUNT is incremented
+                    // by BEGIN TRANSACTION" and only the outermost commit writes, so the
+                    // session stays in the transaction it is in and nothing is said about it.
+                    EngineWire::Tds => {
+                        StatementAnswer::new("BEGIN", ResultSet::changed(0, 0))
+                    }
                 }));
             }
             database.begin_transaction(session);
@@ -828,7 +858,7 @@ pub fn transaction_control(
             let answer = StatementAnswer::new(verb, ResultSet::changed(0, 0));
             Ok(Some(match facts.wire {
                 // With autocommit on there is nothing to end, and the statement succeeds.
-                EngineWire::MySql => answer,
+                EngineWire::MySql | EngineWire::Tds => answer,
                 EngineWire::Postgres => answer.with_notice(WireNotice::warning(
                     "25P01",
                     "there is no transaction in progress",
@@ -941,6 +971,13 @@ pub fn as_the_engine_words_it(wire: EngineWire, sql: &str, error: EngineError) -
         EngineWire::Postgres => match offending_token(&error.message, sql, at) {
             Some(token) => format!("syntax error at or near \"{token}\""),
             None => "syntax error at end of input".to_string(),
+        },
+        // SQL Server names the token it stopped reading at: "Incorrect syntax near '<token>'."
+        // — and, where it stopped at the end of the statement, says so instead (error 102 and
+        // its sibling 103).
+        EngineWire::Tds => match offending_token(&error.message, sql, at) {
+            Some(token) => format!("Incorrect syntax near '{token}'."),
+            None => "Incorrect syntax near the end of the statement.".to_string(),
         },
     };
     EngineError::new(error.kind, message).at_offset(error.offset)

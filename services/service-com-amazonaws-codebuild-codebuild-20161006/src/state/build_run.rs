@@ -49,11 +49,19 @@
 //! transition happened, so the clock owes it again rather than the build holding a claim
 //! nobody is honouring.
 //!
+//! Every claimed run is RECORDED, whatever it came to ([`performed_run`]): a run that is lost
+//! outright ends its build on the build's own `FAULT` rather than leaving a record no reader
+//! can ever report an outcome for.
+//!
 //! What one run costs is bounded before it starts: the bytes a source or cache object
 //! contributes ([`super::build_source`], [`super::build_cache`]), the entries and the
 //! expansion of the archive they arrive in ([`super::source_archive`]), the working tree
 //! the commands write, and the command budget every command of the buildspec spends
-//! (`::service_common::posix_shell_session`), whatever form that command takes.
+//! (`::service_common::posix_shell_session`), whatever form that command takes — and what it
+//! costs the CALLER is bounded too: the claims one pass may hold ([`UnhandedClaims`]) and the
+//! runs this process performs at once ([`super::build_queue`]).
+
+use ::std::time::Duration;
 
 use ::smithy_server_runtime::EmbeddedEmulator;
 
@@ -62,6 +70,56 @@ use super::{
     ComAmazonawsCodebuildCodebuild20161006State,
 };
 use crate::ops::types::{Build, BuildArtifacts, BuildPhase, PhaseContext, ProjectArtifacts};
+
+/// What a build whose run did not come back at all reports, as the phase that provisions it
+/// states the condition. AWS publishes no sentence for it — a real build environment is a
+/// container CodeBuild starts — so it states the condition in this service's own terms.
+const RUN_DID_NOT_ANSWER_MESSAGE: &str =
+    "The build environment stopped answering, so no outcome of this build's commands was \
+     recorded";
+
+/// How many of these background settles ONE STORE has performed at once.
+///
+/// A counted slot is taken out of the store before one is started and given back however it
+/// ends, so the tasks a client can have this service performing are bounded by this rather than
+/// by how often it calls. It is [`super::build_queue::MAX_RUNS_IN_FLIGHT`]: what such a task
+/// does is perform the runs the store owes, no more of which are performed at once than that, so
+/// a further task could do nothing a waiting one is not already there to do. A mint that finds
+/// no slot free starts none and leaves the run OWED — the next reader materialises it exactly as
+/// it did before — so nothing of the build is lost.
+const MAX_SETTLES_IN_FLIGHT: usize = super::build_queue::MAX_RUNS_IN_FLIGHT;
+
+/// One counted slot of [`MAX_SETTLES_IN_FLIGHT`], given back when the task holding it ends —
+/// however it ends, since the slot is dropped with the task.
+struct SettleSlot {
+    /// The store the slot was taken out of.
+    state: ::engine::ServiceState<ComAmazonawsCodebuildCodebuild20161006State>,
+}
+
+impl SettleSlot {
+    /// A free slot of `state`, or `None` when that store is already having as many settles
+    /// performed as it has at once.
+    fn taken(
+        state: &::engine::ServiceState<ComAmazonawsCodebuildCodebuild20161006State>,
+    ) -> Option<Self> {
+        let mut held = state.lock();
+        if held.settles_in_flight >= MAX_SETTLES_IN_FLIGHT {
+            return None;
+        }
+        held.settles_in_flight = held.settles_in_flight.saturating_add(1);
+        drop(held);
+        Some(Self {
+            state: state.clone(),
+        })
+    }
+}
+
+impl Drop for SettleSlot {
+    fn drop(&mut self) {
+        let mut held = self.state.lock();
+        held.settles_in_flight = held.settles_in_flight.saturating_sub(1);
+    }
+}
 
 /// One build whose run the clock owes, claimed out of the store
 /// ([`ComAmazonawsCodebuildCodebuild20161006State::claim_due_build_runs`]) by the
@@ -91,6 +149,46 @@ pub struct ClaimedRun {
     /// ([`super::build_role_session`]), minted by the call that claimed the run, where the
     /// credential store is. `None` where this emulator can establish nothing about the role.
     pub role_session: Option<super::build_role_session::BuildRoleSession>,
+}
+
+/// The claims ONE PASS took that no task holds yet, given back as a group if this call never
+/// hands them over.
+///
+/// A pass claims every run it is about to perform under one guard and then hands each to a task
+/// of its own ([`settle_due_builds`]). Between those two points the claims belong to the CALL,
+/// and what the call does there reaches other services — the metrics a completed build is
+/// metered by, the interface a build runs on, the session each run acts in — so it is the one
+/// window where a step can fail before any task exists. A claim left behind there is held by
+/// nobody: nothing records that build, nothing owes it another run, and every later read reports
+/// it `IN_PROGRESS` in its `QUEUED` phase for the rest of this emulator's life. So the claims are
+/// given BACK if this call does not reach the task that would honour them, which is the state the
+/// build was in before the claim — waiting for capacity, holding none — and the next pass owes it
+/// its run again.
+struct UnhandedClaims<'a> {
+    /// The store the claims live in.
+    state: &'a ::engine::ServiceState<ComAmazonawsCodebuildCodebuild20161006State>,
+    /// The builds this pass claimed that no task holds yet.
+    ids: Vec<String>,
+}
+
+impl UnhandedClaims<'_> {
+    /// Stop holding the claim on `id`, because the task that performs its run now does
+    /// ([`HeldClaim`]).
+    fn handed(&mut self, id: &str) {
+        self.ids.retain(|held| held != id);
+    }
+}
+
+impl Drop for UnhandedClaims<'_> {
+    fn drop(&mut self) {
+        if self.ids.is_empty() {
+            return;
+        }
+        let mut guard = self.state.lock();
+        for id in &self.ids {
+            guard.release_claimed_run(id);
+        }
+    }
 }
 
 /// The claim ONE RUN holds on the build it is performing, given back only if the task
@@ -165,6 +263,13 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
     // ones still running report the phase they are in, and the ones whose queue window ran
     // out end here ([`super::build_queue`]).
     let due = state.lock().due_builds(now_millis());
+    // The claims this pass just took, held until each one is handed to the task that honours
+    // it ([`UnhandedClaims`]): nothing between the claim and that task may leave a build
+    // claimed by nobody.
+    let mut unhanded = UnhandedClaims {
+        state,
+        ids: due.runs.iter().map(|run| run.id.clone()).collect(),
+    };
     // What each build this pass ENDED without a run of its own is metered by — a queue window
     // that ran out, a run whose window closed — goes into the CloudWatch store of the SAME
     // engine, with this service's own store no longer held: a client watching build health
@@ -207,6 +312,8 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
                 &super::project_arn(region, &run.project_name),
                 ::std::time::SystemTime::now(),
             );
+            // From here this run belongs to its own task, which resolves the claim it holds.
+            unhanded.handed(&run.id);
             ::tokio::spawn({
                 // What the run is performed with, held by the task rather than by the request:
                 // the store, the engine the services it calls live in, the emulator those calls
@@ -223,7 +330,7 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
                         id: &run.id,
                         recorded: false,
                     };
-                    let recorded = perform(&callback, &*engine, &region, &run, &state).await;
+                    let recorded = performed_run(&callback, &engine, &region, &run, &state).await;
                     let completed: Vec<_> = state
                         .lock()
                         .record_build_run(&run, &region, recorded)
@@ -257,6 +364,94 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
     // gates on build state reads the events rather than the build record
     // ([`super::build_events`]).    // the build record ([`super::build_events`]).
     super::build_events::publish_build_state_changes(callback, state, region).await;
+}
+
+/// How long the task that performs this store's due runs waits before each of its passes.
+///
+/// The span a build's environment is provisioned in ([`super::BUILD_SETTLE_MILLIS`]): a build is
+/// owed its run one such span after the call that minted it, and a batch is owed one per level
+/// of the builds it fans out into, so a pass per span reaches each of them as it falls due.
+const SETTLE_ROUND_PAUSE: Duration =
+    Duration::from_millis(super::BUILD_SETTLE_MILLIS.unsigned_abs());
+
+/// How many passes that task makes before it leaves the rest to whoever reads next.
+///
+/// A build is owed its run one span after it was minted and a batch's deepest level one span per
+/// level, which is what this has to cover ([`super::batch_fan_out`] bounds a batch's levels); past
+/// it the transition is still owed and still materialised by the next read, so the ceiling delays
+/// nothing a client can observe and bounds what one started build costs when nobody looks again.
+const SETTLE_ROUNDS: usize = 8;
+
+/// Perform the runs this store owes AS THEY FALL DUE, from a task of this emulator's own rather
+/// than from the next request that happens to read a build.
+///
+/// # The rule this implements
+///
+/// A build is WORK AWS performs, not a status it reports: `StartBuild` "starts running a build"
+/// and the build then runs, walks its phases and settles on a terminal `StatusType` whether or
+/// not any client looks at it. So a client that starts a build, waits, and reads it ONCE — a CI
+/// script that sleeps before it reports, a waiter whose first poll is also its last — reads the
+/// outcome its build came to, exactly as it does on AWS. A build whose run only happens inside
+/// the request that reads it is a build nothing ever ran.
+///
+/// Called by every operation that MINTS a build, with no guard of this service's store held. The
+/// task it spawns waits out the span a build's environment is provisioned in and then performs
+/// the runs the clock owes ([`settle_due_builds`]) — the same pass a reader makes, so a run
+/// happens once however the two interleave: the claim is what decides which of them performs it.
+/// Nothing a request does waits for this task, and a reader still materialises what the clock
+/// owes, so a build settles whether the task reached it or not.
+///
+/// What one of these costs is bounded on both axes: how long one lasts ([`SETTLE_ROUNDS`] of
+/// [`SETTLE_ROUND_PAUSE`], ending as soon as the store owes nothing) and HOW MANY this process
+/// performs at once ([`MAX_SETTLES_IN_FLIGHT`], a counted slot taken before the task is started
+/// and given back with it). A call that finds no slot free starts none: the run stays owed, and
+/// the next reader materialises it exactly as it did before this existed.
+pub fn settle_due_builds_in_the_background<Eng: Send + Sync + 'static>(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    engine: &::std::sync::Arc<Eng>,
+    state: &::engine::ServiceState<ComAmazonawsCodebuildCodebuild20161006State>,
+    region: &str,
+) {
+    // The slot this task holds for as long as it runs, taken BEFORE it is started so no number
+    // of calls can start more of them than this process performs at once.
+    let Some(slot) = SettleSlot::taken(state) else {
+        ::tracing::warn!(
+            performing = MAX_SETTLES_IN_FLIGHT,
+            "this account is already settling as many builds in the background as this service \
+             does at once, so the runs it owes are left to whoever reads them next"
+        );
+        return;
+    };
+    // What a pass needs, held by the task rather than by the request it was started from: the
+    // in-process transport its calls travel over, the identity this service serves under, the
+    // engine the services it calls live in, this store, and the Region the calls are made in.
+    let callback = ctx.callback().clone();
+    let identity = ctx.identity().clone();
+    let engine = ::std::sync::Arc::clone(engine);
+    let state = state.clone();
+    let region = region.to_string();
+    ::tokio::spawn(async move {
+        // Held by the task, so the slot is given back however the task ends.
+        let _slot = slot;
+        for _ in 0..SETTLE_ROUNDS {
+            ::tokio::time::sleep(SETTLE_ROUND_PAUSE).await;
+            // Nothing is owed any more: every build of this store has reached its outcome or is
+            // already being performed, so there is nothing for a pass to admit.
+            if !state.lock().owes_a_run() {
+                break;
+            }
+            // The request such a pass is performed from, built here because this task holds none:
+            // a pass reads the in-process transport and the credential store off it, and both
+            // belong to the emulator rather than to any one request.
+            let (parts, ()) = ::http::Request::new(()).into_parts();
+            let ctx = ::smithy_server_runtime::OperationContext::new(
+                &parts,
+                &identity,
+                callback.clone(),
+            );
+            settle_due_builds(&ctx, &engine, &state, &region).await;
+        }
+    });
 }
 
 /// What one build's run came to, as the store records it.
@@ -527,6 +722,58 @@ fn agent_lines(phases: &[BuildPhase]) -> Vec<String> {
         }
     }
     lines
+}
+
+/// What to record for one claimed build, WHATEVER its run came to: what the run answered
+/// ([`perform`]), and the build's own `FAULT` when the task performing it was LOST.
+///
+/// Every claimed run is recorded, because a claim that is neither recorded nor given back is a
+/// build no reader can ever report an outcome for: the run is performed in a task of its OWN
+/// here, so a run that is lost outright — a step of it that could not be carried through — is
+/// still an answer this call has for the build. The build then ENDS, on the one `StatusType`
+/// value a build the service could not carry through reports ([`super::run_faulted`]), rather
+/// than resting in its `QUEUED` phase for the rest of the emulator's life.
+async fn performed_run<Eng: Send + Sync + 'static>(
+    callback: &EmbeddedEmulator,
+    engine: &::std::sync::Arc<Eng>,
+    region: &str,
+    claimed: &ClaimedRun,
+    state: &::engine::ServiceState<ComAmazonawsCodebuildCodebuild20161006State>,
+) -> RecordedRun {
+    let performing = ::tokio::spawn({
+        let callback = callback.clone();
+        let engine = ::std::sync::Arc::clone(engine);
+        let region = region.to_string();
+        let claimed = claimed.clone();
+        let state = state.clone();
+        async move { perform(&callback, &*engine, &region, &claimed, &state).await }
+    });
+    match performing.await {
+        Ok(recorded) => recorded,
+        // The run answered nothing at all: the task performing it was lost, so this build has
+        // no account of itself to record, which is what its `FAULT` states.
+        Err(lost) => {
+            ::tracing::warn!(
+                build = %claimed.id,
+                %lost,
+                "a build's run answered nothing, so the build is ended on its own fault"
+            );
+            RecordedRun {
+                run: super::run_faulted(
+                    claimed.start_millis,
+                    claimed.due_millis,
+                    RUN_DID_NOT_ANSWER_MESSAGE,
+                ),
+                artifacts: None,
+                secondary_artifacts: Vec::new(),
+                // Nothing this build did is claimed, so nothing it would have produced is
+                // reported: no artifacts, no cache, no report run and no log object.
+                cache_saved_millis: None,
+                reports: Vec::new(),
+                log_object: None,
+            }
+        }
+    }
 }
 
 /// Perform one claimed build's run: its input, its commands, and its output.

@@ -43,11 +43,12 @@ use crate::instance_lifecycle::Emulator;
 /// the memory-optimized family's own `m_large_1_0` at $74, `m_2xlarge_1_0` at
 /// $294, `m_8xlarge_1_0` at $1,174, `m_12xlarge_1_0` at $1,764 and
 /// `m_16xlarge_1_0` at $2,344. Of that family's Windows column the recorded
-/// figures run from `m_large_win_1_0` at $134 to `m_8xlarge_win_1_0` at $2,104,
-/// which are the rows of that column pinned here; the figures its two largest
-/// sizes carry are not recorded anywhere this crate can read and are deliberately
-/// left out, so a recording that reports them lands as a correction rather than as
-/// a failure against a test that pinned locally authored data.
+/// figures run from `m_large_win_1_0` at $134 to `m_16xlarge_win_1_0` at $4,204,
+/// and of its IPv6-only column the recorded figure is `m_large_ipv6_1_0` at $70;
+/// the figures the IPv6-only column's larger sizes carry are not recorded anywhere
+/// this crate can read and are deliberately left out, so a recording that reports
+/// them lands as a correction rather than as a failure against a test that pinned
+/// locally authored data.
 ///
 /// The rows are published figures, not a run's values: a price is the same for
 /// every caller and every call.
@@ -73,6 +74,11 @@ const PUBLISHED_PRICES: &[(&str, f64)] = &[
     ("m_2xlarge_win_1_0", 524.0),
     ("m_4xlarge_win_1_0", 1_044.0),
     ("m_8xlarge_win_1_0", 2_104.0),
+    ("m_12xlarge_win_1_0", 3_164.0),
+    ("m_16xlarge_win_1_0", 4_204.0),
+    // Its IPv6-only column: the plan published without a public IPv4 address,
+    // priced in that column's own figure.
+    ("m_large_ipv6_1_0", 70.0),
 ];
 
 /// The Lightsail for Research plan the separate catalog publishes, with the

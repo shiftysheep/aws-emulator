@@ -172,10 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         // Environments are AWS-managed (the model binds no `CreateEnvironment`), so the
         // catalog is the fixed function `crate::state::environment_catalog` of that
-        // Region and nothing of this service's own records is read or written here. The
-        // store is reached for ONE thing: the secret its page cursors are authenticated
-        // under, which is what tells a `nextToken` this endpoint issued from one a
-        // caller built. `PageTokenKey` is `Copy`, so the guard is released here.
+        // Region and no record of this service's own is read or written to answer this
+        // listing. The store is reached for ONE thing: the secret its page cursors are
+        // authenticated under, which is what tells a `nextToken` this endpoint issued
+        // from one a caller built. `PageTokenKey` is `Copy`, so the guard is released
+        // here.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListEnvironmentsErrorModeled::InterconnectServerException(
                 InterconnectServerException {
@@ -185,7 +186,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let token_key = state.lock().page_token_key;
+        // The lock is taken through the one accessor every handler of this service takes
+        // it through, which settles the changes the clock had already made due before
+        // handing the guard over: a handler holding this lock never observes an
+        // unsettled record, whatever it went on to read.
+        let token_key =
+            crate::state::settled_store(&state, ::std::time::Instant::now()).page_token_key;
 
         // The `provider` filter carries a union whose members are constrained in the
         // model, and nothing before the handler holds a member one level down to those

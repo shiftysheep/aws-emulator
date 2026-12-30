@@ -1031,6 +1031,10 @@ fn pattern_first(kind: &ViolationKind) -> usize {
 /// built to walk: those are refusals the shared collecting walk already states, so nothing is
 /// collected for them here.
 #[must_use]
+// Inlined: this body names the operation's input read and its schema and hands both to the
+// shared walk below, so a copy of it per operation is a stack frame per operation of every
+// service a binary links and no work at all.
+#[inline(always)]
 pub fn unapplied_violations<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -1056,6 +1060,10 @@ pub fn unapplied_violations<Op: Operation>(
 /// clause names the position the validating walk reports — the element's own, collection
 /// steps included — so one declared shape covers every element of a list that holds it.
 #[must_use]
+// Inlined: this body names the operation's input read and its schema and hands both to the
+// shared walk below, so a copy of it per operation is a stack frame per operation of every
+// service a binary links and no work at all.
+#[inline(always)]
 pub fn unapplied_violations_under<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -1130,6 +1138,10 @@ fn unapplied_violations_read(
 /// schema can name — keeps that layer and says so here, and one broken expression is then
 /// never stated twice. `|_| false` for a service with no such layer.
 #[must_use]
+// Inlined: this body names the operation's input read and its schema and hands both to the
+// shared walk below, so a copy of it per operation is a stack frame per operation of every
+// service a binary links and no work at all.
+#[inline(always)]
 pub fn unapplied_violations_over_whole_values<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -1156,6 +1168,10 @@ pub fn unapplied_violations_over_whole_values<Op: Operation>(
 /// expressions the model declares for them exactly as a top-level member's are, and the clause
 /// names the position the validating walk reports.
 #[must_use]
+// Inlined: this body names the operation's input read and its schema and hands both to the
+// shared walk below, so a copy of it per operation is a stack frame per operation of every
+// service a binary links and no work at all.
+#[inline(always)]
 pub fn unapplied_violations_over_whole_values_under<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -1314,6 +1330,9 @@ pub type AppliedClass = fn(&str) -> Option<AdmittedValues>;
 /// ([`MAX_EVALUATED_VALUES`]), and the class itself is read as a predicate over the value
 /// ([`AdmittedValues`]), so a request buys a linear pass per value and no matching at all.
 #[must_use]
+// Inlined, for the reason the entry points above are: this body hands the shared walk the
+// operation's own read and schema and does nothing else.
+#[inline(always)]
 pub fn violations_outside_the_applied_class<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -1450,6 +1469,9 @@ fn outside_the_applied_class(
 /// [`MAX_VIOLATIONS`]), and the reading is compiled once per expression
 /// ([`ascii_shorthand_reading`]).
 #[must_use]
+// Inlined, for the reason the entry points above are: this body hands the shared walk the
+// operation's own read and schema and does nothing else.
+#[inline(always)]
 pub fn violations_outside_the_ascii_shorthand_classes<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,

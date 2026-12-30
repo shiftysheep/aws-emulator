@@ -70,6 +70,15 @@ pub mod graph_endpoint;
 /// [`pass_role::PassesRole`] beside its own handler.
 pub mod pass_role;
 
+/// The type modules this crate writes by hand rather than rendering from the model
+/// snapshot: the two graph-minting requests, read against the overlay model beside it.
+///
+/// Declared here because `src/ops/types/mod.rs` carries `@generated` and a model update
+/// rewrites it with only the modules the generator rendered, dropping a hand-written
+/// module's `mod` line. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 use constraints::ConstraintGate;
 use graph_endpoint::GraphEndpointGate;
 use pass_role::PassRoleGate;

@@ -1171,3 +1171,159 @@ async fn a_placement_the_cluster_has_no_room_for_publishes_no_registry_instance(
         );
     }
 }
+
+/// The family the interface-attachment rows run.
+const ATTACHED_FAMILY: &str = "hostedattached";
+
+/// The `Attachment$details` entry naming the interface Amazon ECS created for a task.
+const NETWORK_INTERFACE_ID_DETAIL: &str = "networkInterfaceId";
+
+/// The interface ids Amazon EC2 reports as ATTACHED TO `instance_id`, as that service answers
+/// its own inventory — the filter a client narrows the inventory to one machine by.
+async fn interfaces_on_instance(
+    router: &MultiServiceRouter,
+    instance_id: &str,
+    case: &str,
+) -> BTreeSet<String> {
+    let described = ec2_form(
+        router,
+        "DescribeNetworkInterfaces",
+        &[
+            ("Filter.1.Name", "attachment.instance-id"),
+            ("Filter.1.Value.1", instance_id),
+        ],
+        case,
+    )
+    .await;
+    xml_values(&described, "networkInterfaceId")
+}
+
+/// The interface id the one elastic-network-interface attachment of `task` reports.
+fn attached_interface(task: &Value, case: &str) -> String {
+    task["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|attachment| attachment["details"].as_array().into_iter().flatten())
+        .find(|detail| detail["name"].as_str() == Some(NETWORK_INTERFACE_ID_DETAIL))
+        .and_then(|detail| detail["value"].as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the task's attachment to name its interface, got {task}")
+        })
+}
+
+#[tokio::test]
+async fn an_awsvpc_task_s_interface_is_attached_to_the_machine_that_hosts_it() {
+    // THE RULE: "each task that uses the `awsvpc` network mode receives its own elastic network
+    // interface" (`RegisterTaskDefinition$networkMode`), and a task placed on a container
+    // instance runs on the MACHINE that instance is — so the interface Amazon ECS creates for
+    // such a task is attached to that machine, at a device index beside its primary interface.
+    // Amazon EC2's own inventory is therefore what a client reads to see a host's interfaces:
+    // the primary one plus one per `awsvpc` task on it.
+    //
+    // The rows are the task COUNT the host holds: the machine on its own, with one task on it,
+    // and with a second — so the position each interface takes and the count the machine holds
+    // are read over a set rather than at one point.
+    // The rows are what the host's own interface budget allows: one `awsvpc` task on a machine
+    // whose type offers one interface beside its primary, and a second task past that budget —
+    // so both the interface the machine gains and the one it has no room for are read.
+    let case = "an awsvpc task's interface on its host";
+    let router = emulator();
+    let host = capacity(&router, case).await;
+
+    // The machine on its own holds exactly its primary interface.
+    let primary = interfaces_on_instance(&router, &host.instance_id, case).await;
+    assert_eq!(
+        primary.len(),
+        1,
+        "case {case:?}: expected the machine to hold its own primary interface alone, got \
+         {primary:?}"
+    );
+
+    ok(
+        &router,
+        "RegisterTaskDefinition",
+        json!({
+            "family": ATTACHED_FAMILY,
+            "networkMode": "awsvpc",
+            "requiresCompatibilities": ["EC2"],
+            "containerDefinitions": [{
+                "name": CONTAINER,
+                "image": IMAGE,
+                "memory": CONTAINER_MEMORY,
+            }],
+        }),
+        case,
+    )
+    .await;
+
+    let awsvpc_run = |case: &'static str| {
+        run_task(
+            &router,
+            ATTACHED_FAMILY,
+            "EC2",
+            json!({
+                "networkConfiguration": {
+                    "awsvpcConfiguration": { "subnets": [host.subnet.clone()] },
+                },
+            }),
+            case,
+        )
+    };
+
+    let run = awsvpc_run(case).await;
+    let task = placed(&run, case);
+    let task_arn = string(&task, "taskArn", case);
+    assert_eq!(
+        task["containerInstanceArn"].as_str(),
+        Some(host.arn.as_str()),
+        "case {case:?}: the task must be placed on the cluster's own capacity, got {task}"
+    );
+    // The interface is created while the task provisions, so the attachment is polled for the
+    // identity rather than waited on for a span.
+    let running = task_at_status(&router, &task_arn, RUNNING, case).await;
+    let interface = attached_interface(&running, case);
+
+    let on_host = interfaces_on_instance(&router, &host.instance_id, case).await;
+    assert!(
+        on_host.contains(&interface),
+        "case {case:?}: expected Amazon EC2 to report the task's interface {interface:?} on the \
+         machine {:?}, got {on_host:?}",
+        host.instance_id
+    );
+    assert_eq!(
+        on_host.len(),
+        primary.len() + 1,
+        "case {case:?}: expected the machine to hold its primary interface and one per awsvpc \
+         task on it, got {on_host:?}"
+    );
+    assert!(
+        primary.is_subset(&on_host),
+        "case {case:?}: the task's interface must come BESIDE the machine's primary one, got \
+         {on_host:?} after {primary:?}"
+    );
+
+    // ... and the machine has no interface left for a second such task, which is the budget the
+    // placement is held to: the copy past it is reported as the resource it ran out of.
+    let over = "a second awsvpc task past the host's interfaces";
+    let refused = awsvpc_run(over).await;
+    assert_eq!(
+        list(&refused, "tasks", over),
+        Vec::<Value>::new(),
+        "case {over:?}: expected no task past the host's interface budget, got {refused}"
+    );
+    let failures = list(&refused, "failures", over);
+    assert_eq!(
+        failures
+            .first()
+            .and_then(|failure| failure["reason"].as_str()),
+        Some("RESOURCE:ENI"),
+        "case {over:?}: expected the host to be reported short of interfaces, got {refused}"
+    );
+    let after = interfaces_on_instance(&router, &host.instance_id, case).await;
+    assert_eq!(
+        after, on_host,
+        "case {over:?}: a refused placement must create no interface, got {after:?}"
+    );
+}

@@ -214,10 +214,13 @@ pub struct BlueprintSpec {
     /// own: the page a recorded answer reports for that image, whichever form it
     /// takes — a `prodview-<id>` product view, the `<product-code>` an older
     /// listing is published under, or a page of the AWS product site. It is never
-    /// a neighbour's page and never one shaped like a listing id to fill the
-    /// column: a well-formed link to ANOTHER product's listing sends a caller to
+    /// another PRODUCT's listing and never one shaped like a listing id to fill the
+    /// column: a well-formed link to another product's listing sends a caller to
     /// the wrong product and the wrong agreement, which an absent optional member
-    /// does not.
+    /// does not. Two entries carry one path only where the catalog publishes one
+    /// page for both — a recorded answer reports the images this service publishes
+    /// itself under the same page of the AWS product site — since the page is
+    /// published for the image set a row belongs to.
     ///
     /// A row whose published page this catalog does not hold carries NO path
     /// ([`BLUEPRINT_PAGE_NOT_PUBLISHED`]), and the optional member is reported
@@ -582,25 +585,34 @@ macro_rules! windows_family_copy {
 
 /// The catalog copy AWS publishes for an image that preinstalls an edition of the
 /// SQL Server database engine on a Windows Server image, as a template naming the
-/// `$edition` the image installs.
+/// `$listing` that image is published under on the Marketplace.
 ///
 /// SOURCE: a recorded `GetBlueprints` answer, which reports this copy for the SQL
 /// Server image: what the image is and who maintains it, what the blueprint lets a
-/// caller run without installing the engine, and what running the engine here is
-/// worth. The copy opens on the SQL Server image as a class, naming neither the
-/// edition nor the release, which is why the sentences it is written from are the
-/// tier's and the edition is named only where the copy names the image — its
+/// caller run without installing the engine, what running the engine here is worth,
+/// the AWS software and drivers the image ships with, and the listing the image is
+/// offered under. The copy opens on the SQL Server image as a class, naming neither
+/// the edition nor the release, which is why the sentences it is written from are
+/// the tier's and the image is named only where the copy names the listing — its
 /// closing sentence, which every recorded copy of a Marketplace-listed image ends
 /// on ([`windows_listing_copy`]).
+///
+/// The copy is published as BLOCKS joined without a separating space — a recorded
+/// answer reports `drivers.Learn more about` run together at the junction of the
+/// drivers block and the closing sentence — so the template joins them exactly as
+/// the catalog serves them rather than tidying the paragraph: the member carries
+/// the published text, byte for byte.
 macro_rules! windows_sql_server_copy {
-    ($edition:literal) => {
+    ($listing:literal) => {
         concat!(
             "The SQL Server image is a supported and maintained Windows image provided by Amazon \
              Web Services (AWS) for use on Amazon Lightsail. With this blueprint you can run the \
              instance as a database server without needing to install SQL Server software. SQL \
              Server on AWS has lower TCO, higher performance, and the broadest and deepest \
-             capabilities. Learn more about Microsoft SQL Server ",
-            $edition,
+             capabilities.This blueprint comes with following software and drivers including AWS \
+             Systems Manager, AWS CloudFormation, AWS Tools for Windows PowerShell, Network \
+             drivers, and Storage drivers.Learn more about ",
+            $listing,
             " on the AWS Marketplace."
         )
     };
@@ -659,11 +671,17 @@ macro_rules! windows_sql_server_copy {
 /// through a Marketplace listing of its own (`openclaw_ls_1_0`), which a recorded
 /// answer reports at the first position after the last operating system, so the
 /// Marketplace-listed stacks follow it at the positions that answer reports them
-/// at. The further rows a recorded answer serves after the last stack here are
-/// named nowhere this crate can read — their ids, names, catalog text, versions,
-/// groups, links and plan floors included; writing them from guesswork would
-/// publish images `CreateInstances` has no business creating an instance from, so
-/// they wait for a recording that reports their contents.
+/// at. The images this service publishes ITSELF are rows of the same block —
+/// their ids name the product, this service and the generation
+/// (`<product>_ls_<major>_<minor>`), and they carry a page of the AWS product site
+/// and this service's own agreement document rather than a vendor's listing — and a
+/// recorded answer reports such a row after the packaged image of the same product,
+/// which is the position each occupies here. The further rows a recorded answer
+/// serves after the last stack here are named nowhere this crate can read — their
+/// ids, names, catalog text, versions, groups, links and plan floors included;
+/// writing them from guesswork would publish images `CreateInstances` has no
+/// business creating an instance from, so they wait for a recording that reports
+/// their contents.
 pub const BLUEPRINTS: &[BlueprintSpec] = &[
     // Windows Server operating systems, newest release first.
     BlueprintSpec {
@@ -741,7 +759,10 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         group: "windows_2022_sql_exp_2022",
         blueprint_type: BLUEPRINT_TYPE_APP,
         is_active: true,
-        description: windows_sql_server_copy!("2022 Express"),
+        // The listing this image is offered under, as the recorded copy's closing
+        // sentence names it: the Windows release and the SQL Server release it
+        // preinstalls, in the listing's own short form.
+        description: windows_sql_server_copy!("Windows 2022 w/ SQL 2022"),
         version: WINDOWS_IMAGE_BUILD_VERSION,
         product_page: "marketplace/pp/prodview-c2jz4lr4h2yc6",
         // AWS publishes this image's terms on the listing itself, so the licence
@@ -755,7 +776,7 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         group: "windows_2022_sql_exp_2019",
         blueprint_type: BLUEPRINT_TYPE_APP,
         is_active: true,
-        description: windows_sql_server_copy!("2019 Express"),
+        description: windows_sql_server_copy!("Windows 2022 w/ SQL 2019"),
         version: WINDOWS_IMAGE_BUILD_VERSION,
         product_page: "marketplace/pp/prodview-xbikutlmywslu",
         // AWS publishes this edition's agreement as a document of its own, where
@@ -1072,6 +1093,51 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         // product view, with its terms on that listing's usage section.
         product_page: "marketplace/pp/B00NN8Y43U",
         license: BlueprintLicense::ListingUsageTerms,
+    },
+    // The first-party image of the same product: an image this service publishes
+    // and maintains ITSELF rather than offering a vendor's packaging of, which its
+    // id, group and links say — the product, this service and the generation it is
+    // published at (`<product>_ls_<major>_<minor>`), grouped `<product>_ls`, under
+    // a page of the AWS product site and this service's own agreement document,
+    // exactly as the image that opens this block carries them. A recorded answer
+    // reports it at the position after the packaged image of the product.
+    BlueprintSpec {
+        blueprint_id: "wordpress_ls_1_0",
+        // The product's own name, down to the inner capital the id's words cannot
+        // produce ([`blueprint_name`] renders `Wordpress Ls 1 0`), which a recorded
+        // answer reports for this row.
+        published_name: Some("WordPress"),
+        // A recorded answer reports this image running on every instance plan,
+        // which is what a floor of `0` states — the image's own requirement,
+        // published per entry rather than read off the application class
+        // ([`APPLICATION_STACK_BLUEPRINT_MIN_POWER`]).
+        published_min_power: Some(BLUEPRINT_MIN_POWER_ANY_SIZE),
+        group: "wordpress_ls",
+        blueprint_type: BLUEPRINT_TYPE_APP,
+        is_active: true,
+        // The OPENING SENTENCE is the sentence a recorded answer reports for this
+        // row — what the image installs and what it is. The report quotes it as far
+        // as "…phpMyAdmin, and WordPress" and elides the rest, so the clause that
+        // closes it here is CHOSEN and KNOWN-UNVERIFIED, and no FURTHER sentence is
+        // added: prose this catalog invented would read as published copy, so the
+        // row carries this one sentence until a recording reports the paragraph,
+        // which then lands as a straight correction.
+        description: "The WordPress blueprint provides a complete production environment with \
+                      PHP, MariaDB, phpMyAdmin, and WordPress preinstalled and configured to \
+                      serve as soon as the instance starts.",
+        // The release of the APPLICATION this image installs, which a recorded
+        // answer reports for this row — not the date an image set was built
+        // ([`APPLICATION_STACK_IMAGE_BUILD_VERSION`]).
+        version: "7.1",
+        // The page a recorded answer reports for this row: the AWS product site's
+        // page for this service, the same page it reports for the other image this
+        // service publishes itself — a page is published per IMAGE SET, and the
+        // first-party images are offered under one.
+        product_page: "lightsail/features/#topic-0",
+        // A recorded answer reports this image's agreement in the DOCUMENT form,
+        // served on the licence host this service's own agreement is published at:
+        // the image is offered under the service's terms rather than a vendor's.
+        license: BlueprintLicense::ServiceAgreement(SERVICE_LICENSE_AGREEMENT),
     },
     BlueprintSpec {
         blueprint_id: "wordpress_multisite",

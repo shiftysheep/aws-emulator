@@ -57,17 +57,19 @@ pub struct EmulatedCompletion {
 /// text echoed back as if generated.
 ///
 /// The caller's cap is the maximum number of tokens to ALLOW in the generated
-/// response, so the clauses are appended in order only while the next one still
-/// fits, and a completion that has nothing left to say has finished
-/// (`truncated` is `false`) however much room is left over.
+/// response, so the clauses are appended in order while the next one still fits,
+/// and a completion that has nothing left to say has finished (`truncated` is
+/// `false`) however much room is left over.
 ///
 /// Generation ran into the ceiling — which is what a length stop reason reports —
-/// exactly when BOTH hold: there was more of the completion left to say, and the
-/// tokens served use up the whole budget the caller allowed. A completion that
-/// stops with budget to spare stopped because it was finished, not because the
-/// cap cut it off, which is why a modest ceiling on a short turn is not reported
-/// as truncation; a budget too small even for [`EMULATED_COMPLETION_FLOOR`] cuts
-/// that sentence itself off and is always reported as truncation.
+/// exactly when there was more of the completion LEFT TO SAY when the budget ran
+/// out. Generation emits tokens, not clauses: a completion with more to say spends
+/// the budget down to the ceiling and is cut where that ceiling falls, mid-clause
+/// if that is where it falls, so such a turn's output count IS the cap. A
+/// completion that reached its end with budget to spare stopped because it was
+/// finished rather than because the cap cut it off; a budget too small even for
+/// [`EMULATED_COMPLETION_FLOOR`] cuts that sentence itself off and is reported as
+/// truncation like any other.
 ///
 /// `stop_sequences` are the sequences the request configured, applied by
 /// [`halt_at_stop_sequence`]: generation ends where the first of them completes,
@@ -184,9 +186,6 @@ fn composed(
         );
     }
     let mut text = EMULATED_COMPLETION_FLOOR.to_string();
-    // Whether anything of the completion was left unsaid: the clause that did not
-    // fit the budget, and everything after it.
-    let mut left_unsaid = false;
     for clause in stated
         .iter()
         .chain(
@@ -203,14 +202,14 @@ fn composed(
     {
         let extended = format!("{text}{clause}");
         if count_text_tokens(&extended) > max_output_tokens {
-            left_unsaid = true;
-            break;
+            // There is more of the completion to say and the budget has run out in
+            // the middle of it: generation ran into the CEILING, so the budget is
+            // spent down to it — a generator emits tokens, not clauses, and the
+            // tokens of what was left to say fill whatever room is left.
+            return halted(truncate_to_tokens(&extended, max_output_tokens), true);
         }
         text = extended;
     }
-    // The ceiling ended generation only when it left no room for what came next
-    // AND the whole budget was spent on what came before: a completion that
-    // stopped with budget to spare stopped because it had nothing left to say.
-    let reached_ceiling = left_unsaid && count_text_tokens(&text) >= max_output_tokens;
-    halted(text, reached_ceiling)
+    // Every clause was said: the completion stopped because it was finished.
+    halted(text, false)
 }

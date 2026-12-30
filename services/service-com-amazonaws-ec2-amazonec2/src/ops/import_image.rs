@@ -208,10 +208,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             IMPORT_IMAGE_LICENSE_TYPE_AWS, IMPORT_IMAGE_LICENSE_TYPE_BYOL,
             IMPORT_IMAGE_LICENSE_TYPES, IMPORT_IMAGE_PLATFORMS, IMPORT_IMAGE_PLATFORM_WINDOWS,
             IMPORT_IMAGE_TASK_ID_PREFIX, IMPORT_IMAGE_TASK_TAGGABLE_RESOURCE,
+            invalid_import_license_type,
             IMPORT_TASK_STATE_ACTIVE, IMPORT_TASK_STATUS_MESSAGE_CONVERTING,
             MAX_CLIENT_TOKEN_CHARS, MAX_IMPORT_DISK_CONTAINERS,
             MAX_IMPORT_LICENSE_SPECIFICATIONS, MAX_KMS_KEY_ID_CHARS, MAX_STORED_BYTES,
             MAX_STORED_IMPORT_IMAGE_TASKS, MAX_TAGS_PER_RESOURCE, TRANSITION_DELAY,
+            imported_disk_image_bytes as import_disk_image_bytes,
             tag_limit_exceeded_message,
             request_region, unusable_vm_import_service_role,
         };
@@ -248,14 +250,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
         }
-        if let Some(license_type) = input.license_type.as_deref() {
-            if !IMPORT_IMAGE_LICENSE_TYPES.contains(&license_type) {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "Invalid value '{license_type}' for licenseType. Valid values: {}",
-                    IMPORT_IMAGE_LICENSE_TYPES.join(" | ")
-                )));
+        // "Specify AWS to replace the source-system license … or BYOL to retain the
+        // source-system license" (`ImportImageRequest$LicenseType`) is a closed catalog the
+        // model declares no enum for, and the member names a license type rather than a
+        // spelling of one: a value is read against the catalog WITHOUT REGARD TO CASE, the
+        // way the disk image format beside it is, and the catalog's own spelling is restored
+        // so one license type is reported one way however the request spelled it. A value
+        // outside the catalog names no license type at all, which VM Import/Export answers as
+        // the malformed PARAMETER it is — recorded behaviour: `Parameter license-type
+        // (<VALUE>) has an invalid format.`, whose fixed text is `Parameter license-type (`
+        // and `) has an invalid format.` and whose one variable part is the value the request
+        // sent, UPPER-CASED, which is the form the service read it in.
+        let named_license_type = match input.license_type.as_deref() {
+            Some(license_type) => {
+                let Some(canonical) = IMPORT_IMAGE_LICENSE_TYPES
+                    .iter()
+                    .find(|known| known.eq_ignore_ascii_case(license_type))
+                else {
+                    return Err(invalid_import_license_type(license_type));
+                };
+                Some((*canonical).to_string())
             }
-        }
+            None => None,
+        };
 
         // "The uefi-preferred boot mode isn't supported for importing images"
         // (`ImportImageRequest$BootMode`). The modelled enum admits it, so refusing it is
@@ -315,7 +332,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .and_then(|client_data| client_data.upload_size)
             .filter(|_| containers.len() == 1);
-
         let mut snapshot_details: Vec<SnapshotDetail> = Vec::with_capacity(containers.len());
         for container in containers {
             // Each of the three members names a different source for the one disk this
@@ -365,7 +381,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             snapshot_details.push(SnapshotDetail {
                 description: container.description.clone(),
                 device_name: container.device_name.clone(),
-                disk_image_size: single_disk_size,
+                // "The size of the disk in the snapshot" (`SnapshotDetail$DiskImageSize`) is
+                // the LENGTH OF THE OBJECT this container names, in bytes, read out of the
+                // Amazon S3 this emulator serves through the one sizing of an imported disk
+                // this crate has — the import reads that object, so the disk it imports is as
+                // large as the object is. A container naming a URL this service cannot read
+                // falls back to the uploader's own note of the size, converted out of the GiB
+                // its member states.
+                disk_image_size: import_disk_image_bytes(
+                    ctx,
+                    &region,
+                    container.user_bucket.as_ref().map(|bucket| {
+                        (
+                            bucket.s3_bucket.as_deref().unwrap_or_default(),
+                            bucket.s3_key.as_deref().unwrap_or_default(),
+                        )
+                    }),
+                    single_disk_size,
+                )
+                .await,
                 format: Some((*canonical_format).to_string()),
                 url: container.url.clone(),
                 user_bucket: container.user_bucket.as_ref().map(|bucket| {
@@ -428,7 +462,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`ImportImageRequest$LicenseType`), so the task reports the license type the
         // import runs under even when the request named none. A request that named no
         // platform leaves it for the import to determine, and the task reports none.
-        let license_type = input.license_type.clone().or_else(|| {
+        let license_type = named_license_type.or_else(|| {
             match input.platform.as_deref() {
                 Some(IMPORT_IMAGE_PLATFORM_WINDOWS) => {
                     Some(IMPORT_IMAGE_LICENSE_TYPE_AWS.to_string())

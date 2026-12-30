@@ -408,7 +408,7 @@ fn rows(fixture: &Fixture) -> Vec<Row> {
 }
 
 /// The `__type` of an error body, without its namespace.
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     error_type(body)
         .rsplit(['#', '/'])
         .next()

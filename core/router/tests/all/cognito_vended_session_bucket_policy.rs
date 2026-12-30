@@ -760,10 +760,10 @@ fn check(
 
 #[test]
 fn a_bucket_policy_decides_a_cognito_vended_session_read() {
-    std::thread::Builder::new()
-        .name("cognito-vended-session-bucket-policy".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "cognito-vended-session-bucket-policy",
+        BOOT_STACK_SIZE,
+        || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -1001,10 +1001,8 @@ fn a_bucket_policy_decides_a_cognito_vended_session_read() {
                     check(&router, &runtime, round.case, probe);
                 }
             }
-        })
-        .expect("spawn the vended-session bucket-policy thread")
-        .join()
-        .expect("a bucket policy must decide a Cognito-vended session's read");
+        },
+    );
 }
 
 /// A role IAM holds that the pool resolves for NEITHER flow. A grant naming it reaches no
@@ -1071,10 +1069,10 @@ struct PrincipalRound<'a> {
 /// `Principal` sets below are matched against.
 #[test]
 fn a_bucket_policy_reaches_only_the_sessions_of_the_roles_it_names() {
-    std::thread::Builder::new()
-        .name("cognito-vended-session-bucket-policy-principals".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "cognito-vended-session-bucket-policy-principals",
+        BOOT_STACK_SIZE,
+        || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -1272,8 +1270,6 @@ fn a_bucket_policy_reaches_only_the_sessions_of_the_roles_it_names() {
                     check(&router, &runtime, round.case, probe);
                 }
             }
-        })
-        .expect("spawn the vended-session bucket-policy principals thread")
-        .join()
-        .expect("a bucket policy must reach only the sessions of the roles it names");
+        },
+    );
 }

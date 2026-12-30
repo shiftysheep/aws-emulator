@@ -12,14 +12,30 @@
 //! not a tool name on the gateway's JSON-RPC wire. That is why this surface is served beside
 //! [`super`]'s rather than inside it: nothing a client sends here is a JSON-RPC message.
 //!
-//! # What is served
+//! # Where it is served, and what
 //!
-//! * `GET /v1/models` — the models the gateway's `READY` inference targets serve, in the
-//!   list envelope a client of this surface parses.
+//! Every resource of this surface is published under the gateway's own INFERENCE ROOT
+//! ([`INFERENCE_ROOT`]) on the authority the gateway publishes in `gatewayUrl`, and is read
+//! under the gateway's bare origin too, for the client that composed a resource's own path
+//! onto the ORIGIN of the URL it holds ([`resource_path`], the composition
+//! [`super::gateway_publishing_target_path`] reads for a target's path).
+//!
+//! * `GET /inference/v1/models` — the models the gateway's `READY` inference targets serve,
+//!   each QUALIFIED BY THE TARGET that serves it ([`listed_model`]), in the list envelope a
+//!   client of this surface parses.
+//! * `POST /inference/model/{modelId}/invoke` — one invocation of the model the route names,
+//!   forwarded to the provider the target serving that model routes to, in the provider's own
+//!   invocation envelope ([`invocation_request`]).
 //! * `POST <operation path>` — one completion, forwarded to the provider the addressed
 //!   target names. The path is the one the target's own configuration declares
 //!   ([`InferenceOperationConfiguration::path`]), and [`DEFAULT_OPERATION_PATH`] for a
 //!   target that declares none.
+//!
+//! Which of the two call routes a target publishes is the API it routes: a target on the
+//! connector naming the provider's own RUNTIME publishes the invocation route, and every other
+//! target publishes the completion paths of the provider's chat-completions schema
+//! ([`InferenceTarget::routes_the_provider_runtime`]). The listing reports what each target
+//! serves on the route it publishes.
 //!
 //! # The provider a target routes to, and what this emulator answers for it
 //!
@@ -50,7 +66,36 @@ use ::service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state as b
 use ::service_common::iam_authorization as iam;
 use ::smithy_server_runtime::OperationContext;
 
-use crate::ops::types::{InferenceOperationConfiguration, InferenceTargetConfiguration};
+use crate::ops::types::{
+    InferenceOperationConfiguration, InferenceTargetConfiguration, ModelEntry,
+};
+
+/// The root a gateway publishes the whole of this surface under, on the authority it
+/// publishes in `gatewayUrl`: `/inference` — the recorded gateway answers the model listing at
+/// `/inference/v1/models` and one invocation at `/inference/model/{modelId}/invoke`.
+///
+/// A path is read under this root and, for the client that composed a resource's own path onto
+/// the ORIGIN of the URL it holds, directly under the gateway's origin as well
+/// ([`resource_path`]).
+pub(super) const INFERENCE_ROOT: &str = "/inference";
+
+/// What the route of one model INVOCATION begins with, under [`INFERENCE_ROOT`]:
+/// `/model/{modelId}/invoke`, which is the route Amazon Bedrock's own runtime serves one
+/// invocation at, republished by the gateway for the models its inference targets serve.
+const MODEL_ROUTE_PREFIX: &str = "/model/";
+
+/// What that route ends with. The `{modelId}` between the two is one path segment, so a model
+/// id carrying a separator of its own travels percent-encoded.
+const MODEL_ROUTE_SUFFIX: &str = "/invoke";
+
+/// The separator a listed model id is qualified by the name of the target serving it with:
+/// `<targetName>/<modelId>`, as the recorded listing reports every entry.
+const QUALIFIER_SEPARATOR: char = '/';
+
+/// The owner this surface reports every listed model under: the GATEWAY serves the entry, and
+/// the recorded listing reports `system` for every model it lists rather than the name of the
+/// provider behind it.
+const LISTED_OWNER: &str = "system";
 
 /// The path the model listing of this surface is served at: the listing every client of an
 /// OpenAI-shaped inference endpoint reads the served models from, and the path the recorded
@@ -65,11 +110,21 @@ pub(super) const MODELS_PATH: &str = "/v1/models";
 /// example, `/v1/messages` or `/v1/responses`)").
 pub(super) const DEFAULT_OPERATION_PATH: &str = "/v1/chat/completions";
 
-/// The `connectorId` values that name the BUILT-IN connector routing to Amazon Bedrock —
+/// The `connectorId` values that name a BUILT-IN connector routing to Amazon Bedrock —
 /// the provider this emulator serves — as the model itself gives it
 /// (`smithy_query(query="shape",shape="InferenceConnectorSource")`: "the identifier for the
-/// inference connector (for example, `bedrock-mantle`, `openai`, or `anthropic`)").
-const BEDROCK_CONNECTOR_IDS: &[&str] = &["bedrock-mantle"];
+/// inference connector (for example, `bedrock-mantle`, `openai`, or `anthropic`)"), beside the
+/// id that names Bedrock's own RUNTIME ([`BEDROCK_RUNTIME_CONNECTOR_ID`]).
+const BEDROCK_CONNECTOR_IDS: &[&str] = &["bedrock-mantle", BEDROCK_RUNTIME_CONNECTOR_ID];
+
+/// The `connectorId` of the built-in connector routing to Amazon Bedrock's OWN RUNTIME: the
+/// first label of that runtime's endpoint host ([`BEDROCK_RUNTIME_ENDPOINT_PREFIX`]).
+///
+/// A target on this connector routes the runtime's own invocation API — the model-invocation
+/// route and the invoked model's own request envelope — rather than the chat-completions
+/// schema the other Bedrock connector routes
+/// ([`InferenceTarget::routes_the_provider_runtime`]).
+const BEDROCK_RUNTIME_CONNECTOR_ID: &str = BEDROCK_RUNTIME_ENDPOINT_PREFIX;
 
 /// The first label of the endpoint host Amazon Bedrock serves inference at, which is what a
 /// PROVIDER target pointed at Bedrock names in its `endpoint`.
@@ -139,9 +194,43 @@ impl InferenceTarget {
         }
     }
 
+    /// Whether this target routes the provider's OWN RUNTIME — the model-invocation route
+    /// this surface publishes under the gateway's inference root, carrying the invoked model's
+    /// own request envelope — rather than the provider's chat-completions schema.
+    ///
+    /// Read off the connector the target names: the built-in connector naming that runtime
+    /// ([`BEDROCK_RUNTIME_CONNECTOR_ID`]) routes its invocation API, while the connector naming
+    /// the chat-completions surface, and a target that configured a provider ENDPOINT with the
+    /// request paths it serves, route completions. Each kind publishes the ONE route its API is
+    /// addressed at, so no target is addressed at a route the API it routes does not serve.
+    fn routes_the_provider_runtime(&self) -> bool {
+        matches!(
+            &self.configuration,
+            InferenceTargetConfiguration::Connector(connector)
+                if connector.source.connector_id == BEDROCK_RUNTIME_CONNECTOR_ID
+        )
+    }
+
+    /// `requested` with the QUALIFICATION the listing publishes taken off, where that
+    /// qualification names this target ([`qualified_model_id`]): a client invokes the id it
+    /// read in the listing, and that id carries the target it was listed for.
+    fn unqualified<'r>(&self, requested: &'r str) -> &'r str {
+        requested
+            .strip_prefix(self.name.as_str())
+            .and_then(|rest| rest.strip_prefix(QUALIFIER_SEPARATOR))
+            .unwrap_or(requested)
+    }
+
     /// The per-operation configurations this target serves, which is what it declares and
     /// the one default operation for a target that declares none.
+    ///
+    /// NONE for a target routing the provider's own runtime
+    /// ([`Self::routes_the_provider_runtime`]): such a target publishes the model-invocation
+    /// route instead of a completion path.
     fn operations(&self) -> Vec<InferenceOperationConfiguration> {
+        if self.routes_the_provider_runtime() {
+            return Vec::new();
+        }
         let declared = match &self.configuration {
             InferenceTargetConfiguration::Provider(provider) => provider.operations.clone(),
             InferenceTargetConfiguration::Connector(_) => None,
@@ -157,8 +246,8 @@ impl InferenceTarget {
     }
 
     /// The models this target serves for `operation`, in `modelId` order: the models the
-    /// PROVIDER serves on this surface, narrowed to the ones the operation's own `models`
-    /// entries admit where it declares any.
+    /// PROVIDER serves on the COMPLETION schema this surface's operation routes forward in,
+    /// narrowed to the ones the operation's own `models` entries admit where it declares any.
     ///
     /// Empty for a provider this emulator serves no catalog of — nothing is known about
     /// which models such a provider answers for, and inventing a listing for it would
@@ -168,17 +257,44 @@ impl InferenceTarget {
         &self,
         operation: &InferenceOperationConfiguration,
     ) -> Vec<&'static bedrock_catalog::FoundationModel> {
+        self.provider_models(
+            operation.models.as_deref().unwrap_or(&[]),
+            chat_completions_served,
+        )
+    }
+
+    /// The models this target serves on the model-INVOCATION route the gateway publishes under
+    /// its inference root (`/inference/model/{modelId}/invoke`), in `modelId` order: the models
+    /// the provider answers one invocation of in its OWN invocation envelope, which is the
+    /// envelope that route forwards ([`invocation_request`]).
+    ///
+    /// Empty for a target that routes the provider's completion schema instead
+    /// ([`Self::routes_the_provider_runtime`]) and for a provider this emulator serves no
+    /// catalog of — such a target publishes nothing on this route.
+    fn invocable_models(&self) -> Vec<&'static bedrock_catalog::FoundationModel> {
+        if !self.routes_the_provider_runtime() {
+            return Vec::new();
+        }
+        self.provider_models(&[], invocation_served)
+    }
+
+    /// The models of the provider's catalog this target serves on a route `serves` reads the
+    /// provider's support for, in `modelId` order, narrowed to the ones `admitted` allows where
+    /// it carries any entry at all.
+    fn provider_models(
+        &self,
+        admitted: &[ModelEntry],
+        serves: fn(&bedrock_catalog::FoundationModel) -> bool,
+    ) -> Vec<&'static bedrock_catalog::FoundationModel> {
         if self.provider() != Provider::Bedrock {
             return Vec::new();
         }
-        let admitted = operation.models.as_deref().unwrap_or(&[]);
         bedrock_catalog::FOUNDATION_MODELS
             .iter()
-            // The models Amazon Bedrock serves on its own OpenAI-shaped chat-completions
-            // schema, which is the schema this surface forwards in ([`invoke_request`]): a
-            // model Bedrock answers that body for is one this gateway can forward, and a
+            // The models Amazon Bedrock serves on the schema the addressed route forwards in:
+            // a model Bedrock answers that body for is one this gateway can forward, and a
             // model it does not is not.
-            .filter(|model| bedrock_catalog::model_open_ai_chat_completions_supported(model))
+            .filter(|model| serves(model))
             // And one invocable by NAMING the model, which is how the forward names it: a
             // model offered only through a cross-region inference profile is reached by
             // naming that profile instead.
@@ -196,27 +312,43 @@ impl InferenceTarget {
             .collect()
     }
 
+    /// The model this target serves one INVOCATION of under the id `requested` names, or `None`
+    /// when it serves no such model. The spellings [`Self::resolved_model`] resolves, read off
+    /// the invocation route's own model set ([`Self::invocable_models`]).
+    fn invoked_model(&self, requested: &str) -> Option<&'static bedrock_catalog::FoundationModel> {
+        self.model_named(requested, &self.invocable_models())
+    }
+
     /// The model the gateway FORWARDS for the id `requested` names on `operation`, or `None`
     /// when the target serves no such model.
-    ///
-    /// Two spellings resolve: the model's own id, and — where the target's `modelMapping`
-    /// turns prefix stripping on — the id with its provider prefix left off, which the
-    /// gateway "restores … before forwarding to the provider"
-    /// (`smithy_query(query="shape",shape="ProviderPrefix")`).
     fn resolved_model(
         &self,
         operation: &InferenceOperationConfiguration,
         requested: &str,
     ) -> Option<&'static bedrock_catalog::FoundationModel> {
-        let served = self.served_models(operation);
+        self.model_named(requested, &self.served_models(operation))
+    }
+
+    /// The model of `served` the id `requested` names, or `None` when it names none of them.
+    ///
+    /// Three spellings resolve: the model's own id, that id QUALIFIED by this target's name,
+    /// which is the id the listing publishes ([`Self::unqualified`]), and — where the target's
+    /// `modelMapping` turns prefix stripping on — the id with its provider prefix left off,
+    /// which the gateway "restores … before forwarding to the provider"
+    /// (`smithy_query(query="shape",shape="ProviderPrefix")`).
+    fn model_named(
+        &self,
+        requested: &str,
+        served: &[&'static bedrock_catalog::FoundationModel],
+    ) -> Option<&'static bedrock_catalog::FoundationModel> {
+        let requested = self.unqualified(requested);
         if let Some(model) = served.iter().find(|model| model.model_id == requested) {
             return Some(model);
         }
         let separator = self.stripped_prefix_separator()?;
-        served
-            .iter()
-            .copied()
-            .find(|model| model.model_id.split_once(&separator).map(|(_, name)| name) == Some(requested))
+        served.iter().copied().find(|model| {
+            model.model_id.split_once(&separator).map(|(_, name)| name) == Some(requested)
+        })
     }
 
     /// The separator a provider prefix is joined by, for a target whose `modelMapping` lets a
@@ -273,12 +405,37 @@ fn matches_model_pattern(pattern: &str, model_id: &str) -> bool {
     iam::wildcard_match(pattern, model_id, true)
 }
 
+/// Whether Amazon Bedrock serves one COMPLETION of `model` on its OpenAI-shaped
+/// chat-completions schema, which is the schema this surface's operation routes forward in
+/// ([`invoke_request`]).
+fn chat_completions_served(model: &bedrock_catalog::FoundationModel) -> bool {
+    bedrock_catalog::model_open_ai_chat_completions_supported(model)
+}
+
+/// Whether Amazon Bedrock serves one INVOCATION of `model` in one piece on its own runtime
+/// route, which is the route and the envelope the gateway's invocation route forwards in
+/// ([`invocation_request`]).
+fn invocation_served(model: &bedrock_catalog::FoundationModel) -> bool {
+    bedrock_catalog::model_inference_apis_supported(model)
+        .invoke_model
+        .is_some_and(|invoke| invoke.sync == Some(true))
+}
+
 /// Which resource of this surface a request addresses, once the gateway's own address has
 /// been read off its path.
 #[derive(Debug)]
 pub(super) enum Addressed {
     /// The model listing.
     Models,
+    /// One invocation of the model the route names, in the provider's own invocation
+    /// envelope. WHICH target serves that model is resolved against the gateway's own
+    /// snapshot when the call is served ([`invoke`]), because the route names the model and
+    /// not the target.
+    Invocation {
+        /// The model id the route named, percent-decoded, qualified by a target's name where
+        /// the caller named the id the listing publishes ([`listed_model`]).
+        requested: String,
+    },
     /// One completion on the operation `operation` of the target at `target` in the
     /// gateway's own snapshot.
     Operation {
@@ -296,9 +453,20 @@ pub(super) fn addressed(targets: &[InferenceTarget], at_endpoint: &str) -> Optio
     if targets.is_empty() {
         return None;
     }
-    let path = trimmed(at_endpoint);
+    let path = trimmed(resource_path(at_endpoint));
     if path == MODELS_PATH {
         return Some(Addressed::Models);
+    }
+    if let Some(requested) = invoked_model(path) {
+        // The route is published by the targets that route the provider's own runtime; a
+        // gateway holding none of those publishes the completion routes instead, and this
+        // path addresses nothing on it.
+        if targets
+            .iter()
+            .any(InferenceTarget::routes_the_provider_runtime)
+        {
+            return Some(Addressed::Invocation { requested });
+        }
     }
     targets.iter().enumerate().find_map(|(index, target)| {
         target
@@ -321,29 +489,58 @@ fn trimmed(path: &str) -> &str {
     }
 }
 
-/// The gateway a request addressed at THIS EMULATOR's own endpoint with an inference
-/// operation's path ALONE names, or `None` for a path that names no such operation.
+/// The resource of this surface `path` addresses: what follows the gateway's INFERENCE ROOT
+/// where the path names that root ([`INFERENCE_ROOT`]), and the path itself otherwise — the
+/// client that composed a resource's own path onto the ORIGIN of the URL it holds addresses
+/// that resource directly under the gateway's origin.
+fn resource_path(path: &str) -> &str {
+    match path.strip_prefix(INFERENCE_ROOT) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => rest,
+        _ => path,
+    }
+}
+
+/// The model id the INVOCATION route `path` names, percent-decoded, or `None` for a path that
+/// is not that route at all.
+///
+/// The id is ONE path segment (`/model/{modelId}/invoke`), so a client sends it
+/// percent-encoded and it is read back the way every path label of this emulator is
+/// ([`::service_common::percent_decode_path_label`]) — which is what lets an id carrying a
+/// separator, and the qualified id the listing publishes, travel on this route.
+fn invoked_model(path: &str) -> Option<String> {
+    let named = path
+        .strip_prefix(MODEL_ROUTE_PREFIX)?
+        .strip_suffix(MODEL_ROUTE_SUFFIX)?;
+    let decoded = ::service_common::percent_decode_path_label(named);
+    (!decoded.is_empty()).then_some(decoded)
+}
+
+/// The gateway a request addressed at an authority that carries NO gateway with a resource
+/// path of this surface ALONE names, or `None` for a path that names no such resource.
 ///
 /// This is ADDRESSING and nothing else: it says which gateway an address names, never
 /// whether the caller may use it. What the caller presents is decided by that gateway's own
 /// inbound authorizer, after this reading and before anything is served ([`serve`]).
 ///
-/// AWS publishes a gateway at an endpoint of its own, so a client composes the path of a
-/// resource that gateway serves onto the ORIGIN of the `gatewayUrl` it holds. Where that URL
-/// names the gateway in its path ([`crate::state::published_gateway_url`]), the origin carries
-/// no gateway and the address such a client builds is this emulator's endpoint with the
-/// inference operation's path alone — the same composition a PASSTHROUGH target's path goes
-/// through ([`super::gateway_publishing_target_path`]), and read the same way: the gateway it
-/// names is the one that publishes that operation, and a path TWO gateways publish names
+/// A gateway is published at an endpoint of its own
+/// ([`crate::state::published_gateway_url`]), so a client composes the path of a resource that
+/// gateway serves onto the ORIGIN of the `gatewayUrl` it holds. Where that origin carries no
+/// gateway — this emulator's own endpoint, which names the gateway in the PATH — what is left
+/// to name the gateway is the resource path: the same composition a PASSTHROUGH target's path
+/// goes through ([`super::gateway_publishing_target_path`]), and read the same way: the gateway
+/// it names is the one that publishes that resource, and a path TWO gateways publish names
 /// neither, so the address addresses nothing.
 pub(super) fn gateway_publishing_inference_path<Eng: Send + Sync + 'static>(
     engine: &Eng,
     path: &str,
 ) -> Option<String> {
-    let path = trimmed(path);
+    let path = trimmed(resource_path(path));
     // Nothing is read for a path that no inference surface serves at all, so an ordinary
     // request to this emulator's own endpoint costs no store read.
-    if path != MODELS_PATH && !path.starts_with(OPERATION_PATH_PREFIX) {
+    if path != MODELS_PATH
+        && !path.starts_with(OPERATION_PATH_PREFIX)
+        && invoked_model(path).is_none()
+    {
         return None;
     }
     let store = crate::state::service_state(engine)?;
@@ -351,20 +548,7 @@ pub(super) fn gateway_publishing_inference_path<Eng: Send + Sync + 'static>(
     let now = ::std::time::SystemTime::now();
     let mut publishing = store.gateways.values().filter(|gateway| {
         gateway.status_at(now) == crate::state::STATUS_READY
-            && gateway.targets.values().any(|target| {
-                target.status_at(now) == crate::state::STATUS_READY
-                    && match &target.target_configuration {
-                        crate::ops::types::TargetConfiguration::Inference(routed) => {
-                            let target = InferenceTarget::of(&target.name, routed);
-                            path == MODELS_PATH
-                                || target
-                                    .operations()
-                                    .iter()
-                                    .any(|operation| operation.path == path)
-                        }
-                        _ => false,
-                    }
-            })
+            && addressed(&ready_inference_targets(gateway, now), path).is_some()
     });
     let named = publishing.next()?.gateway_id.clone();
     // A path two gateways publish names neither: the address carries nothing that could tell
@@ -372,10 +556,30 @@ pub(super) fn gateway_publishing_inference_path<Eng: Send + Sync + 'static>(
     publishing.next().is_none().then_some(named)
 }
 
-/// What every path of this surface begins with, which is the one thing a path can be rejected
-/// by without reading the store: `InferenceOperationConfiguration$path`'s own examples are
-/// all under it (`/v1/messages`, `/v1/responses`), as are the model listing and the
-/// chat-completions path this surface serves.
+/// The `READY` inference targets `gateway` holds at `now`, which are the targets that publish
+/// anything on this surface — the same reading `super::ServingGateway` takes of them.
+fn ready_inference_targets(
+    gateway: &crate::state::GatewayRecord,
+    now: ::std::time::SystemTime,
+) -> Vec<InferenceTarget> {
+    gateway
+        .targets
+        .values()
+        .filter(|target| target.status_at(now) == crate::state::STATUS_READY)
+        .filter_map(|target| match &target.target_configuration {
+            crate::ops::types::TargetConfiguration::Inference(routed) => {
+                Some(InferenceTarget::of(&target.name, routed))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the COMPLETION paths of this surface begin with, which is the one thing such a path
+/// can be rejected by without reading the store: `InferenceOperationConfiguration$path`'s own
+/// examples are all under it (`/v1/messages`, `/v1/responses`), as are the model listing and
+/// the chat-completions path this surface serves. The INVOCATION route is read by
+/// [`invoked_model`] instead.
 const OPERATION_PATH_PREFIX: &str = "/v1/";
 
 /// Serve one request to this surface.
@@ -405,6 +609,12 @@ pub(super) async fn serve<Eng: Send + Sync + 'static>(
             true => model_listing(gateway),
             false => method_not_allowed(GET),
         },
+        Addressed::Invocation { requested } => {
+            if req.method() != POST {
+                return method_not_allowed(POST);
+            }
+            invoke(engine, ctx, gateway, requested, req).await
+        }
         Addressed::Operation { target, operation } => {
             if req.method() != POST {
                 return method_not_allowed(POST);
@@ -432,8 +642,13 @@ fn method_not_allowed(allowed: &str) -> RtResponse {
     answer
 }
 
-/// The model listing: every model the gateway's `READY` inference targets serve, once each
-/// and in `modelId` order.
+/// The model listing: every model each of the gateway's `READY` inference targets serves,
+/// QUALIFIED BY THAT TARGET, once per target and in `modelId` order within it.
+///
+/// A model is listed for the target that serves it because that is what a caller needs to
+/// invoke it: the listing is the catalogue of a GATEWAY, which routes each model through a
+/// target of its own, and two targets of one gateway serve two different routes to the same
+/// model.
 ///
 /// A gateway whose inference targets ALL route to a provider this emulator does not serve is
 /// answered as that capability is answered everywhere on this surface — the refusal
@@ -442,7 +657,7 @@ fn method_not_allowed(allowed: &str) -> RtResponse {
 /// target is not true of the gateway AWS runs. A gateway that also holds a served target is
 /// listed: those rows are the models that target really routes.
 fn model_listing(gateway: &super::ServingGateway) -> RtResponse {
-    let mut served: Vec<&'static bedrock_catalog::FoundationModel> = Vec::new();
+    let mut data: Vec<Value> = Vec::new();
     let mut unserved: Option<(&str, String)> = None;
     let mut routes_a_served_provider = false;
     for target in &gateway.inference_targets {
@@ -451,19 +666,24 @@ fn model_listing(gateway: &super::ServingGateway) -> RtResponse {
             continue;
         }
         routes_a_served_provider = true;
+        // Every model the target serves on any route it publishes: the completions its
+        // operations route, and the invocations its invocation route routes.
+        let mut served: Vec<&'static bedrock_catalog::FoundationModel> = Vec::new();
         for operation in target.operations() {
-            for model in target.served_models(&operation) {
-                if !served.iter().any(|held| held.model_id == model.model_id) {
-                    served.push(model);
-                }
-            }
+            served.extend(target.served_models(&operation));
         }
+        served.extend(target.invocable_models());
+        served.sort_by_key(|model| model.model_id);
+        served.dedup_by_key(|model| model.model_id);
+        data.extend(
+            served
+                .into_iter()
+                .map(|model| listed_model(&target.name, model)),
+        );
     }
     if let (false, Some((target, named))) = (routes_a_served_provider, unserved) {
         return unserved_provider(target, &named);
     }
-    served.sort_by_key(|model| model.model_id);
-    let data: Vec<Value> = served.into_iter().map(listed_model).collect();
     super::json_response(
         super::ANSWERED_STATUS,
         &json!({"object": "list", "data": data}),
@@ -487,12 +707,17 @@ fn unserved_provider(target: &str, named: &str) -> RtResponse {
     )
 }
 
-/// One model as the listing reports it: the id a completion names it by, the kind of thing
-/// the entry is, the instant the model became available and the provider that publishes it —
-/// each read off the published catalog row rather than composed here.
-fn listed_model(model: &bedrock_catalog::FoundationModel) -> Value {
+/// One model as the listing reports it: the id a caller invokes it by on this gateway — the
+/// model's own id QUALIFIED BY the target serving it ([`QUALIFIER_SEPARATOR`]) — the kind of
+/// thing the entry is, the instant the model became available, and the owner this surface
+/// reports every entry under ([`LISTED_OWNER`]). Each of them is read off the published
+/// catalog row or off the target, rather than composed here.
+fn listed_model(target_name: &str, model: &bedrock_catalog::FoundationModel) -> Value {
     let mut entry = Map::new();
-    entry.insert("id".to_string(), json!(model.model_id));
+    entry.insert(
+        "id".to_string(),
+        json!(qualified_model_id(target_name, model.model_id)),
+    );
     entry.insert("object".to_string(), json!("model"));
     // "Launch time when the model first becomes available"
     // (`FoundationModelLifecycle$startOfLifeTime`), as the seconds this surface reports an
@@ -503,9 +728,147 @@ fn listed_model(model: &bedrock_catalog::FoundationModel) -> Value {
     {
         entry.insert("created".to_string(), json!(launched.secs()));
     }
-    entry.insert("owned_by".to_string(), json!(model.provider_name));
+    entry.insert("owned_by".to_string(), json!(LISTED_OWNER));
     Value::Object(entry)
 }
+
+/// `<targetName>/<modelId>`: the id the listing publishes one model of one target under, and
+/// an id the invocation route resolves ([`invoked`]).
+fn qualified_model_id(target_name: &str, model_id: &str) -> String {
+    format!("{target_name}{QUALIFIER_SEPARATOR}{model_id}")
+}
+
+/// Serve one INVOCATION: resolve the model the route names against the gateway's targets,
+/// decide the gateway's role may invoke it, forward the caller's own invocation body to the
+/// provider and relay what answered.
+///
+/// The route names the MODEL and not the target, so the target is the one that serves that
+/// model ([`invoked`]): a caller holding the listing invokes the id it read there, and a
+/// caller holding the provider's own model id invokes that.
+async fn invoke<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    gateway: &super::ServingGateway,
+    requested: &str,
+    req: &RtRequest,
+) -> RtResponse {
+    let Some((target, model)) = invoked(&gateway.inference_targets, requested) else {
+        // Every target of the gateway that routes to a provider this emulator does not serve
+        // is reported as that capability, because what such a target serves is unknown here
+        // rather than empty.
+        if let Some(unserved) = gateway.inference_targets.iter().find_map(|target| {
+            match target.provider() {
+                Provider::Unserved(named) => Some((target.name.clone(), named)),
+                Provider::Bedrock => None,
+            }
+        }) {
+            return unserved_provider(&unserved.0, &unserved.1);
+        }
+        return invalid_request(&format!(
+            "the model {} is not one this gateway's inference targets serve",
+            super::bounded(requested),
+        ));
+    };
+    if let Provider::Unserved(named) = target.provider() {
+        return unserved_provider(&target.name, &named);
+    }
+    let model_arn = bedrock_catalog::foundation_model_arn(&gateway.region, model.model_id);
+    // The forward is made as a session of the gateway's role, so the decision is the one the
+    // called runtime takes for that session: a role the account's IAM records do not allow
+    // the action over this model is refused here and nothing is invoked.
+    if let Some(refusal) = withheld_invocation(engine, gateway, &model_arn) {
+        return refusal;
+    }
+    let forwarded = match invocation_request(
+        ctx.endpoint().as_str(),
+        model.model_id,
+        req.body().bytes().unwrap_or_default(),
+    ) {
+        Ok(forwarded) => forwarded,
+        Err(detail) => return invalid_request(&detail),
+    };
+    let answer = super::role_signed_call::send(
+        engine,
+        ctx,
+        BEDROCK_SIGNING_NAME,
+        &gateway.region,
+        &gateway.role_arn,
+        forwarded,
+        super::role_signed_call::CALL_TIMEOUT,
+    )
+    .await;
+    relayed(answer)
+}
+
+/// The target of `targets` that serves the model `requested` names, and that model, or `None`
+/// when no target of the gateway serves it.
+///
+/// Each target resolves the id against its OWN model set, which is where the qualification the
+/// listing publishes is read ([`InferenceTarget::unqualified`]): a caller holding the listing
+/// invokes the id it read there, and a caller holding the provider's own model id invokes that,
+/// resolved against the first target that serves it — the gateway routes that model, and an
+/// unqualified id names no target to prefer.
+fn invoked<'t>(
+    targets: &'t [InferenceTarget],
+    requested: &str,
+) -> Option<(&'t InferenceTarget, &'static bedrock_catalog::FoundationModel)> {
+    targets
+        .iter()
+        .find_map(|target| Some((target, target.invoked_model(requested)?)))
+}
+
+/// The refusal of an invocation the gateway's role may not make, or `None` where that role is
+/// allowed `bedrock:InvokeModel` over `model_arn`.
+///
+/// The decision the called runtime takes for a session of the gateway's role, taken from the
+/// same IAM documents and worded in the same sentence ([`super::super::authorization`]), and
+/// stated under the member an IAM authorization denial carries its sentence in on this surface
+/// ([`DENIAL_MESSAGE_MEMBER`]).
+fn withheld_invocation<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    gateway: &super::ServingGateway,
+    model_arn: &str,
+) -> Option<RtResponse> {
+    let withheld = super::super::authorization::role_withheld(
+        engine,
+        &gateway.role_arn,
+        INVOKE_MODEL_ACTION,
+        model_arn,
+    )?;
+    let session = ::service_common::iam_role::assumed_role_session_arn(
+        &gateway.role_arn,
+        super::role_signed_call::ROLE_SESSION_NAME,
+    );
+    let mut body = Map::new();
+    body.insert(
+        "__type".to_string(),
+        json!(crate::state::ACCESS_DENIED_SHAPE),
+    );
+    body.insert(
+        DENIAL_MESSAGE_MEMBER.to_string(),
+        json!(iam::not_authorized_by_identity_policy(
+            &session,
+            INVOKE_MODEL_ACTION,
+            model_arn,
+            &withheld,
+        )),
+    );
+    let mut answer = super::json_response(403, &Value::Object(body));
+    answer.headers_mut().insert(
+        "x-amzn-errortype",
+        crate::state::ACCESS_DENIED_SHAPE.to_string(),
+    );
+    Some(answer)
+}
+
+/// The member an authorization denial of THIS surface states its sentence under: `Message`,
+/// which is the member an IAM authorizer's own denial carries it in — the body an upstream
+/// relays for a target's refused call carries the sentence under the same member
+/// ([`super::relayed_answer`]) — and the member the recorded gateway answers a refused
+/// invocation with. The error CODE is where a client branches
+/// (`crate::state::ACCESS_DENIED_SHAPE`, carried in the body and in the protocol's own
+/// header); this is where it reads WHY.
+const DENIAL_MESSAGE_MEMBER: &str = "Message";
 
 /// Serve one completion: resolve the model the request names against the target, decide the
 /// gateway's role may invoke it, forward it to the provider and relay what answered.
@@ -548,26 +911,8 @@ async fn complete<Eng: Send + Sync + 'static>(
     // The forward is made as a session of the gateway's role, so the decision is the one the
     // called runtime takes for that session: a role the account's IAM records do not allow
     // the action over this model is refused here and nothing is invoked.
-    let session = ::service_common::iam_role::assumed_role_session_arn(
-        &gateway.role_arn,
-        super::role_signed_call::ROLE_SESSION_NAME,
-    );
-    if let Some(withheld) = super::super::authorization::role_withheld(
-        engine,
-        &gateway.role_arn,
-        INVOKE_MODEL_ACTION,
-        &model_arn,
-    ) {
-        return super::aws_error(
-            403,
-            crate::state::ACCESS_DENIED_SHAPE,
-            &iam::not_authorized_by_identity_policy(
-                &session,
-                INVOKE_MODEL_ACTION,
-                &model_arn,
-                &withheld,
-            ),
-        );
+    if let Some(refusal) = withheld_invocation(engine, gateway, &model_arn) {
+        return refusal;
     }
     let forwarded = match invoke_request(ctx.endpoint().as_str(), model.model_id, request) {
         Ok(forwarded) => forwarded,
@@ -586,8 +931,8 @@ async fn complete<Eng: Send + Sync + 'static>(
     relayed(answer)
 }
 
-/// The modelled refusal of a completion request this surface cannot read, which is a
-/// statement about the request rather than about the provider.
+/// The modelled refusal of a request to this surface that it cannot read or resolve, which is
+/// a statement about the request rather than about the provider.
 fn invalid_request(detail: &str) -> RtResponse {
     super::aws_error(
         400,
@@ -619,15 +964,44 @@ fn invoke_request(
     let mut body = request;
     body.insert("model".to_string(), json!(model_id));
     let uri = format!(
-        "{}/model/{}/invoke",
+        "{}{MODEL_ROUTE_PREFIX}{}{MODEL_ROUTE_SUFFIX}",
         endpoint.trim_end_matches('/'),
         super::rest_api_stage::encoded(model_id, super::rest_api_stage::PATH_VALUE),
     );
+    forward(&uri, Value::Object(body).to_string().into_bytes())
+}
+
+/// The request the gateway forwards for one INVOCATION: the provider's own invocation of the
+/// model, addressed at this emulator's own endpoint for the same reason [`invoke_request`]'s
+/// forward is.
+///
+/// The body travels BYTE FOR BYTE, and the model is named in the ROUTE rather than in the
+/// body: this route republishes the provider's own invocation route, whose body is the
+/// invoked model's own request envelope, so there is no member of it for the gateway to
+/// rewrite and nothing in it the gateway could compose. The id the route carries is the one
+/// the gateway resolved against the target, so a provider prefix a client omitted and the
+/// qualification the listing publishes are both resolved before the provider is called.
+fn invocation_request(
+    endpoint: &str,
+    model_id: &str,
+    body: &[u8],
+) -> Result<::http::Request<Vec<u8>>, String> {
+    let uri = format!(
+        "{}{MODEL_ROUTE_PREFIX}{}{MODEL_ROUTE_SUFFIX}",
+        endpoint.trim_end_matches('/'),
+        super::rest_api_stage::encoded(model_id, super::rest_api_stage::PATH_VALUE),
+    );
+    forward(&uri, body.to_vec())
+}
+
+/// One forward of this surface: a `POST` of `body` to `uri`, as the JSON document every
+/// request this surface forwards is.
+fn forward(uri: &str, body: Vec<u8>) -> Result<::http::Request<Vec<u8>>, String> {
     ::http::Request::builder()
         .method(POST)
         .uri(uri)
         .header(::http::header::CONTENT_TYPE, super::JSON_CONTENT_TYPE)
-        .body(Value::Object(body).to_string().into_bytes())
+        .body(body)
         .map_err(|error| format!("the forward is not a request ({error})"))
 }
 
@@ -693,13 +1067,16 @@ mod tests {
         )
     }
 
-    /// RULE: a target is addressed at the request paths its own configuration declares, and a
-    /// target that declares none at the chat-completions path of the surface; the listing is
-    /// at its own path for either; every other path addresses nothing here.
+    /// RULE: every resource of this surface is addressed under the gateway's inference root
+    /// and under its bare origin alike — the listing at its own path, one invocation on the
+    /// provider's own model route for a target that routes that runtime, and one completion at
+    /// each request path a target's configuration declares (the chat-completions path for a
+    /// target that declares none); every other path addresses nothing here.
     #[test]
     fn a_target_is_addressed_at_the_paths_its_configuration_declares() {
         let targets = vec![
             InferenceTarget::of("connected", &connector("bedrock-mantle")),
+            InferenceTarget::of("runtime", &connector("bedrock-runtime")),
             InferenceTarget::of(
                 "configured",
                 &provider(
@@ -712,38 +1089,79 @@ mod tests {
                 ),
             ),
         ];
-        // (case, path, what it addresses: None, "models", or the operation path)
-        let rows: [(&str, &str, Option<&str>); 7] = [
-            ("the model listing", MODELS_PATH, Some("models")),
+        // (case, path, what it addresses: None, "models", "invoke <modelId>", or the
+        // operation path)
+        //
+        // The rows span what the rule generalises over: which resource the path names, which
+        // of the two roots it is addressed under, how a client spelled the separators, and how
+        // a model id carrying a separator of its own travels.
+        let rows: Vec<(&str, String, Option<String>)> = vec![
+            ("the model listing", MODELS_PATH.to_string(), Some("models".to_string())),
+            (
+                "the model listing under the inference root",
+                format!("{INFERENCE_ROOT}{MODELS_PATH}"),
+                Some("models".to_string()),
+            ),
             (
                 "the listing with a trailing separator",
-                "/v1/models/",
-                Some("models"),
+                "/v1/models/".to_string(),
+                Some("models".to_string()),
+            ),
+            (
+                "one invocation under the inference root",
+                format!("{INFERENCE_ROOT}{MODEL_ROUTE_PREFIX}vendor.model-v1{MODEL_ROUTE_SUFFIX}"),
+                Some("invoke vendor.model-v1".to_string()),
+            ),
+            (
+                "one invocation of a percent-encoded model id",
+                format!("{INFERENCE_ROOT}{MODEL_ROUTE_PREFIX}vendor.model-v1%3A0{MODEL_ROUTE_SUFFIX}"),
+                Some("invoke vendor.model-v1:0".to_string()),
+            ),
+            (
+                "one invocation of the qualified id the listing publishes",
+                format!("{MODEL_ROUTE_PREFIX}connected%2Fvendor.model-v1%3A0{MODEL_ROUTE_SUFFIX}"),
+                Some("invoke connected/vendor.model-v1:0".to_string()),
+            ),
+            (
+                "the invocation route naming no model at all",
+                format!("{INFERENCE_ROOT}{MODEL_ROUTE_PREFIX}{MODEL_ROUTE_SUFFIX}"),
+                None,
             ),
             (
                 "the default operation path of a connector target",
-                DEFAULT_OPERATION_PATH,
-                Some(DEFAULT_OPERATION_PATH),
+                DEFAULT_OPERATION_PATH.to_string(),
+                Some(DEFAULT_OPERATION_PATH.to_string()),
+            ),
+            (
+                "the default operation path under the inference root",
+                format!("{INFERENCE_ROOT}{DEFAULT_OPERATION_PATH}"),
+                Some(DEFAULT_OPERATION_PATH.to_string()),
             ),
             (
                 "a path a provider target declares",
-                "/v1/messages",
-                Some("/v1/messages"),
+                "/v1/messages".to_string(),
+                Some("/v1/messages".to_string()),
             ),
-            ("a path no target declares", "/v1/responses", None),
-            ("the gateway's own transport path", "/mcp", None),
-            ("a sub-resource of the listing", "/v1/models/one", None),
+            ("a path no target declares", "/v1/responses".to_string(), None),
+            ("the gateway's own transport path", "/mcp".to_string(), None),
+            ("a sub-resource of the listing", "/v1/models/one".to_string(), None),
+            (
+                "a path whose first segment merely starts with the root",
+                "/inferences/v1/models".to_string(),
+                None,
+            ),
         ];
         for (case, path, expected) in rows {
-            let addressed = addressed(&targets, path);
+            let addressed = addressed(&targets, &path);
             let reached = match &addressed {
                 None => None,
                 Some(Addressed::Models) => Some("models".to_string()),
+                Some(Addressed::Invocation { requested }) => Some(format!("invoke {requested}")),
                 Some(Addressed::Operation { operation, .. }) => Some(operation.path.clone()),
             };
             assert_eq!(
                 reached.as_deref(),
-                expected,
+                expected.as_deref(),
                 "case {case:?}: expected {expected:?} at {path}, got {addressed:?}"
             );
         }
@@ -751,6 +1169,22 @@ mod tests {
             addressed(&[], MODELS_PATH).is_none(),
             "case \"a gateway with no inference target\": it publishes no inference surface, so \
              the listing addresses nothing"
+        );
+        // Each kind of target publishes the ONE route the API it routes is addressed at.
+        let completions = [InferenceTarget::of("connected", &connector("bedrock-mantle"))];
+        let runtime = [InferenceTarget::of("runtime", &connector("bedrock-runtime"))];
+        let invocation = format!("{MODEL_ROUTE_PREFIX}vendor.model-v1{MODEL_ROUTE_SUFFIX}");
+        assert!(
+            addressed(&completions, &invocation).is_none(),
+            "case \"the invocation route on a gateway whose targets route completions\": such a \
+             target publishes its completion paths instead, so the invocation route addresses \
+             nothing"
+        );
+        assert!(
+            addressed(&runtime, DEFAULT_OPERATION_PATH).is_none(),
+            "case \"a completion path on a gateway whose target routes the provider's runtime\": \
+             such a target publishes the invocation route instead, so a completion path \
+             addresses nothing"
         );
     }
 
@@ -762,6 +1196,11 @@ mod tests {
         // (case, the configuration, whether it routes to Bedrock)
         let rows: Vec<(&str, InferenceTargetConfiguration, bool)> = vec![
             ("the built-in Bedrock connector", connector("bedrock-mantle"), true),
+            (
+                "the built-in connector naming Bedrock's own runtime",
+                connector("bedrock-runtime"),
+                true,
+            ),
             ("another vendor's connector", connector("openai"), false),
             (
                 "a provider target at Bedrock's runtime endpoint",
@@ -846,6 +1285,78 @@ mod tests {
                 reached, served,
                 "case {case:?}: expected {one} served to be {served} under {admitted:?}, got \
                  {reached}"
+            );
+        }
+    }
+
+    /// RULE: a target routing the provider's own RUNTIME serves the models that provider
+    /// answers one invocation of, which is a different set from the models it serves on its
+    /// chat-completions schema; each target resolves an id against the set of the route it
+    /// publishes, under the model's own id and under the id QUALIFIED by the target, which is
+    /// what the listing publishes.
+    #[test]
+    fn a_runtime_routing_target_serves_the_models_that_runtime_invokes() {
+        let runtime = InferenceTarget::of("runtime", &connector("bedrock-runtime"));
+        let completions = InferenceTarget::of("completions", &connector("bedrock-mantle"));
+        let invocable = runtime.invocable_models();
+        assert!(
+            !invocable.is_empty(),
+            "case \"a target on the runtime connector\": the provider invokes models, so its \
+             model set is not empty"
+        );
+        assert!(
+            completions.invocable_models().is_empty()
+                && runtime.operations().is_empty()
+                && !completions.operations().is_empty(),
+            "case \"each target publishes one route\": the completions target serves no \
+             invocation and declares a completion path, and the runtime target the other way \
+             round, got {} invocable models for the completions target and {} operations for \
+             the runtime one",
+            completions.invocable_models().len(),
+            runtime.operations().len()
+        );
+        // A model the catalog publishes for the invocation route but NOT on the provider's
+        // chat-completions schema, read off the catalog itself rather than written out here:
+        // the two routes serve two sets.
+        let chat_only = completions.served_models(&completions.operations()[0]);
+        let invoke_only = invocable
+            .iter()
+            .find(|model| !chat_only.iter().any(|chat| chat.model_id == model.model_id))
+            .map(|model| model.model_id)
+            .expect("the provider invokes a model its chat-completions schema does not serve");
+
+        // (case, the id a caller names, the target it is resolved against, the model it
+        // resolves to)
+        let qualified = qualified_model_id("runtime", invoke_only);
+        let rows: Vec<(&str, &str, &InferenceTarget, Option<&str>)> = vec![
+            ("the model's own id", invoke_only, &runtime, Some(invoke_only)),
+            (
+                "the qualified id the listing publishes",
+                qualified.as_str(),
+                &runtime,
+                Some(invoke_only),
+            ),
+            (
+                "a qualification naming another target",
+                qualified.as_str(),
+                &completions,
+                None,
+            ),
+            ("an id no model carries", "nobody.model-v1:0", &runtime, None),
+            (
+                "a model the invocation route does not serve, on the target that routes it",
+                invoke_only,
+                &completions,
+                None,
+            ),
+        ];
+        for (case, requested, target, expected) in rows {
+            let reached = target.invoked_model(requested).map(|model| model.model_id);
+            assert_eq!(
+                reached, expected,
+                "case {case:?}: expected {requested:?} to resolve to {expected:?} on target \
+                 {:?}, got {reached:?}",
+                target.name
             );
         }
     }

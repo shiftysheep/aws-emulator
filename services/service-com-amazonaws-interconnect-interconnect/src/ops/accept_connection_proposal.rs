@@ -478,8 +478,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // acceptance is applied, so what lands is judged against the store as it is
         // THEN.
         let (environment_id, environment) = {
-            let mut store = state.lock();
-            store.materialise_due_transitions(::std::time::Instant::now());
+            let store = crate::state::settled_store(&state, ::std::time::Instant::now());
             match judge_against_store(&store, &input, &region)? {
                 StoreVerdict::AlreadyAccepted(connection) => {
                     return Ok(AcceptConnectionProposalOutput {
@@ -523,8 +522,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // proposal in the meantime, or the connection may have been deleted — so check
         // and write happen together.
         let now = ::std::time::Instant::now();
-        let mut store = state.lock();
-        store.materialise_due_transitions(now);
+        let mut store = crate::state::settled_store(&state, now);
         let connection_id = match judge_against_store(&store, &input, &region)? {
             StoreVerdict::AlreadyAccepted(connection) => {
                 return Ok(AcceptConnectionProposalOutput {

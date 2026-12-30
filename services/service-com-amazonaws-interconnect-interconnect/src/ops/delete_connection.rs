@@ -147,8 +147,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let now = ::std::time::Instant::now();
 
-        let mut store = state.lock();
-        store.materialise_due_transitions(now);
+        let mut store = crate::state::settled_store(&state, now);
 
         // Scoped to the Region this request was signed for: a connection created
         // through another Region's endpoint is not one this endpoint can delete,

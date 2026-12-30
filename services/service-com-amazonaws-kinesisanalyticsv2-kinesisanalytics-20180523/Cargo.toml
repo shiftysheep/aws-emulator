@@ -34,7 +34,10 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+# `tokio::time` beside the macros and the runtime: the hand-over of an application's job log
+# events waits out the span the clock owes that application's transition before it writes
+# (src/state/application_logs.rs).
+tokio = { workspace = true, features = ["time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -62,6 +65,11 @@ percent-encoding = "2"
 # in-process for the key a create or an update names and for that key's policy, so KMS has to be
 # mounted beside this service for there to be anything to ask. Test-only.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# CloudWatch Logs, for the SUITE that pins the job log events a RUNNING application
+# publishes: the events go into the log stream the application's logging option names
+# through that service's own ingest path, so CloudWatch Logs has to be mounted beside this
+# service for there to be anything to write into and anything to read back. Test-only.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 
 [lints]
 workspace = true

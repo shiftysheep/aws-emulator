@@ -1378,6 +1378,89 @@ fn a_restore_owes_one_completion_its_instant_hands_over_once() {
     );
 }
 
+/// RULE: the `<ArgumentName>` and the `<Message>` a listing refuses a `max-keys` with are
+/// settled by the way the VALUE fails and, for a value outside the bounds, by the OPERATION that
+/// served the request — never by the value itself, which travels in the envelope's
+/// `<ArgumentValue>` instead.
+///
+/// The rows are the cross product of the two ways a page bound fails and the listings that bind
+/// one, so the sentence a value that is no integer earns is pinned as the same on every listing
+/// and the one an out-of-bounds value earns is pinned per operation: the listings of what a
+/// bucket currently holds name the modelled member and state the bounds, the version listing
+/// names the query parameter.
+#[test]
+fn a_page_bound_of_objects_is_refused_by_the_fault_and_the_listing_alone() {
+    // (case, the listing, the fault, the `<ArgumentName>`, the `<Message>`)
+    let rows: &[(&str, MaxKeysListing, IntegerArgumentFault, &str, &str)] = &[
+        (
+            "the object listings on text that is no integer",
+            MaxKeysListing::Objects,
+            IntegerArgumentFault::NotAnInteger,
+            "max-keys",
+            "Provided max-keys not an integer or within integer range",
+        ),
+        (
+            "the version listing on text that is no integer",
+            MaxKeysListing::Versions,
+            IntegerArgumentFault::NotAnInteger,
+            "max-keys",
+            "Provided max-keys not an integer or within integer range",
+        ),
+        (
+            "the object listings on an integer outside the bounds",
+            MaxKeysListing::Objects,
+            IntegerArgumentFault::OutsideBounds,
+            "maxKeys",
+            "Argument maxKeys must be an integer between 0 and 2147483647",
+        ),
+        (
+            "the version listing on an integer outside the bounds",
+            MaxKeysListing::Versions,
+            IntegerArgumentFault::OutsideBounds,
+            "max-keys",
+            "max-keys cannot be negative",
+        ),
+    ];
+    for (case, listing, fault, argument, message) in rows {
+        let refused = max_keys_refusal(*listing, *fault);
+        assert_eq!(
+            refused,
+            (*argument, (*message).to_string()),
+            "case {case:?}: expected ({argument:?}, {message:?}), got {refused:?}"
+        );
+    }
+
+    // And WHICH fault a value carries is the reading every page bound of objects is read by:
+    // the bounds themselves bind, a value below them is outside the bounds, text that is no
+    // integer of the member's type is no integer at all, and the parameter stated with no value
+    // states no bound to refuse.
+    let values: &[(&str, &str, Option<IntegerArgumentFault>)] = &[
+        ("the minimum", "0", None),
+        ("the largest the type holds", "2147483647", None),
+        ("no value at all", "", None),
+        ("one below the minimum", "-1", Some(IntegerArgumentFault::OutsideBounds)),
+        (
+            "the least value the type holds",
+            "-2147483648",
+            Some(IntegerArgumentFault::OutsideBounds),
+        ),
+        ("a decimal", "1.5", Some(IntegerArgumentFault::NotAnInteger)),
+        (
+            "one past the type's range",
+            "2147483648",
+            Some(IntegerArgumentFault::NotAnInteger),
+        ),
+        ("a word", "many", Some(IntegerArgumentFault::NotAnInteger)),
+    ];
+    for (case, value, expected) in values {
+        let fault = max_keys_fault(value);
+        assert_eq!(
+            fault, *expected,
+            "case {case:?}: expected {expected:?} for {value:?}, got {fault:?}"
+        );
+    }
+}
+
 /// RULE: ONE instant answers both of the questions a request asks about a restore — the state
 /// a reader REPORTS for it, and the completion the clock has made DUE for it — so a request
 /// that reads the store at one instant can never report the temporary copy as having arrived

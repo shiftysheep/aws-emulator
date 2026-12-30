@@ -3,23 +3,24 @@
 //! WHICH refusal a trail write made outside the trail's home Region answers, driven end to
 //! end over the wire through the shared harness (`tests/all/emulator.rs`).
 //!
-//! THE RULE UNDER TEST: a trail belongs to the Region it was created in, and a call made in
-//! another Region addresses it only through the shadow copy a trail applying to all Regions
-//! has in every Region ("whether the trail is created in the current Region or in all
-//! Regions", `smithy_query(query="doc",shape="CreateTrailRequest",member="IsMultiRegionTrail")`;
-//! the default "creates a trail only in the Region where you are signed in"). So an
-//! operation that CHANGES a trail answers, from a Region that is not the trail's home
-//! Region, one of two refusals and not the other:
+//! THE RULE UNDER TEST: a trail belongs to the Region it was created in, and an operation
+//! that CHANGES one "must be called from the Region in which the trail was created". So
+//! from a Region that is not the trail's home Region a write answers one of two refusals,
+//! decided by whether its identifier RESOLVES to a trail at all:
 //!
-//! * the called Region HOLDS the trail without owning it — the shadow copy of a
-//!   multi-Region trail — and the write is refused with `InvalidHomeRegionException`,
-//!   "thrown when an operation is called on a trail from a Region other than the Region in
-//!   which the trail was created" (`smithy_query(query="shape",shape="InvalidHomeRegionException")`,
-//!   httpError 400);
-//! * the called Region does not hold the trail at all — a single-Region trail homed
-//!   elsewhere — and the identifier naming it, bare name or that trail's own ARN, resolves
-//!   nothing there, so the write is refused with `TrailNotFoundException`, "thrown when the
-//!   trail with the given name is not found", exactly as a read made there is refused
+//! * the identifier resolves one the account homes elsewhere — the trail's own ARN, which
+//!   pins that trail's Region and so names it from everywhere, or a bare name under which
+//!   the called Region holds the shadow copy of a multi-Region trail ("whether the trail is
+//!   created in the current Region or in all Regions",
+//!   `smithy_query(query="doc",shape="CreateTrailRequest",member="IsMultiRegionTrail")`) —
+//!   and the write is refused with `InvalidHomeRegionException`, "thrown when an operation
+//!   is called on a trail from a Region other than the Region in which the trail was
+//!   created" (`smithy_query(query="shape",shape="InvalidHomeRegionException")`,
+//!   httpError 400), naming the Region to call again in;
+//! * it resolves none — a bare name the called Region homes no trail for, the default
+//!   `IsMultiRegionTrail` creating "a trail only in the Region where you are signed in" —
+//!   and the write is refused with `TrailNotFoundException`, "thrown when the trail with the
+//!   given name is not found", exactly as a read made there is refused
 //!   (`tests/all/trail_region_isolation.rs`).
 //!
 //! The rows span what the rule generalises over: the trail's SCOPE (one Region, all
@@ -153,10 +154,10 @@ async fn is_logging(emulator: &Emulator, region: &str, identifier: &str) -> Valu
         .unwrap_or(Value::Null)
 }
 
-/// RULE: every trail write made outside the home Region is refused with the home Region
-/// when the called Region holds the trail (a multi-Region trail's shadow copy), and as an
-/// unknown trail when it does not (a single-Region trail), whichever form the identifier
-/// was written in — and either refusal changes nothing.
+/// RULE: every trail write made outside the home Region is refused — with the home Region
+/// where the identifier resolves the trail (its own ARN, or a bare name under which the
+/// called Region holds a multi-Region trail's shadow copy), and as an unknown trail where
+/// it resolves none — and either refusal changes nothing.
 #[tokio::test]
 async fn a_trail_write_from_another_region_is_refused_by_what_that_region_holds() {
     // (the Region the trail is homed in, the Region the calls are made from)
@@ -177,14 +178,20 @@ async fn a_trail_write_from_another_region_is_refused_by_what_that_region_holds(
                 .await
                 .expect_ok(&format!("StartLogging {name} in {home_region}"));
 
-            // (the form, the identifier as the request writes it, the ARN a refusal that
-            // names one states — the ARN in the Region the identifier addressed)
-            let forms: [(&str, String, String); 2] = [
-                ("a bare name", name.to_string(), trail_arn(away_region, name)),
-                ("the home-Region ARN", arn.clone(), arn.clone()),
+            // (the form, whether it is the trail's own ARN, the identifier as the request
+            // writes it, the ARN a refusal that names one states — the ARN in the Region
+            // the identifier addressed)
+            let forms: [(&str, bool, String, String); 2] = [
+                (
+                    "a bare name",
+                    false,
+                    name.to_string(),
+                    trail_arn(away_region, name),
+                ),
+                ("the home-Region ARN", true, arn.clone(), arn.clone()),
             ];
 
-            for (form, identifier, addressed_arn) in forms {
+            for (form, by_arn, identifier, addressed_arn) in forms {
                 for (operation, subject, body) in TRAIL_WRITES {
                     let case = format!(
                         "{operation} by {form} from {away_region} for {scope} homed in \
@@ -193,7 +200,7 @@ async fn a_trail_write_from_another_region_is_refused_by_what_that_region_holds(
                     let reply = emulator
                         .call_in(operation, away_region, &body(&identifier))
                         .await;
-                    let want = if multi_region {
+                    let want = if by_arn || multi_region {
                         reply.expect_error(&case, 400, "InvalidHomeRegionException");
                         home_region_message(away_region, home_region)
                     } else {
@@ -239,9 +246,10 @@ async fn a_trail_write_from_another_region_is_refused_by_what_that_region_holds(
     }
 }
 
-/// RULE: a single-Region trail's own ARN names nothing from another Region, so a write
-/// addressed with it there removes, moves and configures nothing the home Region reports —
-/// the resource stays invisible rather than being reached across Regions.
+/// RULE: a write addressed from another Region by a trail's own ARN is refused with that
+/// trail's home Region, and removes, moves and configures nothing the home Region reports:
+/// the refusal tells the caller where to drive the trail instead of reaching it across
+/// Regions.
 #[tokio::test]
 async fn a_write_from_another_region_never_reaches_a_single_region_trail() {
     let home_region = "us-west-2";
@@ -262,10 +270,15 @@ async fn a_write_from_another_region_never_reaches_a_single_region_trail() {
 
     for (operation, _subject, body) in TRAIL_WRITES {
         let case = format!("{operation} by ARN from {away_region}");
-        emulator
-            .call_in(operation, away_region, &body(&arn))
-            .await
-            .expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
+        let reply = emulator.call_in(operation, away_region, &body(&arn)).await;
+        reply.expect_error(&case, 400, "InvalidHomeRegionException");
+        let want = home_region_message(away_region, home_region);
+        assert_eq!(
+            reply.message(),
+            want,
+            "case {case}: expected {want:?}, got {:?}",
+            reply.body
+        );
     }
 
     let after = emulator
@@ -282,5 +295,73 @@ async fn a_write_from_another_region_never_reaches_a_single_region_trail() {
         logging,
         json!(true),
         "case writes from {away_region}: the trail must still be logging, got {logging:?}"
+    );
+}
+
+/// RULE: a trail's own ARN pins the Region the trail was created in, so a write addressed
+/// with it resolves that trail from EVERY Region and is refused outside the home Region with
+/// the Region to call again in — for a trail of one Region as much as for one applying to
+/// all of them — while the same write made in the home Region by that same ARN is served.
+///
+/// The rows differ along the Region the call is made from (four, in different Region groups)
+/// and the operation (every trail write), with the trail's scope held at single-Region: the
+/// class whose cross-Region writes the recorded refusal names the home Region for.
+#[tokio::test]
+async fn a_single_region_trails_own_arn_is_refused_with_its_home_region_everywhere() {
+    let home_region = "ap-southeast-2";
+    let away_regions = ["us-east-1", "us-west-2", "eu-west-1", "ap-northeast-1"];
+    let name = "addressed-by-its-own-arn";
+
+    let emulator = Emulator::new();
+    let arn = create_trail(&emulator, home_region, name, false).await;
+    emulator
+        .call_in("StartLogging", home_region, &json!({ "Name": name }))
+        .await
+        .expect_ok(&format!("StartLogging {name} in {home_region}"));
+
+    for away_region in away_regions {
+        for (operation, _subject, body) in TRAIL_WRITES {
+            let case = format!("{operation} by its own ARN from {away_region}");
+            let reply = emulator.call_in(operation, away_region, &body(&arn)).await;
+            reply.expect_error(&case, 400, "InvalidHomeRegionException");
+            let want = home_region_message(away_region, home_region);
+            assert_eq!(
+                reply.message(),
+                want,
+                "case {case}: expected {want:?}, got {:?}",
+                reply.body
+            );
+        }
+
+        // Each refusal was a no-op: the `StopLogging` and `DeleteTrail` among them never
+        // reached the trail.
+        let logging = is_logging(&emulator, home_region, name).await;
+        assert_eq!(
+            logging,
+            json!(true),
+            "case writes from {away_region}: a refused write leaves the trail logging, got \
+             {logging:?}"
+        );
+    }
+
+    // And the write every away Region refused is served in the trail's home Region, by that
+    // very ARN.
+    let served = emulator
+        .call_in(
+            "PutEventSelectors",
+            home_region,
+            &json!({
+                "TrailName": arn,
+                "EventSelectors": [{ "ReadWriteType": READ_WRITE_TYPE_VALUES[0] }],
+            }),
+        )
+        .await;
+    assert_eq!(
+        served
+            .expect_ok(&format!("PutEventSelectors by ARN in {home_region}"))
+            .get("TrailARN"),
+        Some(&json!(arn)),
+        "case PutEventSelectors by ARN in {home_region}: expected the trail the ARN names, \
+         got {served:?}"
     );
 }

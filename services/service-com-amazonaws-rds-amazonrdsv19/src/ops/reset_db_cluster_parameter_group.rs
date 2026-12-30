@@ -212,10 +212,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 ResetDBClusterParameterGroupErrorModeled::DBParameterGroupNotFoundFault(
                     DBParameterGroupNotFoundFault {
-                        message: Some(format!(
-                            "DBClusterParameterGroup not found: {}",
-                            input.db_cluster_parameter_group_name
-                        )),
+                        message: Some(
+                            crate::state::db_cluster_parameter_group_not_found_message(
+                                &input.db_cluster_parameter_group_name,
+                            ),
+                        ),
                     },
                 )
                 .into(),

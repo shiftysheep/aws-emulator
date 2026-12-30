@@ -31,7 +31,7 @@ use service_com_amazonaws_internetmonitor_internetmonitor20210603::state::{
 use service_com_amazonaws_internetmonitor_internetmonitor20210603::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::monitor_lifecycle::{call, label, member, timestamp_secs};
+use crate::monitor_lifecycle::{call, error_code, error_message, label, member, timestamp_secs};
 
 /// An internet event's ARN, whose region segment is EMPTY: an internet event is a global
 /// observation, not a resource of the region the request was signed for.
@@ -42,9 +42,16 @@ fn expected_event_arn(event_id: &str) -> String {
 /// `ListInternetEvents`' route (`smithy_query(query="operation",operation="ListInternetEvents")`).
 const EVENTS_PATH: &str = "/v20210603/InternetEvents";
 
-/// `MaxResults`' own `@httpQuery` name, which is NOT the member name
-/// (`smithy_query(query="operation",operation="ListInternetEvents")`).
-const MAX_RESULTS_QUERY: &str = "InternetEventMaxResults";
+/// The query parameter Internet Monitor reads this listing's page size from: the member's
+/// own name, NOT the `@httpQuery` name the model binds the member to
+/// (`smithy_query(query="operation",operation="ListInternetEvents")`), which the service
+/// reads for nothing.
+const MAX_RESULTS_QUERY: &str = "MaxResults";
+
+/// The `@httpQuery` name the model binds the page-size member to, which the service reads
+/// for nothing: a request carrying it is answered as one carrying any other unknown query
+/// parameter (see `MAX_RESULTS_QUERY`).
+const UNREAD_MAX_RESULTS_QUERY: &str = "InternetEventMaxResults";
 
 /// The members `InternetEventType` declares
 /// (`smithy_query(query="shape",shape="InternetEventType")`).
@@ -795,13 +802,19 @@ async fn a_request_outside_the_contract_is_refused_and_one_inside_it_is_not() {
         );
     }
 
-    // `MaxResults` is modelled 1..100: each published bound is accepted and one past it
-    // is refused by the boundary validator.
+    // The page size is read from the parameter this service reads it from and measured
+    // against this listing's OWN published range, 1..100 — not the 1..25 the monitor-side
+    // listings' `MaxResults` shape publishes. Each published bound is served, one past each
+    // of them is refused, and the refusal is the modelled `ValidationException` with the
+    // one sentence this listing states for the class.
     for (case, value, expected) in [
         ("one below the minimum", MAX_RESULTS_MIN - 1, 400),
         ("the minimum", MAX_RESULTS_MIN, 200),
+        ("inside the range, past the monitor-side ceiling", 26, 200),
         ("the maximum", MAX_RESULTS_MAX, 200),
         ("one past the maximum", MAX_RESULTS_MAX + 1, 400),
+        ("far past the maximum", MAX_RESULTS_MAX * 10, 400),
+        ("a negative size", -1, 400),
     ] {
         let (status, body) = call(
             &router,
@@ -813,6 +826,77 @@ async fn a_request_outside_the_contract_is_refused_and_one_inside_it_is_not() {
         assert_eq!(
             status, expected,
             "case {case:?} ({MAX_RESULTS_QUERY}={value}): expected {expected}, got {status} with {body}"
+        );
+        if expected == 400 {
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?}: expected the modelled ValidationException, got {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                "Invalid max results",
+                "case {case:?}: unexpected message, got {body}"
+            );
+        } else {
+            assert!(
+                body["InternetEvents"].is_array(),
+                "case {case:?}: a served page carries its event list, got {body}"
+            );
+        }
+    }
+
+    // A size this service cannot read as a page size at all is refused the same way: to a
+    // caller it is a page size the listing will not serve.
+    for (case, value) in [
+        ("a size that is not a whole number", "12.5"),
+        ("a size that is not a number", "all"),
+        ("an empty size", ""),
+    ] {
+        let (status, body) = call(
+            &router,
+            "GET",
+            &format!("{EVENTS_PATH}?{MAX_RESULTS_QUERY}={value}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            "Invalid max results",
+            "case {case:?}: unexpected message, got {body}"
+        );
+    }
+
+    // The `@httpQuery` name the model binds the member to is read for nothing: a value
+    // under it sets no page size and is measured against no bound, so a request carrying it
+    // is served exactly as one carrying any other unknown query parameter.
+    let (status, baseline) = call(&router, "GET", EVENTS_PATH, None).await;
+    assert_eq!(
+        status, 200,
+        "a listing with no query at all: expected 200, got {status} with {baseline}"
+    );
+    for (case, query) in [
+        ("inside the range", format!("{UNREAD_MAX_RESULTS_QUERY}={MAX_RESULTS_MIN}")),
+        (
+            "past the maximum",
+            format!("{UNREAD_MAX_RESULTS_QUERY}={}", MAX_RESULTS_MAX + 1),
+        ),
+        ("not a number at all", format!("{UNREAD_MAX_RESULTS_QUERY}=all")),
+    ] {
+        let (status, listed) = call(&router, "GET", &format!("{EVENTS_PATH}?{query}"), None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the parameter to be read for nothing, got {status} with {listed}"
+        );
+        assert_eq!(
+            listed_ids(&listed),
+            listed_ids(&baseline),
+            "case {case:?}: the listing must report what it reports with no query at all, got \
+             {listed}"
         );
     }
 

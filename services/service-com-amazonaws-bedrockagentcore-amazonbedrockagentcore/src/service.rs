@@ -258,14 +258,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     credential_provider_name_required:
         resource_credential_provider_name::CredentialProviderNameRequired,
     /// The two memory WRITES, held here as well as in the entry's table because each is
-    /// served behind this endpoint's request-size stages, which are read from the request and
+    /// served behind this endpoint's request-size bound, which is read from the request and
     /// so cannot be applied by a handler; see [`memory_write_size`]. The endpoint's own
     /// content-length cap is the tree's shared wrapper, stating the verdict the way this
     /// endpoint's recordings state it.
     create_event: front_door::ContentLengthCapped<CreateEvent<Eng>>,
-    ingest_data: front_door::ContentLengthCapped<
-        memory_write_size::SubmissionCapped<IngestData<Eng>>,
-    >,
+    ingest_data: front_door::ContentLengthCapped<IngestData<Eng>>,
     /// The front that refuses an action naming other than exactly one `BrowserAction` member;
     /// see [`browser_action_union`]. It stands in FRONT of the generated `InvokeBrowser` and
     /// delegates every request it states nothing about to it.
@@ -308,14 +306,11 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 CreateEvent::new(Arc::clone(&engine)),
                 memory_write_size::MAX_REQUEST_BYTES,
             ),
-            // A SUBMISSION of content for long-term extraction is bounded as a whole, which
-            // an event is not; see [`memory_write_size`].
+            // How much CONTENT either write may carry is counted on the payload it was
+            // handed, not read off the request; see [`memory_write_size`] and
+            // [`payload_bounds`].
             ingest_data: front_door::ContentLengthCapped::stating_nothing(
-                memory_write_size::SubmissionCapped::new(
-                    IngestData::new(Arc::clone(&engine)),
-                    payload_bounds::MAX_PAYLOAD_BYTES,
-                    memory_write_size::SUBMITTED_PAYLOAD_MEMBER,
-                ),
+                IngestData::new(Arc::clone(&engine)),
                 memory_write_size::MAX_REQUEST_BYTES,
             ),
             invoke_browser_action,
@@ -471,12 +466,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return None;
         }
         let path = service_common::request_path(req.uri());
-        // The two memory WRITES, served behind this endpoint's request-size stages: how large
+        // The two memory WRITES, served behind this endpoint's request-size bound: how large
         // a request may be is read from the request itself, which a handler — handed its
         // deserialized input — no longer has, so the judgement belongs ahead of dispatch. Only
         // a `POST` reaches here (the method gate above answered every other), so each write is
-        // routed for the one method its model binds; the operation behind the wrappers is the
-        // one the generated table would have named, so a request inside both stages is served
+        // routed for the one method its model binds; the operation behind the wrapper is the
+        // one the generated table would have named, so a request inside the bound is served
         // exactly as it would be without this ([`memory_write_size`]).
         if let Some(write) = memory_write_size::addressed_memory_write(path) {
             return Some(match write {

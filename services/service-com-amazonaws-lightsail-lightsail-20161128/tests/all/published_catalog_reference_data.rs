@@ -291,11 +291,11 @@ const MEMORY_PLAN_SIZES: &[&str] = &[
 ];
 /// The id token of each column the memory-optimized family is published in, in
 /// the order the catalog reports them: its dual-stack Linux/Unix column, then its
-/// dual-stack Windows column.
-const MEMORY_PLAN_COLUMNS: &[Option<&str>] = &[None, Some("win")];
+/// dual-stack Windows column, then its IPv6-only Linux/Unix column.
+const MEMORY_PLAN_COLUMNS: &[Option<&str>] = &[None, Some("win"), Some("ipv6")];
 
 /// The plan this listing reports under `bundle_id`, or `None`.
-fn plan_of(bundles: &[Value], bundle_id: &str) -> Option<Value> {
+pub(crate) fn plan_of(bundles: &[Value], bundle_id: &str) -> Option<Value> {
     bundles
         .iter()
         .find(|bundle| text(bundle, "bundleId") == bundle_id)

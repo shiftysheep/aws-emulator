@@ -711,25 +711,16 @@ async fn the_update_refuses_what_the_model_states_it_must() {
     let id = text(&created["memory"], "id");
     let facts_id = text(&strategy_by_name(&created["memory"], "facts"), "strategyId");
 
-    // A memory still CREATING cannot be updated, and this is the only row that can
-    // observe that: the rows below run after the span has passed.
-    let (status, answer) = update_memory(&router, &id, &json!({"description": "too soon"})).await;
+    // The memory is ready when the create answers: its provisioning is complete by then, so
+    // the rows below address a memory in the one status that takes an update, and this is the
+    // read that says so. The rows differ along what each request asks of that memory.
+    let (status, created_memory) = get_memory(&router, &id).await;
     assert_eq!(
-        (status, error_code(&answer).as_str()),
-        (409, "ConflictException"),
-        "case \"an update of a memory that is still CREATING\": expected HTTP 409 \
-         ConflictException, got {status} {} ({answer})",
-        error_code(&answer)
+        (status, text(&created_memory["memory"], "status").as_str()),
+        (200, "ACTIVE"),
+        "case \"the first read of a new memory\": expected HTTP 200 reporting ACTIVE, got \
+         {status} ({created_memory})"
     );
-
-    // The clock owes the memory its `ACTIVE` status before the rows below can be judged:
-    // the suite LOOKS AGAIN until that status holds rather than waiting a fixed time.
-    read_until_active(
-        &router,
-        "an update of a memory that is still CREATING",
-        &id,
-    )
-    .await;
 
     let too_many_indexed_keys: Vec<Value> = (0..=MAX_INDEXED_KEYS)
         .map(|index| json!({"key": format!("key{index}"), "type": "STRING"}))
@@ -1019,7 +1010,8 @@ async fn a_removal_is_reclaimed_on_its_own_deadline_under_later_updates() {
 }
 
 /// A repeated `clientToken` replays the update instead of applying it a second
-/// time, and a fresh token applies the next one.
+/// time, the same token with a changed body is the modelled conflict, and a fresh token
+/// applies the next one.
 #[tokio::test]
 async fn a_repeated_client_token_replays_the_update() {
     let router = router();
@@ -1052,13 +1044,20 @@ async fn a_repeated_client_token_replays_the_update() {
         text(&first["memory"], "description")
     );
 
-    body["description"] = json!("the replayed update");
     let (status, replayed) = update_memory(&router, &id, &body).await;
     assert_eq!(
         (status, text(&replayed["memory"], "description")),
         (202, "the first update".to_string()),
         "case \"a replayed update\": expected HTTP 202 and the first update's description, got \
          {status} ({replayed})"
+    );
+
+    body["description"] = json!("the replayed update");
+    let (status, refused) = update_memory(&router, &id, &body).await;
+    assert_eq!(
+        status, 409,
+        "case \"the same token with a changed description\": expected HTTP 409, got {status} \
+         ({refused})"
     );
 
     body["clientToken"] = json!("idempotent-update-memory-token-0002");

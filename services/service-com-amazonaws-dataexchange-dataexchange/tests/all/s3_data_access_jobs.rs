@@ -58,7 +58,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::data_sets::{call, create_data_set, harness_with_object_storage, Answer, ACCOUNT, REGION};
 use crate::job_lifecycle::{get_job, settle_past_the_execution_span, start_job};
-use crate::jobs::{align_data_set_origin, create_job};
+use crate::jobs::{align_data_set_for_job, create_job};
 
 /// A SigV4 `Authorization` header in the `s3` scope: the credential scope is how the
 /// router picks the service a request is for, so a request to the object storage front
@@ -831,6 +831,10 @@ async fn a_job_whose_source_this_emulator_holds_nothing_of_still_reports_not_fou
     ];
 
     for (job_type, member, detail) in rows {
+        // Each row's job type works on its own kind of asset, so the data set it names
+        // carries that kind: what is under test is the execution's outcome, not the
+        // compatibility CreateJob checks.
+        align_data_set_for_job(&engine, &data_set_id, job_type);
         let created = create_job(&router, job_type, json!({ member: detail }), None).await;
         assert_eq!(
             created.status, 201,
@@ -1326,7 +1330,7 @@ async fn an_export_to_s3_writes_the_imported_content_back_into_the_bucket() {
 
         // Taking whole revisions out to Amazon S3 is a subscriber's work, so that export
         // needs the entitled copy of the data set; an asset export works on either.
-        align_data_set_origin(&engine, &data_set_id, job_type);
+        align_data_set_for_job(&engine, &data_set_id, job_type);
         let settled = settled_job_of_type(&router, &engine, case, job_type, details).await;
 
         if !row.own_bucket {

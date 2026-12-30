@@ -207,6 +207,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides this call before anything of this service is read or written
+        // (`crate::service::authorization`). This action addresses no single resource, so the
+        // decision is taken over every resource, which is what a statement about it names.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::EVERY_RESOURCE,
+        )
+        .map_err(GetParametersForExportErrorModeled::AccessDeniedException)?;
         // Every modelled constraint on this input is refused by the centralized walk
         // before this body runs: `KeyMaterialType` and `SigningKeyAlgorithm` being
         // present, and both of those enums' value lists. What is left for this body is

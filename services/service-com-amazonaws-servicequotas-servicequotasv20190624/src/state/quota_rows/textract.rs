@@ -90,15 +90,29 @@ fn textract_api_description(api_name: &str) -> String {
     textract_throttle_description(api_name, "")
 }
 
+/// The sentence Amazon Textract publishes for a COUNTED plane of its adapter surface — a row
+/// that counts resources rather than throttling transactions: what the plane counts, and the
+/// account-and-region plane they are held on, worded as this service's throttle rows word that
+/// plane (the region in lower case).
+///
+/// SOURCE: the recorded default-quota listing of `textract`, which states exactly this sentence
+/// for the in-progress adapter versions of an account (`L-E6985921`).
+fn textract_count_description(counted: &str) -> String {
+    format!(
+        "{} that you can have in this account in the current region.",
+        maximum_number_phrase(counted)
+    )
+}
+
 /// The second sentence Amazon Textract publishes after the throttle sentence of a document
 /// plane a caller can have raised: where a caller works out the value it needs.
 ///
 /// SOURCE: the recorded default-quota listing of `textract`, which states it under the
 /// asynchronous text-detection start (`L-AE9E2453`), the asynchronous analysis start
-/// (`L-5E3A5D59`) and the expense analysis (`L-80A81B07`), and under no other code of this
-/// catalog — the adapter planes and the lending-analysis read publish the class's sentence
-/// alone — which is why it is added to the rows that publish it ([`with_quota_calculator`])
-/// rather than to the class.
+/// (`L-5E3A5D59`), the asynchronous expense-analysis start (`L-E31D91C2`) and the expense
+/// analysis (`L-80A81B07`), and under no other code of this catalog — the adapter planes and
+/// the lending-analysis read publish the class's sentence alone — which is why it is added to
+/// the rows that publish it ([`with_quota_calculator`]) rather than to the class.
 const TEXTRACT_QUOTA_CALCULATOR_SENTENCE: &str =
     "You can use Textract Service quota calculator \
      (https://console.aws.amazon.com/textract/home#/quotaCalculator) to estimate the \
@@ -150,8 +164,13 @@ const TEXTRACT_ANALYSIS_TRANSACTION_RATE: f64 = 25.0;
 /// `asynchronous API` wording for the asynchronous starts and reads, the `synchronous API`
 /// wording for the document reads a caller waits on, and the bare `API` wording for the
 /// adapter operations, so each row takes the one its own plane is published with. The
-/// quota-calculator sentence follows the throttle sentence on the three codes that listing
+/// quota-calculator sentence follows the throttle sentence on the codes that listing
 /// states it for, and on no other.
+///
+/// Not every row of this catalog throttles an operation's transactions: that listing also
+/// states a COUNT of the adapter versions an account may have in progress (`L-E6985921`),
+/// which is published under the name the create of that plane is throttled under and with
+/// neither a window nor a usage series ([`textract_count_description`]).
 pub(in crate::state) fn textract_quotas() -> Vec<QuotaRow> {
     vec![
         // The asynchronous DOCUMENT-ANALYSIS start, published under the code the recorded
@@ -164,6 +183,16 @@ pub(in crate::state) fn textract_quotas() -> Vec<QuotaRow> {
             .describe(&with_quota_calculator(textract_async_api_description(
                 "StartDocumentAnalysis",
             ))),
+        // The synchronous TEXT DETECTION, published under the code the recorded listing states
+        // the operation and the synchronous plane of. That listing states no figure of its own
+        // for the row, so it carries the figure this service publishes its DOCUMENT READS at
+        // ([`TEXTRACT_ANALYSIS_TRANSACTION_RATE`]) rather than a number chosen here, and is
+        // replaced the moment this code's own figure can be sourced. Its sentence is the one
+        // its own plane is published with, without the guidance sentence that listing states
+        // for three codes of this catalog and not for this one.
+        textract_throttle_limit("DetectDocumentText", TEXTRACT_ANALYSIS_TRANSACTION_RATE)
+            .code("L-75788A8B")
+            .describe(&textract_sync_api_description("DetectDocumentText")),
         // The LENDING-ANALYSIS read, published under the code the recorded listing states
         // the operation, the limit, the call count and the row's own sentence of — one of
         // this service's asynchronous APIs, and one it states the class's sentence ALONE for.
@@ -194,6 +223,30 @@ pub(in crate::state) fn textract_quotas() -> Vec<QuotaRow> {
             .describe(&with_quota_calculator(textract_async_api_description(
                 "StartDocumentTextDetection",
             ))),
+        // The asynchronous EXPENSE-ANALYSIS start, published under the code the recorded
+        // listing states the operation, the one-second window, the limit, the call count and
+        // the row's own text of — the asynchronous sentence of its own plane followed by the
+        // guidance sentence that listing states for this code.
+        textract_throttle_limit("StartExpenseAnalysis", 5.0)
+            .code("L-E31D91C2")
+            .describe(&with_quota_calculator(textract_async_api_description(
+                "StartExpenseAnalysis",
+            ))),
+        // The IN-PROGRESS ADAPTER VERSIONS of an account: a COUNT of this service's adapter
+        // plane rather than a throttle of one operation's transactions, published under the
+        // code the recorded listing states the plane, the name the create of that plane is
+        // throttled under, the sentence, the adjustability and the limit of member for member.
+        // CloudWatch publishes no usage series for the plane in that listing, so the row
+        // carries neither series nor window.
+        quota(
+            "CreateAdapterVersion throttle limit for max number of in-progress adapter versions \
+             per account",
+            3.0,
+        )
+        .code("L-E6985921")
+        .describe(&textract_count_description(
+            "in-progress adapter versions",
+        )),
         // The ADAPTER-VERSION create, published under the code that listing states the
         // operation, the one-second window, the limit, the call count, the hard limit and
         // the row's own sentence of — the bare `API` sentence of this service's adapter

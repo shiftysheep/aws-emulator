@@ -309,8 +309,9 @@ fn a_substituted_gateway_context_value_is_never_scanned_for_another_reference() 
         response_type: DEFAULT_4XX,
         message: Some(message),
         error_type: None,
-        validation_detail: detail,
+        validation_detail: Some(detail.into_owned().into_boxed_str()),
         message_member: MESSAGE_MEMBER,
+        document_ending: DocumentEnding::AtTheDocument,
     };
     /// One row: the stored template, the refusal's message and validation detail, and the
     /// body the rule owes — `None` for a rendering the bound refuses.
@@ -632,10 +633,14 @@ fn an_authorizer_refusal_carries_its_own_response_types_default_body() {
 }
 
 /// One api's customization of `response_type`: the `application/json` template it answers that
-/// type's body with, and the status code it answers it under where it sets one of its own.
+/// type's body with where it declares one, and the status code it answers it under where it sets
+/// one of its own.
+///
+/// `template` is `None` for a customization that declares a STATUS CODE ALONE, which leaves the
+/// response type's own default body in force under the status the developer chose.
 fn customization(
     response_type: &str,
-    template: &str,
+    template: Option<&str>,
     status_code: Option<&str>,
 ) -> GatewayResponses {
     [(
@@ -644,11 +649,11 @@ fn customization(
             response_type: Some(response_type.to_string()),
             status_code: status_code.map(str::to_string),
             response_parameters: None,
-            response_templates: Some(
+            response_templates: template.map(|template| {
                 [(JSON_CONTENT_TYPE.to_string(), template.to_string())]
                     .into_iter()
-                    .collect(),
-            ),
+                    .collect()
+            }),
             default_response: false,
         },
     )]
@@ -656,12 +661,154 @@ fn customization(
     .collect()
 }
 
+/// RULE: the default body of a refusal the endpoint renders ITSELF is the document that
+/// refusal's own serialization produces followed by whatever its CLASS sends past it — the
+/// single line terminator a CREDENTIAL refusal of the missing-token class carries, and nothing
+/// at all for every other class — whatever status the api answers the type under, while a body
+/// an api's own `responseTemplates` entry rendered is served exactly as the template wrote it;
+/// the `Content-Length` the answer announces counts whatever was sent ([`served_body`]).
+///
+/// Two refusals of ONE response type are what this is about: a request whose method needed a
+/// credential it did not carry and a request the deployment places no route for are both
+/// answered through `MISSING_AUTHENTICATION_TOKEN`, under one status, one sentence and one
+/// exception class — so the ending is the only thing that differs between them, and nothing
+/// downstream of the refusal itself can tell them apart.
+///
+/// Rows span what the rule generalises over: WHICH refusal of that one type earned the answer,
+/// what the api declares for it (nothing, a status code ALONE, and a template of its own), and
+/// the neighbouring classes the same stage answers a request through — under the compact
+/// template rendering, under the envelope the service serializes itself, and under the one
+/// refusal it states as text.
+#[test]
+fn a_default_refusal_body_carries_the_ending_its_class_states() {
+    /// The status a developer's status-only customization answers the refused type under: a
+    /// choice of its own, so the row is told apart by more than its body.
+    const DEVELOPER_STATUS: &str = "451";
+    /// One row: what was refused, the customizations in force, the refusal, the document its
+    /// serialization renders and what the endpoint sends PAST that document.
+    struct Ended {
+        case: &'static str,
+        customizations: Option<GatewayResponses>,
+        refusal: GatewayRefusal,
+        document: String,
+        terminator: &'static str,
+    }
+    let missing_token = r#"{"message":"Missing Authentication Token"}"#;
+    let cases = vec![
+        Ended {
+            case: "a method whose authorization needed a credential the request did not carry",
+            customizations: None,
+            refusal: MISSING_AUTHENTICATION_CREDENTIAL,
+            document: missing_token.to_string(),
+            terminator: DOCUMENT_LINE_TERMINATOR,
+        },
+        Ended {
+            case: "that same credential refusal under a status code the api declared alone",
+            customizations: Some(customization(
+                MISSING_AUTHENTICATION_TOKEN_TYPE,
+                None,
+                Some(DEVELOPER_STATUS),
+            )),
+            refusal: MISSING_AUTHENTICATION_CREDENTIAL,
+            document: missing_token.to_string(),
+            terminator: DOCUMENT_LINE_TERMINATOR,
+        },
+        Ended {
+            case: "a route the deployment holds no method for, of that same response type",
+            customizations: None,
+            refusal: MISSING_AUTHENTICATION_TOKEN,
+            document: missing_token.to_string(),
+            terminator: NO_DOCUMENT_TERMINATOR,
+        },
+        Ended {
+            case: "that route refusal under a status code the api declared alone",
+            customizations: Some(customization(
+                MISSING_AUTHENTICATION_TOKEN_TYPE,
+                None,
+                Some(DEVELOPER_STATUS),
+            )),
+            refusal: MISSING_AUTHENTICATION_TOKEN,
+            document: missing_token.to_string(),
+            terminator: NO_DOCUMENT_TERMINATOR,
+        },
+        Ended {
+            // The api's own template for that type: served as the template wrote it, so the
+            // credential refusal appends nothing of its own to a body a developer authored.
+            case: "the credential refusal under the api's own template for that type",
+            customizations: Some(customization(
+                MISSING_AUTHENTICATION_TOKEN_TYPE,
+                Some(r#"{"refused":"$context.error.message"}"#),
+                None,
+            )),
+            refusal: MISSING_AUTHENTICATION_CREDENTIAL,
+            document: r#"{"refused":"Missing Authentication Token"}"#.to_string(),
+            terminator: NO_DOCUMENT_TERMINATOR,
+        },
+        Ended {
+            case: "a call that authenticated nobody",
+            customizations: None,
+            refusal: UNAUTHORIZED,
+            document: r#"{"message":"Unauthorized"}"#.to_string(),
+            terminator: NO_DOCUMENT_TERMINATOR,
+        },
+        Ended {
+            case: "a key-required method reached with no key",
+            customizations: None,
+            refusal: INVALID_API_KEY,
+            document: r#"{"message":"Forbidden"}"#.to_string(),
+            terminator: NO_DOCUMENT_TERMINATOR,
+        },
+        Ended {
+            // The envelope the service serializes ITSELF, whose separator carries a space.
+            case: "a content type the integration maps no template for",
+            customizations: None,
+            refusal: UNSUPPORTED_MEDIA_TYPE,
+            document: r#"{"message": "Unsupported Media Type"}"#.to_string(),
+            terminator: NO_DOCUMENT_TERMINATOR,
+        },
+        Ended {
+            // The one refusal the endpoint states with a text media type: its body is the
+            // sentence itself, ended the same way.
+            case: "a payload over the endpoint's own size limit",
+            customizations: None,
+            refusal: request_too_large(MAX_REQUEST_PAYLOAD_BYTES),
+            document: ::service_common::front_door::content_length_exceeded_message(
+                MAX_REQUEST_PAYLOAD_BYTES,
+            ),
+            terminator: NO_DOCUMENT_TERMINATOR,
+        },
+    ];
+    for row in cases {
+        let expected = format!("{}{}", row.document, row.terminator);
+        let sent = refusal_response(row.customizations.as_ref(), row.refusal.clone());
+        let served = served_body(row.case, &sent);
+        assert_eq!(
+            served, expected,
+            "case {:?}: expected the body {expected:?} byte for byte, got {served:?}",
+            row.case
+        );
+        // Stated again over the ENDING alone, so a row that happens to match the whole body
+        // still says which bytes stand past the document: exactly the terminator its class
+        // states, and no other whitespace.
+        assert_eq!(
+            &served[served.trim_end().len()..],
+            row.terminator,
+            "case {:?}: expected {:?} past the document, got {:?}",
+            row.case,
+            row.terminator,
+            &served[served.trim_end().len()..]
+        );
+    }
+}
+
 /// RULE: the HTTP response a gateway-response refusal is SENT as carries the rendered document
 /// and nothing else — a body the response type's own default template rendered, the envelope
 /// the service serializes itself, the refusal it states as text and a developer's own template
 /// all end at the document, with none of the template's own line terminator taken off it — and
-/// the `Content-Length` the answer announces is that body's own byte length. That no response
-/// type's own default body is terminated at all is the sibling tables' subject
+/// the `Content-Length` the answer announces is that body's own byte length. WHICH refusals
+/// state an ending of their own past the document is the subject of
+/// [`a_default_refusal_body_carries_the_ending_its_class_states`], and that every response
+/// TYPE's default body is otherwise unterminated is the sibling tables'
 /// ([`every_refusal_class_is_served_under_the_ending_its_serialization_states`]), which spans
 /// every value of the modelled type rather than the classes written out here.
 ///
@@ -755,7 +902,7 @@ fn a_served_refusal_is_the_rendered_document_under_the_length_it_announces() {
             case: "the api's own customization of the response type",
             customizations: Some(customization(
                 "UNAUTHORIZED",
-                r#"{"error":"$context.error.message"}"#,
+                Some(r#"{"error":"$context.error.message"}"#),
                 None,
             )),
             refusal: UNAUTHORIZED,
@@ -769,7 +916,7 @@ fn a_served_refusal_is_the_rendered_document_under_the_length_it_announces() {
             case: "a customization whose own template ends in a line terminator",
             customizations: Some(customization(
                 "UNAUTHORIZED",
-                "{\"error\":\"$context.error.message\"}\n",
+                Some("{\"error\":\"$context.error.message\"}\n"),
                 None,
             )),
             refusal: UNAUTHORIZED,
@@ -781,7 +928,7 @@ fn a_served_refusal_is_the_rendered_document_under_the_length_it_announces() {
             case: "a customization answering the type under another status code",
             customizations: Some(customization(
                 "UNAUTHORIZED",
-                r#"{"error":"$context.error.message"}"#,
+                Some(r#"{"error":"$context.error.message"}"#),
                 Some("403"),
             )),
             refusal: UNAUTHORIZED,
@@ -794,7 +941,7 @@ fn a_served_refusal_is_the_rendered_document_under_the_length_it_announces() {
             case: "the customization of the class default standing in for the type",
             customizations: Some(customization(
                 DEFAULT_4XX,
-                r#"{"denied":"$context.error.message"}"#,
+                Some(r#"{"denied":"$context.error.message"}"#),
                 None,
             )),
             refusal: UNAUTHORIZED,
@@ -865,15 +1012,20 @@ fn served_body(case: &str, sent: &RtResponse) -> String {
         .unwrap_or_else(|_| panic!("case {case:?}: the body must be UTF-8, got {body:?}"))
 }
 
-/// RULE: the body a gateway-response refusal is served with is the rendered document and
-/// nothing past it — so the response type's own compact default template, the envelopes the
-/// service serializes itself and the refusal it states as text all end at their document — and
-/// a developer's own template reaches the caller exactly as written whatever class it
-/// customizes — and the `Content-Length` the answer announces is that body's own byte length.
+/// RULE: the body a gateway-response refusal that states NO ending of its own is served with is
+/// the rendered document and nothing past it — so the response type's own compact default
+/// template, the envelopes the service serializes itself and the refusal it states as text all
+/// end at their document — and a developer's own template reaches the caller exactly as written
+/// whatever class it customizes — and the `Content-Length` the answer announces is that body's
+/// own byte length.
+///
+/// The ending is the REFUSAL's rather than its response type's
+/// ([`a_default_refusal_body_carries_the_ending_its_class_states`] spans which refusals state
+/// one), so each row below is built over a refusal stating none: what these rows pin is that no
+/// response TYPE adds an ending of its own on top.
 ///
 /// The tables above span the classes a refusal has been observed in; these rows span the WHOLE
-/// set a stage answers a refusal through, so no class can take an ending other than the one its
-/// own default body is recorded with.
+/// set a stage answers a refusal through.
 /// They are every value of the modelled gateway response type
 /// (`smithy_query(query="shape", shape="com.amazonaws.apigateway#GatewayResponseType")`, read
 /// off [`crate::ops::types::GATEWAY_RESPONSE_TYPE_VALUES`] rather than written out here) plus
@@ -904,8 +1056,9 @@ fn every_refusal_class_is_served_under_the_ending_its_serialization_states() {
                 response_type,
                 message: message.map(Cow::Borrowed),
                 error_type: None,
-                validation_detail: Cow::Borrowed(""),
+                validation_detail: None,
                 message_member: MESSAGE_MEMBER,
+                document_ending: DocumentEnding::AtTheDocument,
             };
             let case = format!("{response_type}, {form}");
             let sent = refusal_response(None, refusal.clone());
@@ -921,7 +1074,7 @@ fn every_refusal_class_is_served_under_the_ending_its_serialization_states() {
             // template's rendering exactly, with nothing appended to it either.
             let case = format!("{case}, customized");
             let sent = refusal_response(
-                Some(&customization(response_type, CUSTOM_TEMPLATE, None)),
+                Some(&customization(response_type, Some(CUSTOM_TEMPLATE), None)),
                 refusal,
             );
             let served = served_body(&case, &sent);
@@ -934,10 +1087,14 @@ fn every_refusal_class_is_served_under_the_ending_its_serialization_states() {
     }
 }
 
-/// RULE: the body of a refusal the endpoint renders ITSELF is exactly the document it rendered
-/// and nothing past it — so its last byte is the document's own last byte for every class
-/// alike, and a client that compares, hashes or length-checks the body reads the document and
-/// nothing else.
+/// RULE: the body of a refusal the endpoint renders ITSELF, for a refusal stating no ending of
+/// its own, is exactly the document it rendered and nothing past it — so its last byte is the
+/// document's own last byte for every response type alike, and a client that compares, hashes
+/// or length-checks the body reads the document and nothing else.
+///
+/// Which refusals DO state an ending past that document is
+/// [`a_default_refusal_body_carries_the_ending_its_class_states`]'s subject; every row here is
+/// built over a refusal stating none, so what they pin is that the TYPE adds nothing.
 ///
 /// Where the tables above weigh each class against a written-out expectation, these rows weigh
 /// it against the DOCUMENT the body itself carries: a JSON refusal is read back through the
@@ -975,8 +1132,9 @@ fn a_rendered_refusal_body_carries_no_byte_past_its_document() {
                     response_type,
                     message: message.map(Cow::Borrowed),
                     error_type: None,
-                    validation_detail: Cow::Borrowed(""),
+                    validation_detail: None,
                     message_member: member,
+                    document_ending: DocumentEnding::AtTheDocument,
                 };
                 let case = format!("{response_type}, {form}, under {member}");
                 let body = default_refusal_body(&refusal);

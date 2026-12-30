@@ -1059,6 +1059,62 @@ pub struct MetricFilterBooleanCondition {
     pub comparison: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#RelatedEventSource")]
+#[derive(Debug, Clone, Default)]
+pub struct RelatedEventSource {
+    pub alias: String,
+    pub parent_alias: Option<String>,
+    pub relationship: String,
+    pub relationship_cardinality: Option<String>,
+    pub conditions: Option<Vec<RelatedEventSourceCondition>>,
+    pub relationship_cardinality_reduction: Option<RelationshipCardinalityReduction>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#RelatedEventSourceCondition")]
+#[derive(Debug, Clone)]
+pub struct RelatedEventSourceCondition {
+    pub attribute: String,
+    pub condition: RelatedEventSourceAttributeCondition,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.connect#RelatedEventSourceAttributeCondition")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum RelatedEventSourceAttributeCondition {
+    NumberCondition(MetricFilterNumberCondition),
+    StringCondition(MetricFilterStringCondition),
+    BooleanCondition(MetricFilterBooleanCondition),
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.connect#RelationshipCardinalityReduction")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum RelationshipCardinalityReduction {
+    SingleEventSelection(SingleEventSelection),
+    AggregateReduction(AggregateReduction),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#SingleEventSelection")]
+#[derive(Debug, Clone, Default)]
+pub struct SingleEventSelection {
+    pub selected_position: String,
+    pub position_attribute: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AggregateReduction")]
+#[derive(Debug, Clone, Default)]
+pub struct AggregateReduction {
+    pub aggregates: Vec<EventAggregate>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#EventAggregate")]
+#[derive(Debug, Clone, Default)]
+pub struct EventAggregate {
+    pub metric_name: String,
+    pub alias: String,
+    pub stat: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#ParticipantCapabilities")]
 #[derive(Debug, Clone, Default)]
 pub struct ParticipantCapabilities {
@@ -1356,12 +1412,11 @@ pub struct AIAgent {
     pub r#type: Option<String>,
 }
 
-// `GranularAccessControlConfiguration` is NOT declared here: the service reports a member
-// this snapshot does not declare, so the type is declared in
-// `granular_access_control_wire.rs` and reaches every module through `types/mod.rs`, which
-// re-exports that module too. A model refresh renders a declaration of its own back into
-// this spot; drop it again, as `smithy-model/LOCAL-ADDITIONS.md` says, or the crate has two
-// types of that name.
+// `GranularAccessControlConfiguration` is declared by hand instead
+// (`super::granular_access_control_wire`, re-exported here), because a read of a security
+// profile carries a sub-structure the published snapshot declares no member for and the
+// snapshot is kept as shipped. See `smithy-model/LOCAL-ADDITIONS.md`.
+pub use super::granular_access_control_wire::GranularAccessControlConfiguration;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#DataTableAccessControlConfiguration")]
 #[derive(Debug, Clone, Default)]
@@ -1921,12 +1976,11 @@ pub struct EvaluationNote {
     pub value: Option<String>,
 }
 
-// `ContactFlow` is NOT declared here: the service reports a member this snapshot does not
-// declare, so the type is declared in `contact_flow_wire.rs` from the overlay model beside
-// the snapshot and reaches every module through `types/mod.rs`. A model refresh renders a
-// declaration of its own back into this spot, carrying the overlay's extra member against
-// the snapshot alone, which does not compile; drop it again, as
-// `smithy-model/LOCAL-ADDITIONS.md` says.
+// `ContactFlow` is generated from this crate's OVERLAY model instead
+// (`super::local::contact_flow_wire`, re-exported here), because a flow read answers with one
+// member the published snapshot does not declare and the snapshot is kept as shipped. See
+// `smithy-model/LOCAL-ADDITIONS.md`.
+pub use super::local::contact_flow_wire::ContactFlow;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#ContactFlowModule")]
 #[derive(Debug, Clone, Default)]
@@ -2050,6 +2104,7 @@ pub struct MetricDefinition {
     pub supports_preaggregate_calculation: bool,
     pub supports_custom_calculation: bool,
     pub primary_event_source: Option<String>,
+    pub related_event_sources: Option<Vec<RelatedEventSource>>,
     pub primary_event_source_effective_timestamp_type: Option<String>,
     pub created_time: Option<::aws_smithy_types::DateTime>,
     pub created_user: Option<CreatedByInfo>,
@@ -2214,18 +2269,13 @@ pub struct HierarchyGroupSummary {
     pub last_modified_region: Option<String>,
 }
 
-// `skip_validation = ["Queues", "RoutingProfiles"]`: how many resources of one kind a v1
-// metric filter may name, and that it has to name one at all, are limits the metric
-// endpoints state in their OWN sentences (`crate::state::metric_requests`), which name the
-// kind of resource to trim or the member to add rather than reporting the member path and the
-// bound the way the boundary walk does. A filter one list too long, or with that list empty,
-// is a body the service READ, so it is judged by the handler. `skip_validation` drops only
-// these two members' constraint traits; every other member of this filter — the channel,
-// subtype and expression lists — keeps its bounds and is still judged at the boundary.
-//
-// This file is rendered from the model and rewritten by every model update, which takes the
-// line below back with it: restore it after a refresh, as `smithy-model/LOCAL-ADDITIONS.md`
-// says for the other declarations this module carries by hand.
+// `skip_validation` names the two resource lists, because the v1 metric operations that carry
+// this filter judge each themselves: the limit on how many queues and how many routing profiles
+// one metric request may narrow by is stated in Amazon Connect's own published sentence
+// (`crate::state::metric_requests`), while the request boundary would refuse the same request
+// first, reporting the member path and the modelled bound under another error shape.
+// `skip_validation` drops only those two members' constraint traits; every other member of this
+// structure keeps its own.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.connect#Filters",
     skip_validation = ["Queues", "RoutingProfiles"]
@@ -2907,6 +2957,10 @@ pub const EVALUATION_TRANSCRIPT_TYPE_VALUES: &[&str] = &["RAW", "REDACTED"];
 pub const EVALUATION_TYPE_VALUES: &[&str] = &["CALIBRATION", "STANDARD"];
 
 
+/// The values `EventPosition` accepts on the wire.
+pub const EVENT_POSITION_VALUES: &[&str] = &["FIRST", "LAST"];
+
+
 /// The values `EventSourceName` accepts on the wire.
 pub const EVENT_SOURCE_NAME_VALUES: &[&str] = &["OnAIAgentLogAvailable", "OnAfterCallWorkAvailable", "OnAfterChatWorkAvailable", "OnAlertUpdate", "OnCaseCreate", "OnCaseUpdate", "OnContactEvaluationSubmit", "OnEmailAnalysisAvailable", "OnMetricDataUpdate", "OnPostCallAnalysisAvailable", "OnPostChatAnalysisAvailable", "OnRealTimeCallAnalysisAvailable", "OnRealTimeChatAnalysisAvailable", "OnSalesforceCaseCreate", "OnSchedulePublish", "OnScheduleTimeOffRequestActivity", "OnScheduleUpdate", "OnSlaBreach", "OnZendeskTicketCreate", "OnZendeskTicketStatusUpdate"];
 
@@ -3033,6 +3087,10 @@ pub const METRIC_FILTER_NUMBER_CONDITION_COMPARISON_VALUES: &[&str] = &["GREATER
 
 /// The values `MetricFilterStringConditionComparison` accepts on the wire.
 pub const METRIC_FILTER_STRING_CONDITION_COMPARISON_VALUES: &[&str] = &["MATCHES_ANY", "MATCHES_NONE"];
+
+
+/// The values `MetricResultType` accepts on the wire.
+pub const METRIC_RESULT_TYPE_VALUES: &[&str] = &["INTERVAL", "SNAPSHOT"];
 
 
 /// The values `MetricStatus` accepts on the wire.
@@ -3265,6 +3323,10 @@ pub const REFERENCE_TYPE_VALUES: &[&str] = &["ATTACHMENT", "CONTACT_ANALYSIS", "
 
 /// The values `RehydrationType` accepts on the wire.
 pub const REHYDRATION_TYPE_VALUES: &[&str] = &["ENTIRE_PAST_SESSION", "FROM_SEGMENT"];
+
+
+/// The values `RelationshipCardinality` accepts on the wire.
+pub const RELATIONSHIP_CARDINALITY_VALUES: &[&str] = &["TO_MANY", "TO_ONE"];
 
 
 /// The values `ResourceType` accepts on the wire.

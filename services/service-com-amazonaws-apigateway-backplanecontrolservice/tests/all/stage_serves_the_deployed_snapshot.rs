@@ -287,10 +287,15 @@ impl Edit {
                 403,
                 Some("MissingAuthenticationTokenException".to_owned()),
                 None,
-                // The uncustomized body of this response type: the rendered document, which is
-                // the whole of it, as the customization deployed below ends at its own
-                // template's rendering.
-                gateway_body("message", "\"Missing Authentication Token\""),
+                // The uncustomized body of this response type for a CREDENTIAL refusal of it
+                // — the method is `AWS_IAM` and the invoke carries no credential — which is
+                // the rendered document and the single line terminator that refusal carries
+                // past it, where the customization deployed below ends at its own template's
+                // rendering (`crate::default_gateway_response_body_terminator` holds the rule).
+                format!(
+                    "{}\n",
+                    gateway_body("message", "\"Missing Authentication Token\"")
+                ),
             ),
             _ => (200, None, None, SERVED_BODY.to_owned()),
         }

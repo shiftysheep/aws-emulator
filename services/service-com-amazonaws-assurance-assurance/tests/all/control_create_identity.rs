@@ -305,7 +305,9 @@ async fn a_second_create_of_a_held_identifier_is_refused_and_keeps_the_stored_re
                 description: "Checked by the second create.".to_string(),
             }]),
             control_intents: Some(vec!["encryption-at-rest".to_string()]),
-            workflow_type: Some("document".to_string()),
+            // A workflow neither the first create named nor its classification settles, so the
+            // read-back below tells the two creates apart.
+            workflow_type: Some("hybrid".to_string()),
             display_order: Some(7),
             ..leaf_control(&environment, FRAMEWORK, VERSION, GROUP_ID, &control_id)
         };
@@ -327,8 +329,10 @@ async fn a_second_create_of_a_held_identifier_is_refused_and_keeps_the_stored_re
             kept.control_intents
         );
         assert_eq!(
-            kept.workflow_type, None,
-            "case {case:?}: expected no workflow type from the refused create, got {:?}",
+            kept.workflow_type.as_deref(),
+            Some(state::WORKFLOW_TYPE_FROM_DOCUMENTS),
+            "case {case:?}: expected the workflow the FIRST create settled, not the one the \
+             refused create named, got {:?}",
             kept.workflow_type
         );
         assert_eq!(

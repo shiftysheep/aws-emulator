@@ -336,9 +336,9 @@ async fn the_raw_delivery_flag_is_read_in_any_case_and_reported_in_lower_case() 
     }
 }
 
-/// Raw message delivery may be ENABLED on a subscription whose endpoint takes the bare
-/// bodies and on no other, and the subscription of any other protocol is refused with
-/// SNS's own whole sentence.
+/// Raw message delivery is an attribute of a subscription whose endpoint takes the bare
+/// bodies and of no other, so a subscription of any other protocol is refused the attribute
+/// — either way the flag is set — with SNS's own whole sentence.
 ///
 /// The protocols are the crate's `RAW_MESSAGE_DELIVERY_PROTOCOLS` catalog, driven over
 /// every protocol `Subscribe` accepts, so a protocol added to or removed from the catalog
@@ -363,8 +363,20 @@ async fn raw_delivery_is_enabled_for_the_endpoints_that_take_bare_bodies() {
                 Some("true"),
                 "case {case:?}: raw delivery must be enabled, got {held:?}"
             );
+            // And the flag switches back off, the endpoint taking bare bodies either way.
+            let (off, off_code, off_message) =
+                set(&sns, &arn, "RawMessageDelivery", "FALSE").await;
+            assert_eq!(
+                off, 200,
+                "case {case:?}: disabling raw delivery expected 200, got {off} / {off_code} \
+                 {off_message}"
+            );
             continue;
         }
+        let scope_refusal = format!(
+            "Invalid parameter: Delivery protocol [{protocol}] does not support raw \
+             message delivery."
+        );
         assert_eq!(
             status, 400,
             "case {case:?}: expected 400, got {status} / {message}"
@@ -374,19 +386,21 @@ async fn raw_delivery_is_enabled_for_the_endpoints_that_take_bare_bodies() {
             "case {case:?}: expected the InvalidParameter code, got {code}"
         );
         assert_eq!(
-            message,
-            format!(
-                "Invalid parameter: Delivery protocol [{protocol}] does not support raw \
-                 message delivery."
-            ),
+            message, scope_refusal,
             "case {case:?}: expected SNS's own sentence, got {message:?}"
         );
-        // Switching the flag OFF is never scoped: every protocol carries the envelope.
+        // The attribute is scoped to the protocol rather than one of its values: a
+        // subscription that carries no raw delivery at all takes neither word of the flag.
         let (off, off_code, off_message) = set(&sns, &arn, "RawMessageDelivery", "FALSE").await;
         assert_eq!(
-            off, 200,
-            "case {case:?}: disabling raw delivery expected 200, got {off} / {off_code} \
+            off, 400,
+            "case {case:?}: disabling raw delivery expected 400, got {off} / {off_code} \
              {off_message}"
+        );
+        assert_eq!(
+            off_message, scope_refusal,
+            "case {case:?}: disabling raw delivery expected SNS's own sentence, got \
+             {off_message:?}"
         );
     }
 }

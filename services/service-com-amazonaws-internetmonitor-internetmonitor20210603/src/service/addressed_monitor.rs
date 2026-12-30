@@ -116,9 +116,9 @@ pub fn refusal(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
 /// addresses cannot be named at all, in which case it is refused on its address before the
 /// operation it names runs.
 pub struct AddressedMonitorOperation {
-    /// The envelope this wrapper delegates to, held in a field because
+    /// The wrapper this one delegates to, held in a field because
     /// [`ErasedOperation::run`] borrows the operation it runs for the whole call.
-    envelope: super::error_code::ErrorCodeOperation,
+    envelope: super::enforced_bounds::EnforcedBoundsOperation,
 }
 
 impl AddressedMonitorOperation {
@@ -126,7 +126,7 @@ impl AddressedMonitorOperation {
     /// `Service::override_operation`.
     pub fn new() -> Self {
         Self {
-            envelope: super::error_code::ErrorCodeOperation,
+            envelope: super::enforced_bounds::EnforcedBoundsOperation::new(),
         }
     }
 }

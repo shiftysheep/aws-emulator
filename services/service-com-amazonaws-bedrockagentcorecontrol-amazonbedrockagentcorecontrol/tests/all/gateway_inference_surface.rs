@@ -31,6 +31,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 
+use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state as bedrock_catalog;
 use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::EmulatedService;
 
 /// The Region every call in this suite is signed for, and the Region the gateway's own
@@ -41,8 +42,28 @@ const REGION: &str = "us-west-2";
 /// publishes a gateway's endpoint at.
 const SERVED_AT: &str = "https://127.0.0.1:9297";
 
-/// The `connectorId` of the built-in connector that routes inference to Amazon Bedrock.
+/// The `connectorId` of the built-in connector that routes inference to Amazon Bedrock's
+/// chat-completions schema.
 const BEDROCK_CONNECTOR: &str = "bedrock-mantle";
+
+/// The `connectorId` of the built-in connector that routes inference to Amazon Bedrock's OWN
+/// RUNTIME: the model-invocation route, carrying the invoked model's own request envelope.
+const BEDROCK_RUNTIME_CONNECTOR: &str = "bedrock-runtime";
+
+/// The root a gateway publishes its inference surface under.
+const INFERENCE_ROOT: &str = "/inference";
+
+/// The owner the listing reports every model it lists under — the gateway serves the entry,
+/// not the provider behind it.
+const LISTED_OWNER: &str = "system";
+
+/// The member an authorization denial of this surface states its sentence under, which is the
+/// member an IAM authorizer's own denial carries it in.
+const DENIAL_MESSAGE_MEMBER: &str = "Message";
+
+/// The cap the invocation rows put on the answer's own tokens, which is what makes the
+/// provider's token accounting and its terminal reason observable.
+const MAX_TOKENS: i64 = 5;
 
 /// The IAM action an inference call performs, which a gateway's role needs for the forward.
 const INVOKE_MODEL: &str = "bedrock:InvokeModel";
@@ -480,18 +501,27 @@ async fn an_inference_target_serves_the_models_it_routes_and_forwards_a_completi
             entry["object"], json!("model"),
             "case {case:?}: every entry of the listing is a model, got {entry}"
         );
-        assert!(
-            entry["id"].as_str().is_some_and(|id| !id.is_empty())
-                && entry["owned_by"].as_str().is_some_and(|by| !by.is_empty()),
-            "case {case:?}: every entry names the model and its provider, got {entry}"
+        assert_eq!(
+            (
+                entry["id"].as_str().and_then(|id| id.split_once('/')).map(|(target, _)| target),
+                entry["owned_by"].as_str(),
+            ),
+            (Some("mantle"), Some(LISTED_OWNER)),
+            "case {case:?}: every entry names the model qualified by the target serving it and \
+             is owned by {LISTED_OWNER:?}, got {entry}"
         );
     }
 
     // (case, the model id the completion names, the status it is answered)
     let served = string_of("the listing", &data[0], "id");
-    let stripped = served
+    // The id the provider itself publishes, which the gateway resolved the listed id to and
+    // forwards under.
+    let resolved = served
+        .split_once('/')
+        .map_or(served.clone(), |(_target, model)| model.to_string());
+    let stripped = resolved
         .split_once('.')
-        .map_or(served.clone(), |(_prefix, name)| name.to_string());
+        .map_or(resolved.clone(), |(_prefix, name)| name.to_string());
     let rows: Vec<(&str, String, u16)> = vec![
         ("a model the target serves", served.clone(), 200),
         (
@@ -543,8 +573,10 @@ async fn an_inference_target_serves_the_models_it_routes_and_forwards_a_completi
             answer.text
         );
         assert_eq!(
-            answer.body["model"], json!(model),
-            "case {case:?} ({model}): the completion names the model that answered, got {}",
+            answer.body["model"].as_str(),
+            Some(model.rsplit('/').next().unwrap_or(&model)),
+            "case {case:?} ({model}): the completion names the model that answered, which is \
+             the id the provider itself publishes, got {}",
             answer.text
         );
         let choice = &answer.body["choices"][0];
@@ -640,7 +672,7 @@ async fn a_forward_is_refused_unless_the_gateways_role_may_invoke_the_model() {
                 answer.text
             );
             assert!(
-                answer.body["message"]
+                answer.body[DENIAL_MESSAGE_MEMBER]
                     .as_str()
                     .is_some_and(|message| message.contains(INVOKE_MODEL)),
                 "case {case:?}: the refusal names the action the role was not allowed, got {}",
@@ -774,4 +806,242 @@ async fn an_unserved_provider_is_reported_as_the_capability_it_is() {
             answer.text
         );
     }
+}
+
+/// A model the published Amazon Bedrock catalogue
+/// (`service-com-amazonaws-bedrock-amazonbedrockcontrolplaneservice`'s `FOUNDATION_MODELS`)
+/// offers ON DEMAND and answers a written turn for, in the Nova line: such a model is invoked
+/// by naming it, and the envelope its invocation answers is the Converse-shaped one the rows
+/// below assert. Read off the catalogue rather than written out here, so the row is driven with
+/// a model this emulator really serves.
+fn invocable_model() -> &'static str {
+    bedrock_catalog::FOUNDATION_MODELS
+        .iter()
+        .find(|model| {
+            model.model_family == "Nova"
+                && model.inference_types_supported.contains(&"ON_DEMAND")
+                && bedrock_catalog::model_is_conversational(model)
+        })
+        .map(|model| model.model_id)
+        .expect("the catalogue offers a conversational Nova model on demand")
+}
+
+/// RULE, the INVOCATION route: a gateway whose `READY` inference target routes the provider's
+/// own runtime publishes that runtime's model-invocation route under the gateway's inference
+/// root — the listing reports every model that runtime invokes, each qualified by the target
+/// serving it and owned by the gateway, and a `POST` of the invoked model's own request
+/// envelope is forwarded to the provider as the gateway's role, with the provider's own answer
+/// relayed.
+///
+/// The rows span what the rule generalises over: how the caller spelled the model id (the
+/// provider's own id and the qualified id the listing publishes), which root it addressed the
+/// route under, and an id no model of the provider carries.
+#[tokio::test]
+async fn an_inference_target_on_the_runtime_connector_invokes_the_model_the_route_names() {
+    let emulator = Emulator::new();
+    let role = emulator.given_role("inferenceinvoker", &[INVOKE_MODEL]).await;
+    let (gateway_id, url) = emulator.given_gateway("invokegw", &role).await;
+    emulator
+        .given_connector_target(&gateway_id, "runtime", BEDROCK_RUNTIME_CONNECTOR)
+        .await;
+
+    let case = "the model listing of a gateway routing the provider's runtime";
+    let listed = emulator
+        .at_gateway(&url, "GET", &format!("{INFERENCE_ROOT}/v1/models"), None)
+        .await;
+    assert_eq!(
+        listed.status, 200,
+        "case {case:?}: GET {INFERENCE_ROOT}/v1/models must be served, got {} with {}",
+        listed.status, listed.text
+    );
+    let data = listed.body["data"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a data list, got {}", listed.text))
+        .clone();
+    let model = invocable_model();
+    let qualified = format!("runtime/{model}");
+    assert!(
+        data.iter().any(|entry| {
+            (entry["id"].as_str(), entry["owned_by"].as_str())
+                == (Some(qualified.as_str()), Some(LISTED_OWNER))
+        }),
+        "case {case:?}: the runtime the target routes invokes {model}, so the listing carries \
+         {qualified:?} owned by {LISTED_OWNER:?}, got {}",
+        listed.text
+    );
+    for entry in &data {
+        assert_eq!(
+            (
+                entry["object"].as_str(),
+                entry["id"].as_str().and_then(|id| id.split_once('/')).map(|(target, _)| target),
+                entry["owned_by"].as_str(),
+            ),
+            (Some("model"), Some("runtime"), Some(LISTED_OWNER)),
+            "case {case:?}: every entry is a model qualified by the target serving it and owned \
+             by {LISTED_OWNER:?}, got {entry}"
+        );
+    }
+
+    // (case, the id the route names, the root it is addressed under, the status it is answered)
+    let rows: Vec<(&str, String, &str, u16)> = vec![
+        (
+            "the provider's own model id under the inference root",
+            model.to_string(),
+            INFERENCE_ROOT,
+            200,
+        ),
+        (
+            "the qualified id the listing publishes, under the gateway's own origin",
+            qualified.clone(),
+            "",
+            200,
+        ),
+        (
+            "an id no model of the provider carries",
+            "nobody.model-v1:0".to_string(),
+            INFERENCE_ROOT,
+            400,
+        ),
+    ];
+    for (case, named, root, expected) in rows {
+        let answer = emulator
+            .at_gateway(
+                &url,
+                "POST",
+                &format!("{root}/model/{}/invoke", encoded(&named)),
+                Some(&json!({
+                    "messages": [{"role": "user", "content": [{"text": "what do you serve?"}]}],
+                    "inferenceConfig": {"maxTokens": MAX_TOKENS},
+                })),
+            )
+            .await;
+        assert_eq!(
+            answer.status, expected,
+            "case {case:?} ({named}): expected HTTP {expected}, got {} with {}",
+            answer.status, answer.text
+        );
+        if expected != 200 {
+            assert_eq!(
+                error_code(&answer.body),
+                "ValidationException",
+                "case {case:?} ({named}): expected the request to be refused as a validation \
+                 failure, got {}",
+                answer.text
+            );
+            continue;
+        }
+        assert_eq!(
+            answer.body["output"]["message"]["role"], json!("assistant"),
+            "case {case:?} ({named}): the invocation answers the assistant's own turn, got {}",
+            answer.text
+        );
+        assert!(
+            answer.body["output"]["message"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "case {case:?} ({named}): that turn carries the text the provider generated, got {}",
+            answer.text
+        );
+        assert_eq!(
+            (
+                answer.body["stopReason"].as_str(),
+                answer.body["usage"]["outputTokens"].as_i64(),
+            ),
+            (Some("max_tokens"), Some(MAX_TOKENS)),
+            "case {case:?} ({named}): a turn the token cap halted reports that reason and the \
+             cap it spent, got {}",
+            answer.text
+        );
+    }
+
+    // The gateway's own authorizer decides this route as it decides every other: an anonymous
+    // caller is refused before anything is invoked.
+    let unsigned = emulator
+        .unsigned_at_gateway(
+            &url,
+            "POST",
+            &format!("{INFERENCE_ROOT}/model/{}/invoke", encoded(model)),
+        )
+        .await;
+    assert_eq!(
+        (unsigned.status, error_code(&unsigned.body).as_str()),
+        (401, "UnauthorizedException"),
+        "case \"an anonymous invocation\": an AWS_IAM gateway refuses a request carrying no \
+         credential, got {} with {}",
+        unsigned.status,
+        unsigned.text
+    );
+}
+
+/// RULE, the authorization half of the invocation route: the invocation is made as the
+/// gateway's role, so a role the account's IAM documents do not allow `bedrock:InvokeModel` is
+/// refused `AccessDeniedException` and nothing is invoked.
+///
+/// The rows differ in what the gateway's role may do, which is the one thing the rule
+/// generalises over.
+#[tokio::test]
+async fn an_invocation_is_refused_unless_the_gateways_role_may_invoke_the_model() {
+    // (case, the actions the gateway's role allows, the status the invocation is answered)
+    let rows: [(&str, &[&str], u16); 3] = [
+        ("a role allowed the action", &[INVOKE_MODEL], 200),
+        ("a role allowed no Bedrock inference at all", &[], 403),
+        (
+            "a role allowed another inference action only",
+            &["bedrock:InvokeModelWithResponseStream"],
+            403,
+        ),
+    ];
+    let model = invocable_model();
+    for (index, (case, actions, expected)) in rows.into_iter().enumerate() {
+        let emulator = Emulator::new();
+        let role = emulator
+            .given_role(&format!("invokerole{index}"), actions)
+            .await;
+        let (gateway_id, url) = emulator
+            .given_gateway(&format!("invokeauthgw{index}"), &role)
+            .await;
+        emulator
+            .given_connector_target(&gateway_id, "runtime", BEDROCK_RUNTIME_CONNECTOR)
+            .await;
+
+        let answer = emulator
+            .at_gateway(
+                &url,
+                "POST",
+                &format!("{INFERENCE_ROOT}/model/{}/invoke", encoded(model)),
+                Some(&json!({
+                    "messages": [{"role": "user", "content": [{"text": "hello"}]}],
+                    "inferenceConfig": {"maxTokens": MAX_TOKENS},
+                })),
+            )
+            .await;
+        assert_eq!(
+            answer.status, expected,
+            "case {case:?}: expected HTTP {expected} from the invocation, got {} with {}",
+            answer.status, answer.text
+        );
+        if expected == 403 {
+            assert_eq!(
+                error_code(&answer.body),
+                "AccessDeniedException",
+                "case {case:?}: expected the access refusal, got {}",
+                answer.text
+            );
+            assert!(
+                answer.body[DENIAL_MESSAGE_MEMBER]
+                    .as_str()
+                    .is_some_and(|message| message.contains(INVOKE_MODEL)),
+                "case {case:?}: the refusal names the action the role was not allowed, got {}",
+                answer.text
+            );
+        }
+    }
+}
+
+/// `value` as one path segment carries it: a model id carries a separator of the path's own
+/// (`amazon.nova-lite-v1:0`'s colon, and the separator a qualified id joins by), so a client
+/// sends it percent-encoded.
+fn encoded(value: &str) -> String {
+    ::percent_encoding::utf8_percent_encode(value, ::percent_encoding::NON_ALPHANUMERIC)
+        .to_string()
 }

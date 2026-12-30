@@ -215,10 +215,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteTrail<Eng> 
         let mut store = state.lock();
 
         // A trail is deleted in its own Region: "DeleteTrail must be called from the
-        // Region in which the trail was created", so the shadow copy a multi-Region
-        // trail has here — named by a bare name or pinned by that trail's ARN — is
-        // refused with the Region to call again in, while a trail this Region does not
-        // hold at all is refused as a trail that does not exist
+        // Region in which the trail was created", so a trail this call resolves but
+        // another Region homes — pinned by that trail's ARN, or the shadow copy a
+        // multi-Region trail has here under a bare name — is refused with the Region to
+        // call again in, while an identifier resolving to no trail at all is refused as a
+        // trail that does not exist
         // (`crate::state::write_target`).
         let key = store
             .addressed_key(&input.name, &region)

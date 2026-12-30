@@ -389,13 +389,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             }
         };
-        // The environment and its HCX VLAN were both found above, so these lookups
-        // resolve — the VLAN through the same shared gate, so the record written to is
-        // the one that gate resolved. If one somehow does not, the association Amazon EC2
-        // has just recorded is released again before the failure is answered: an
+        // The environment resolved above, now for WRITING: re-resolved through the same
+        // addressing rule the read went through (`live_environment_in_region_mut`), so the
+        // record this writes into is one a request can still address and no record that
+        // has reached DELETED is ever written to — the rule the state module single-homes
+        // and every operation acting on an environment reaches. The store's guard has been
+        // held without interruption since that read, so this is the same record and it
+        // resolves, and the VLAN comes off the same shared gate, so the record written to
+        // is the one that gate resolved. If one somehow does not, the association Amazon
+        // EC2 has just recorded is released again before the failure is answered: an
         // `Address` record associated with a VLAN that does not hold it would consume the
         // allocation for nothing.
-        let recorded = match state.environment_in_region_mut(&region, &input.environment_id) {
+        let recorded = match state.live_environment_in_region_mut(&region, &input.environment_id) {
             Some(environment) => {
                 let wire = environment
                     .addressed_public_hcx_vlan_mut(

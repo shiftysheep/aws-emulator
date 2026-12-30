@@ -247,7 +247,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// A tile coordinate: an unsigned decimal integer, which is the only thing a
 /// `{Z}`/`{X}`/`{Y}` path label can address.
 ///
-/// The refusal names the member and the constraint but not the value: these
+/// The modeled `@pattern` on these three labels (`\d+`) is a Smithy pattern, so
+/// it holds of any value that CONTAINS a run of digits — `2b` satisfies it — and
+/// the whole label still has to be an integer for a tile to be addressed by it.
+/// That refusal is this service's own sentence, in the member-scoped form
+/// [`crate::service::validation`] words a broken bound in.
+///
+/// The refusal names the member and the requirement but not the value: these
 /// three labels target `@sensitive` shapes, so their values do not belong in a
 /// message the client (or a log) keeps.
 fn parse_coordinate(name: &str, raw: &str) -> Result<u32, FieldFault> {
@@ -255,7 +261,7 @@ fn parse_coordinate(name: &str, raw: &str) -> Result<u32, FieldFault> {
         return Err(FieldFault::new(
             name,
             "CannotParse",
-            format!("{name} must be a non-negative integer"),
+            format!("'{name}' must be an integer."),
         ));
     }
     raw.parse::<u32>().map_err(|_| {

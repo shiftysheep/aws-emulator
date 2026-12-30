@@ -11,6 +11,21 @@
 
 use super::*;
 
+/// The message a `GlobalClusterQuotaExceededFault` carries: ONE fixed sentence, which is why
+/// it is a constant — it names neither the account nor the allowance, so the same text
+/// answers every create refused this way.
+///
+/// It is the fault's own documented text (`smithy_query(query="shape",
+/// shape="GlobalClusterQuotaExceededFault")`: "The number of global database clusters for
+/// this account is already at the maximum allowed."), which is what AWS answers when a create
+/// would take an account past its global-database allowance. No number stands in it: the
+/// allowance is an adjustable account quota rather than a figure AWS publishes, and the count
+/// this emulator's store stops at is its own guard
+/// ([`GLOBAL_CLUSTER_QUOTA_PER_ACCOUNT`]).
+pub const GLOBAL_CLUSTER_QUOTA_EXCEEDED_MESSAGE: &str =
+    "The number of global database clusters for this account is already at the maximum \
+     allowed.";
+
 /// The message a `GlobalClusterAlreadyExistsFault` carries for `identifier`.
 ///
 /// Amazon RDS words this one as a sentence ABOUT the global cluster the request named: the

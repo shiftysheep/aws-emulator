@@ -295,6 +295,26 @@ fn first_path_segment(path: &str) -> Option<&str> {
     (!segment.is_empty()).then_some(segment)
 }
 
+/// Whether `parts` is a PRESIGNED address ANOTHER data plane of this emulator published: its
+/// SigV4 credential travels in the QUERY STRING, the form a presigned address carries it in
+/// (`emulator_server::service_from_sigv4_query`, the same reading the front door resolves such
+/// a request's routing key by), and its path is under the namespace this emulator addresses
+/// its own data planes at ([`addresses_this_emulators_own_namespace`]).
+///
+/// Several services of this emulator hand a caller a presigned address to fetch an OBJECT from
+/// later, and such an address states THIS store's signing name in its credential scope,
+/// because that is what a presigned object address is. The routing key the front door resolves
+/// for a fetch of one is therefore `s3`, and claiming it here would leave TWO claimants for an
+/// address only the publishing plane serves — which the router answers `500 AmbiguousService`
+/// for. The reserved namespace is what tells the two apart: no bucket of any account is
+/// addressed under it, so a path under it belongs to the plane it names, exactly as it does
+/// for the unsigned claim below.
+fn addresses_another_planes_presigned_object(parts: &http::request::Parts) -> bool {
+    ::emulator_server::service_from_sigv4_query(&parts.uri).is_some()
+        && first_path_segment(parts.uri.path())
+            .is_some_and(|segment| addresses_this_emulators_own_namespace(&sigv4::percent_decoded(segment)))
+}
+
 /// Whether `parts` addresses the path space of a peer service listed in
 /// `peer_segments`. Matching is EXACT segment equality, deliberately never a prefix test:
 /// a bucket named `v20180820-logs` is S3's, not the peer's.
@@ -382,9 +402,11 @@ pub fn names_a_bucket(name: &str) -> bool {
 ///
 /// The syntax S3 can address a bucket by admits the segment ([`names_a_bucket`]), because a
 /// bucket name may carry an underscore; what it does not admit is this emulator's own reserved
-/// namespace, which no bucket of any account is reached under. It is read where an UNSIGNED
-/// request's claim is decided, which is the one place an address alone says whose request it is:
-/// everything under that namespace belongs to the plane it names.
+/// namespace, which no bucket of any account is reached under. It is read wherever an ADDRESS
+/// alone says whose request it is — an UNSIGNED request's claim below, and a PRESIGNED object
+/// address another plane of this emulator published
+/// ([`addresses_another_planes_presigned_object`]): everything under that namespace belongs to
+/// the plane it names.
 fn addresses_this_emulators_own_namespace(segment: &str) -> bool {
     segment == ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
 }
@@ -3716,7 +3738,10 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         //
         // S3 cannot narrow itself by its own path space (every operation is bound under
         // the `{Bucket}` label, so its segment list is empty), so it claims every path
-        // under the shared signing name EXCEPT the peer's own (see `PEER_PATH_SEGMENTS`).
+        // under the shared signing name EXCEPT the peer's own (see `PEER_PATH_SEGMENTS`)
+        // and the PRESIGNED object addresses other data planes of this emulator publish,
+        // which state this store's signing name because that is what such an address is
+        // (see [`addresses_another_planes_presigned_object`]).
         //
         // It also claims the S3 EXPRESS signing name: the Zonal endpoint surface of this
         // same model — `CreateSession` and the object operations on a directory bucket —
@@ -3728,6 +3753,7 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
                 if key == self.entry.identity().signing_name() || key == S3_EXPRESS_SIGNING_NAME =>
             {
                 !addresses_peer_path(parts, PEER_PATH_SEGMENTS)
+                    && !addresses_another_planes_presigned_object(parts)
             }
             // A VIRTUAL-HOSTED-STYLE request that names no service in a credential: with no
             // `Authorization` header and no presigned credential scope, the only routable

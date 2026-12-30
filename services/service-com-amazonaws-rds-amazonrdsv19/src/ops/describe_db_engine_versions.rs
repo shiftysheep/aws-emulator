@@ -3765,6 +3765,11 @@ fn valid_upgrade_targets(
         .filter(|target| upgrades_in_place(entry, target))
         .map(|target| {
             let within_one_major = target.major_engine_version == entry.major_engine_version;
+            // A target of the DOCUMENT control plane's record carries that plane's own member
+            // set: the target's release, its description, the two upgrade answers, and the
+            // elements the door publishes on a target — and none of this view's own
+            // capability members ([`record_is_the_document_control_planes`]).
+            let own = !record_is_the_document_control_planes(entry.engine);
             UpgradeTarget {
                 engine: Some(target.engine.to_string()),
                 engine_version: Some(target.engine_version.to_string()),
@@ -3779,19 +3784,48 @@ fn valid_upgrade_targets(
                         && target.default_level.is_major_default(),
                 ),
                 is_major_version_upgrade: Some(!within_one_major),
-                supported_engine_modes: Some(strings(target.profile.engine_modes)),
-                supports_parallel_query: Some(target.profile.supports_parallel_query),
-                supports_global_databases: Some(target.profile.supports_global_databases),
-                supports_babelfish: Some(target.profile.supports_babelfish),
-                supports_limitless_database: Some(target.profile.supports_limitless_database),
-                supports_local_write_forwarding: Some(
-                    target.profile.supports_local_write_forwarding,
-                ),
-                supports_integrations: Some(target.profile.supports_integrations),
+                supported_engine_modes: own.then(|| strings(target.profile.engine_modes)),
+                supports_parallel_query: own.then_some(target.profile.supports_parallel_query),
+                supports_global_databases: own
+                    .then_some(target.profile.supports_global_databases),
+                supports_babelfish: own.then_some(target.profile.supports_babelfish),
+                supports_limitless_database: own
+                    .then_some(target.profile.supports_limitless_database),
+                supports_local_write_forwarding: own
+                    .then_some(target.profile.supports_local_write_forwarding),
+                supports_integrations: own.then_some(target.profile.supports_integrations),
                 supports_data_groups: Some(target.profile.supports_data_groups),
             }
         })
         .collect()
+}
+
+/// Whether a record of `engine` this report answers with is the record the DOCUMENT control
+/// plane of this one front door publishes, rather than this view's own.
+///
+/// Amazon DocumentDB is reached through TWO views of this one door — this one, which a
+/// DocumentDB SDK client reaches because it signs `rds`, and that control plane's own view
+/// under its own routing key — and the door publishes ONE record per release of that engine
+/// whichever view a request arrives at. The record it renders for such a release carries the
+/// members that control plane's own report renders beside the door's published record
+/// elements, and this view's model declares members that record does not carry: the
+/// engine-wide description (a release of that engine is described by its version description
+/// alone), the engine-mode list, the feature-name list and the data-group capability of a
+/// record, and every capability of an upgrade TARGET beyond the two upgrade answers that
+/// plane's `UpgradeTarget` declares and the elements the door publishes on one. So this view
+/// leaves those members absent on a record of that engine rather than publishing elements a
+/// client reading its control plane never sees — the same reason the version list, the upgrade
+/// paths and the capability flags of this engine are read from the ONE shared catalog both
+/// views answer from (`::service_common::docdb_engine_catalog`).
+///
+/// It is NARROWER than `crate::state::is_sibling_control_plane_engine`, which answers whether
+/// an engine belongs to either of the two sibling control planes this door serves: the GRAPH
+/// engine is one of those too, and the record its own view publishes is a different member set
+/// again, which nothing recorded here states the door's narrowing of. A second engine joins
+/// this predicate as one row rather than as a branch at each member below, once its own view's
+/// record says which members it carries.
+fn record_is_the_document_control_planes(engine: &str) -> bool {
+    engine.eq_ignore_ascii_case(::service_common::docdb_engine_catalog::ENGINE)
 }
 
 /// Whether an upgrade onto a later published VERSION of `engine` is one the service applies
@@ -4050,6 +4084,9 @@ fn to_wire(
 ) -> CreateCustomDBEngineVersionOutput {
     let profile = entry.profile;
     let character_sets = character_set_members(facts, input);
+    // The members of THIS view's model that the DOCUMENT control plane's record does not carry
+    // are left absent on such a record; see [`record_is_the_document_control_planes`].
+    let own = !record_is_the_document_control_planes(entry.engine);
     // The log types a version can export are the VERSION's where the engine's own control
     // plane publishes them per version — the document and graph engines' are read from their
     // shared catalogs, so an early version does not claim a log export its cluster has no
@@ -4073,11 +4110,11 @@ fn to_wire(
         engine_version: Some(entry.engine_version.to_string()),
         major_engine_version: Some(entry.major_engine_version.to_string()),
         db_parameter_group_family: Some(entry.parameter_group_family.to_string()),
-        db_engine_description: Some(facts.description.to_string()),
+        db_engine_description: own.then(|| facts.description.to_string()),
         db_engine_version_description: Some(version_description(facts, entry.engine_version)),
         status: Some(entry.status.to_string()),
-        supported_engine_modes: Some(strings(profile.engine_modes)),
-        supported_feature_names: Some(strings(profile.feature_names)),
+        supported_engine_modes: own.then(|| strings(profile.engine_modes)),
+        supported_feature_names: own.then(|| strings(profile.feature_names)),
         // `SupportedCACertificateIdentifiers`: the CA certificates an instance of this
         // version can be given through `CreateDBInstance`'s `CACertificateIdentifier`. The
         // member's documentation points at "Using SSL/TLS to encrypt a connection to a DB
@@ -4102,7 +4139,7 @@ fn to_wire(
         supports_local_write_forwarding: Some(profile.supports_local_write_forwarding),
         supports_integrations: Some(profile.supports_integrations),
         supports_data_groups: Some(profile.supports_data_groups),
-        supports_db_cluster_group: Some(holds_data_groups(entry.engine)),
+        supports_db_cluster_group: own.then_some(holds_data_groups(entry.engine)),
         supports_certificate_rotation_without_restart: Some(
             profile.supports_certificate_rotation_without_restart,
         ),

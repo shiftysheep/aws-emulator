@@ -2164,10 +2164,11 @@ impl ComAmazonawsFmsAwsfms20180101State {
         ))
     }
 
-    /// Why the caller may not CREATE a policy of `security_service_type` in
+    /// Why the caller may not WRITE a policy of `security_service_type` in
     /// `region`, or `None` when it may — the rule
-    /// [`Self::policy_mutation_refusal`] applies to a stored policy, applied to
-    /// the policy a create would mint.
+    /// [`Self::policy_mutation_refusal`] applies to the policy a store already
+    /// holds, applied to the policy a write would leave behind, whether that
+    /// write mints a new `PolicyId` or rewrites a stored one.
     ///
     /// An administrative scope says what the administrator holding it may do
     /// with a policy BEFORE the policy exists as much as after:
@@ -2176,21 +2177,24 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// and `AdminScope$RegionScope` "defines the Amazon Web Services Regions
     /// that the specified Firewall Manager administrator can perform actions
     /// in". So a policy the scope in force does not cover is not the
-    /// administrator's to mint: creating it would be creating, in one call,
+    /// administrator's to write: storing it would leave behind, in one call,
     /// exactly the policy the same scope reports `OUT_OF_ADMIN_SCOPE` and so
-    /// forbids its creator to "edit or delete".
+    /// forbids its administrator to "edit or delete" — a create that minted it
+    /// and an edit that rewrote a covered policy into it leave the same thing
+    /// behind, so both are weighed here, against the policy the call WOULD
+    /// STORE rather than the one the store already holds.
     ///
     /// Answers `Some` on exactly the (policy type, Region) pairs
     /// [`Self::policy_status`] derives [`POLICY_STATUS_OUT_OF_ADMIN_SCOPE`] from
     /// — the same two grants, read through the same two helpers — so the store
-    /// cannot hold a policy whose creation this refuses, and refuses nothing
+    /// cannot hold a policy whose write this refuses, and refuses nothing
     /// whose status would be [`POLICY_STATUS_ACTIVE`]. With no scope in force
     /// the caller administers the organization as its default administrator,
     /// which nothing narrows, so nothing is refused.
     ///
     /// It takes `now` for the reason [`Self::policy_status`] does: the scope in
     /// force is clock-derived.
-    pub fn policy_creation_refusal(
+    pub fn policy_write_refusal(
         &self,
         security_service_type: &str,
         region: &str,
@@ -2212,7 +2216,11 @@ impl ComAmazonawsFmsAwsfms20180101State {
 
     /// Why the caller may not CREATE a resource set in `region`, or `None` when
     /// it may — the resource-set reading of the rule
-    /// [`Self::policy_creation_refusal`] applies to a policy.
+    /// [`Self::policy_write_refusal`] applies to a policy. A resource set's
+    /// status derives from its Region alone and an update leaves that Region
+    /// where it was, so a rewrite can never carry the set out of the scope its
+    /// stored form is in and [`Self::resource_set_mutation_refusal`] already
+    /// weighs everything a write would store.
     ///
     /// The REGION SCOPE alone decides it, which is where this differs from a
     /// policy's creation: a resource set carries no policy type, and
@@ -2913,9 +2921,14 @@ fn out_of_admin_scope_refusal(
     }
 }
 
-/// The modelled refusal of the CREATION of a resource of the kind `resource`
-/// ("policy", "resource set") that the administrative scope in force does not
-/// cover, naming each grant the scope withholds (`uncovered`).
+/// The modelled refusal of a WRITE that would leave behind a resource of the
+/// kind `resource` ("policy", "resource set") that the administrative scope in
+/// force does not cover, naming each grant the scope withholds (`uncovered`).
+///
+/// `PutPolicy` "creates" a policy version on both of its branches, so the write
+/// it refuses is the create that mints a `PolicyId` and the edit that rewrites a
+/// stored policy into one the scope does not cover alike: the two leave the same
+/// resource behind, so they are refused with the same sentence.
 ///
 /// An `AdminScope` "defines the resources that the Firewall Manager
 /// administrator can manage", and its two members the refusal draws on say so
@@ -2924,7 +2937,7 @@ fn out_of_admin_scope_refusal(
 /// manage" and `RegionScope` the Regions it "can perform actions in". So a
 /// resource outside it is not the administrator's to mint, and the refusal is
 /// worded ONCE here for every kind of resource whose status derives from such a
-/// scope ([`ComAmazonawsFmsAwsfms20180101State::policy_creation_refusal`],
+/// scope ([`ComAmazonawsFmsAwsfms20180101State::policy_write_refusal`],
 /// [`ComAmazonawsFmsAwsfms20180101State::resource_set_creation_refusal`]).
 ///
 /// It is NOT [`out_of_admin_scope_refusal`]: that one refuses a mutation of a

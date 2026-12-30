@@ -2164,9 +2164,9 @@ mod tests {
                 1,
                 10,
                 None,
-                // Past the rollout window the row's strategy declares, which is the span
-                // the rollout is paced over, so this row's deployment is in its bake.
-                super::super::rollout_window(1) + Duration::from_secs(1),
+                // Past the rollout, which reaches every target in its first step and so
+                // takes one stage span, and inside the bake that follows it.
+                super::super::STAGE_DURATION + Duration::from_secs(1),
                 true,
                 super::super::DEPLOYMENT_ROLLING_BACK,
             ),

@@ -253,6 +253,7 @@ fn presented_grant(
     store: &crate::state::ComAmazonawsSsooidcAwsssooidcserviceState,
     input: &CreateTokenInput,
     region: &str,
+    now: SystemTime,
 ) -> Result<PresentedGrant, CreateTokenError> {
     match input.grant_type.as_str() {
         st::GRANT_TYPE_DEVICE_CODE => {
@@ -263,7 +264,11 @@ fn presented_grant(
             else {
                 return Err(invalid_request(st::DESCRIPTION_DEVICE_CODE_REQUIRED));
             };
-            if !store.device_auths.contains_key(device_code) {
+            // An authorization belongs to the registration it was started for, and a
+            // registration past its own expiry holds nothing: the record resolves to
+            // nothing from that instant, whether or not the reclaim that frees it has run
+            // (`st::ComAmazonawsSsooidcAwsssooidcserviceState::live_device_authorization`).
+            if store.live_device_authorization(device_code, now).is_none() {
                 return Err(invalid_grant(st::DESCRIPTION_INVALID_DEVICE_CODE));
             }
             // An authorization is held by the regional endpoint that minted it and
@@ -289,7 +294,9 @@ fn presented_grant(
             else {
                 return Err(invalid_request(st::DESCRIPTION_REFRESH_TOKEN_REQUIRED));
             };
-            if !store.refresh_tokens.contains_key(refresh_token) {
+            // A grant belongs to the registration it was issued under, read through the
+            // same rule as the device authorization above.
+            if store.live_refresh_grant(refresh_token, now).is_none() {
                 return Err(invalid_grant(st::DESCRIPTION_INVALID_REFRESH_TOKEN));
             }
             // A token this service issued "was issued by and is only usable by calling
@@ -404,7 +411,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The grant the request is built on is settled first, against this
         // service's own records; only then is the caller's credential read.
-        let grant = presented_grant(&store, &input, &region)?;
+        let grant = presented_grant(&store, &input, &region, now)?;
 
         // Every grant is then presented by an authenticated client: "Creates and
         // returns access and refresh tokens for clients that are authenticated
@@ -441,7 +448,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The borrow ends with this block, so the token can be minted into
                 // the same store below.
                 {
-                    let Some(authorization) = store.device_auths.get(device_code) else {
+                    let Some(authorization) = store.live_device_authorization(device_code, now)
+                    else {
                         return Err(invalid_grant(st::DESCRIPTION_INVALID_DEVICE_CODE));
                     };
                     // A device code issued to another registration is no grant of

@@ -200,14 +200,78 @@ pub fn check_tags_to_write(tags: &[Tag]) -> Result<(), String> {
 /// stored tag list, plus the reserved-prefix rule `Tag$Key` and `Tag$Value` publish.
 ///
 /// A restore's tag list is a CALLER's own: nothing in this emulator restores a resource on a
-/// caller's behalf, so every key and value it carries was written by the client — unlike a
-/// create's list, which also carries the keys another service of this emulator assigns to a
-/// resource it provisions and which AWS itself assigns under exactly these prefixes (see
-/// [`super::check_tags`]). So the published rule applies here in full: a key or value under a
-/// reserved prefix is refused and nothing is restored, rather than a resource being created
-/// carrying a tag in a namespace AWS keeps for itself.
+/// caller's behalf, so every key and value it carries was written by the client, which is why
+/// the origin is stated rather than read ([`check_created_tags`]).
 pub fn check_restored_tags(tags: &[Tag]) -> Result<(), String> {
+    check_created_tags(tags, TagKeyOrigin::Caller)
+}
+
+/// Which path the tag list one request carries arrived on, which is what decides whether a key
+/// or value in a reserved namespace may be stored ([`check_reserved_tag_namespace`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagKeyOrigin {
+    /// A request a CLIENT made, arriving from a socket. A key or value under a reserved
+    /// prefix is AWS's own or Amazon RDS's own, so such a request may not write one.
+    Caller,
+    /// A request another emulated service made in-process while provisioning or managing a
+    /// resource of its own — the path the tags AWS writes from inside itself arrive on, which
+    /// no client's request can be. A reserved prefix travels on it.
+    Service,
+}
+
+/// Where the tag keys and values this request names came from.
+///
+/// In this emulator one service reaches another ONLY through the in-process callback
+/// (`::smithy_server_runtime::OperationContext::callback`), so that callback is the inside
+/// path, and the signal is the [`::smithy_server_runtime::CallbackRecursionDepth`] request
+/// EXTENSION the framework's callback transport stamps on every in-process call. An extension
+/// never travels over the wire: nothing a client can send — on any socket, signed with any
+/// credential — sets one, so a client's reserved key is refused whatever its request carries.
+/// It is the same framework signal the other service crates of this tree read to tell an
+/// in-process call from a client's request, so nothing about the transport is reconstructed
+/// here.
+///
+/// The allowance is on the PATH and not on which key is named: this service cannot tell which
+/// service is calling, so a service that takes tags from its own caller and forwards them has
+/// to drop the reserved ones itself.
+#[must_use]
+pub fn tag_key_origin(ctx: &::smithy_server_runtime::OperationContext<'_>) -> TagKeyOrigin {
+    match ctx
+        .parts()
+        .extensions
+        .get::<::smithy_server_runtime::CallbackRecursionDepth>()
+    {
+        Some(_) => TagKeyOrigin::Service,
+        None => TagKeyOrigin::Caller,
+    }
+}
+
+/// Refuse the `Tags` list a CREATE carries: everything [`super::check_tags`] refuses for a
+/// stored tag list, plus the reserved-prefix rule for a list a caller composed
+/// ([`check_reserved_tag_namespace`]).
+///
+/// The one check every call that takes a tag list for the resource IT creates applies, so no
+/// two of them come to read the rule differently.
+pub fn check_created_tags(tags: &[Tag], origin: TagKeyOrigin) -> Result<(), String> {
     super::check_tags(tags)?;
+    check_reserved_tag_namespace(tags, origin)
+}
+
+/// Refuse a tag list from `origin` that names a key or value under one of
+/// [`RESERVED_TAG_PREFIXES`].
+///
+/// The rule `Tag$Key` and `Tag$Value` publish — "can't be prefixed with `aws:` or `rds:`" —
+/// binds a CALLER on every call that carries a tag, the `Tags` of a create as much as a tag
+/// write: AWS refuses the whole request, so neither the resource nor one legal tag of the
+/// same batch is left behind. The tags in those namespaces still EXIST on resources of this
+/// service, written from inside AWS itself through no public API at all — which is how a
+/// resource a CloudFormation stack provisioned carries the records that service keeps about
+/// everything it manages — so the reservation is a rule about WHO names the key, which is what
+/// `origin` carries ([`tag_key_origin`]).
+pub fn check_reserved_tag_namespace(tags: &[Tag], origin: TagKeyOrigin) -> Result<(), String> {
+    if origin == TagKeyOrigin::Service {
+        return Ok(());
+    }
     for tag in tags {
         if let Some(key) = &tag.key {
             check_tag_prefix(TAG_KEYS, key)?;

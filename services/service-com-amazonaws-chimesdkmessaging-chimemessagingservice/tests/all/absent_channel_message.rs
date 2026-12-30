@@ -7,15 +7,18 @@
 //! holds nothing for is refused with the service's one access refusal — the modelled
 //! `ForbiddenException`, HTTP 403, `Code` `Forbidden`, `x-amzn-errortype`
 //! `ForbiddenException`, carrying the sentence every refusal of this service carries — on
-//! every operation that addresses a message, whatever its own error list declares, so a
-//! caller learns nothing about a message it was not shown; and resolving
+//! every operation that REPORTS such a message or rewrites it, whatever its own error list
+//! declares, so a caller learns nothing about a message it was not shown; and resolving
 //! the CHANNEL stays an access decision too, so a channel the service will not resolve for
 //! this caller is refused the same way whether or not the message it names exists.
 //! `smithy_query(query="operation", operation="GetChannelMessage")` is where that error
 //! list comes from: `GetChannelMessage` is the one message operation that declares
 //! `NotFoundException` (HTTP 404) at all, and this service keeps that error for the
 //! sub-resources whose absence it DOES report (`DescribeChannelMembership`,
-//! `DescribeChannelBan`, `DescribeChannelModerator`).
+//! `DescribeChannelBan`, `DescribeChannelModerator`). The DELETION of such a message is the
+//! operation this rule does not reach: it asks for a state an absent message already
+//! satisfies, so it is served rather than refused — see
+//! `channel_message_deletion_roles.rs`.
 //!
 //! Every case drives real HTTP through the production router — restJson1 both ways — and
 //! the tables span what the rule generalises over: the `MessageId` form (every shape the
@@ -307,9 +310,12 @@ async fn the_absence_of_a_message_is_reported_only_where_the_model_declares_it()
     // id that exists as well as one that does not.
     let banning_kept = seed_message(&emulator, &banning, "absent-banning-msg").await;
 
-    // The sibling operations that address a message by the SAME `MessageId`: whichever gate
-    // of theirs is reached first, an absent message is the service's one access refusal
-    // there too — the same verdict `GetChannelMessage` gives for it.
+    // The sibling operations that REPORT a message or rewrite one by the SAME `MessageId`:
+    // whichever gate of theirs is reached first, an absent message is the service's one access
+    // refusal there too — the same verdict `GetChannelMessage` gives for it. The DELETION is
+    // not among them: what it asks for is that the channel hold no message under the id, which
+    // for an absent one already stands, so it is SERVED rather than refused
+    // (`channel_message_deletion_roles.rs` is the suite that spans that rule).
     let absent_id = "no-such-message";
     let no_404: Vec<(&str, &str, String, Option<Value>)> = vec![
         (
@@ -337,16 +343,6 @@ async fn the_absence_of_a_message_is_reported_only_where_the_model_declares_it()
             "POST",
             format!(
                 "/channels/{}/messages/{}?operation=redact",
-                encode(&channel),
-                encode(absent_id)
-            ),
-            None,
-        ),
-        (
-            "DeleteChannelMessage",
-            "DELETE",
-            format!(
-                "/channels/{}/messages/{}",
                 encode(&channel),
                 encode(absent_id)
             ),

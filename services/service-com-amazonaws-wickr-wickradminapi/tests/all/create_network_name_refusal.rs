@@ -151,9 +151,10 @@ async fn listed_network_ids(router: &MultiServiceRouter, case: &str) -> Vec<Stri
 /// The rows differ along what the rule generalises over: the length of the name (each end
 /// of the window the member documentation's "between 1 and 20 characters" bounds above,
 /// one past each end, and well past the long end), the class of a character the name is
-/// built from (punctuation, a symbol, a control character, a pictograph), where a space
-/// sits, and the script the name is written in. `^[\S\s]*$` refuses none of them, so every
-/// row reaches the handler and is decided by the name rule alone.
+/// built from (a symbol, a control character, a pictograph, punctuation the recorded wire
+/// does not show accepted), where a space sits, and the script the name is written in.
+/// `^[\S\s]*$` refuses none of them, so every row reaches the handler and is decided by the
+/// name rule alone.
 fn refused_network_names() -> Vec<(&'static str, String)> {
     vec![
         // The two lengths the recorded wire fixes, written as LITERALS so no change to
@@ -173,7 +174,6 @@ fn refused_network_names() -> Vec<(&'static str, String)> {
             "one past the longest name in multi-byte characters",
             "ü".repeat(NETWORK_NAME_MAX_CHARS + 1),
         ),
-        ("a dot", "demo.net".to_string()),
         ("a colon", "demo:net".to_string()),
         ("a plus sign", "demo+net".to_string()),
         ("a currency symbol", "demo€net".to_string()),
@@ -318,6 +318,13 @@ async fn a_refused_create_consumes_no_network_id() {
         ("the shortest name", "a".repeat(NETWORK_NAME_MIN_CHARS)),
         ("the longest name", "n".repeat(NETWORK_NAME_MAX_CHARS)),
         ("letters, digits and separators", "demo net-1_0".to_string()),
+        // RECORDED: the wire creates a 20-character name carrying a period beside letters,
+        // digits and a space, so ordinary name punctuation is accepted.
+        ("a period", "demo.net".to_string()),
+        (
+            "the longest name with a period and a space",
+            "Probe Net 1.0 abcdef".to_string(),
+        ),
         ("a letter outside ASCII", "démo-net".to_string()),
     ];
     let mut minted: Vec<String> = Vec::new();

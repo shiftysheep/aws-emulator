@@ -177,7 +177,8 @@ fn id_of(size: &str, token: Option<&str>) -> String {
 ///
 /// SOURCE: the memory-optimized bundle ids a recorded `GetBundles` answer reports,
 /// in the order it reports them — after the general-purpose family's columns, its
-/// dual-stack Linux/Unix column first and then its dual-stack Windows column.
+/// dual-stack Linux/Unix column first, then its dual-stack Windows column, then its
+/// IPv6-only Linux/Unix column.
 const MEMORY_OPTIMIZED_IDS: &[&str] = &[
     "m_large_1_0",
     "m_xlarge_1_0",
@@ -193,6 +194,13 @@ const MEMORY_OPTIMIZED_IDS: &[&str] = &[
     "m_8xlarge_win_1_0",
     "m_12xlarge_win_1_0",
     "m_16xlarge_win_1_0",
+    "m_large_ipv6_1_0",
+    "m_xlarge_ipv6_1_0",
+    "m_2xlarge_ipv6_1_0",
+    "m_4xlarge_ipv6_1_0",
+    "m_8xlarge_ipv6_1_0",
+    "m_12xlarge_ipv6_1_0",
+    "m_16xlarge_ipv6_1_0",
 ];
 
 /// Every bundle the paged walk reports, in page order.

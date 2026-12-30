@@ -255,5 +255,9 @@ pub fn validate_resource_identifiers(resource: &Resource) -> Result<(), String> 
     // ... and every catalog identifier of it is held to the SIZE the service admits for one
     // ([`super::catalog_id_size`]), which is the other rule the model's own constraints
     // cannot express.
-    validate_catalog_identifier_sizes(resource)
+    validate_catalog_identifier_sizes(resource)?;
+    // ... and an identifier the service does read has to name an ACCOUNT, because that is what
+    // identifies a Data Catalog ([`super::catalog_account_ids`]). Weighed AFTER the size, so a
+    // value past the limit draws the sentence naming that limit.
+    validate_resource_catalog_accounts(resource)
 }

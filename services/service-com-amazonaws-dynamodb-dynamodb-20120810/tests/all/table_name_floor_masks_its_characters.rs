@@ -2,18 +2,16 @@
 
 //! WHICH rules of the table-NAME form a refusal states for a name that is too SHORT.
 //!
-//! RULE: a member contributes ONE violation to a refusal, however many of its rules the value
-//! it carried is outside of — so a name below the form's length floor is reported by that
-//! floor and NOT by the form's expression as well, even where the characters it is spelled
-//! with are outside that expression too, and the envelope counts one violation for the name
-//! beside one for every other member the same request broke. A name the floor ADMITS that is
-//! spelled with an excluded character is reported by the expression, which is then the first
-//! rule of the form it breaks; and the envelope counts exactly as many violations as the
-//! message states sentences.
+//! RULE: a refusal raised AHEAD of the handler states EVERY rule of the table-NAME form the
+//! value it carried is outside of — the form is the whole shape the value has to have, so a
+//! name below the length floor whose characters the expression excludes too earns a clause for
+//! each, counted as the two findings they are beside one for every other member the same
+//! request broke. A name that breaks ONE rule of the form earns that one; and the envelope
+//! counts exactly as many violations as the message states sentences.
 //!
-//! It is the rule the handler's OWN resolution of the name follows as well
-//! ([`the_keyed_read_states_the_first_rule_of_the_form_and_nothing_else`]): the length bounds
-//! before the characters, whichever layer answered.
+//! The handler's OWN resolution of a KEYED read's name states the FIRST rule of the form
+//! instead ([`the_keyed_read_states_the_first_rule_of_the_form_and_nothing_else`]): one value,
+//! one bound, the length bounds before the characters.
 //!
 //! The form is the one a table name takes — at least 3 and at most 255 characters, all of them
 //! admitted by `[a-zA-Z0-9_.-]` (`smithy_query(query="shape",
@@ -165,7 +163,7 @@ fn sentences(stated: &str) -> usize {
 }
 
 #[tokio::test]
-async fn a_short_name_states_the_floor_alone_ahead_of_the_handler() {
+async fn a_short_name_states_every_rule_it_breaks_ahead_of_the_handler() {
     let router = seeded().await;
 
     for (case, name, outside_the_expression) in names_below_the_floor() {
@@ -184,27 +182,28 @@ async fn a_short_name_states_the_floor_alone_ahead_of_the_handler() {
                 "case {case:?}: expected the floor's requirement {BELOW_THE_FLOOR:?}, got \
                  {stated:?}"
             );
-            // The member is reported ONCE: a name the expression excludes as well as the
-            // floor states nothing of the expression, and a name the expression admits had
-            // nothing of it to state either — one rule, whichever the value broke.
-            assert!(
-                !stated.contains(OUTSIDE_THE_PATTERN),
-                "case {case:?}: the member contributes one violation, so the expression's \
-                 clause must not be stated beside the floor's (outside the expression: \
-                 {outside_the_expression}), got {stated:?}"
+            // EVERY rule of the form the name broke is stated: a name the expression excludes
+            // as well as the floor earns the expression's clause beside the floor's, and a
+            // name the expression admits had nothing of it to state.
+            assert_eq!(
+                stated.contains(OUTSIDE_THE_PATTERN),
+                outside_the_expression,
+                "case {case:?}: the form states every rule the name broke (outside the \
+                 expression: {outside_the_expression}), got {stated:?}"
             );
-            // The name's one clause and the enumerated member's, counted together: the
-            // refusal reports every member the request broke, each once.
+            // The name's clauses and the enumerated member's, counted together: the
+            // refusal reports every member the request broke, by every rule it broke.
             assert!(
                 stated.contains(&capacity_clause()),
                 "case {case:?}: expected the other member's clause counted beside the name's, \
                  got {stated:?}"
             );
+            let expected_count = 2 + usize::from(outside_the_expression);
             assert_eq!(
                 counted(&stated),
-                2,
-                "case {case:?}: expected two violations, the name's and the enumerated \
-                 member's, got {stated:?}"
+                expected_count,
+                "case {case:?}: expected {expected_count} violations, the name's and the \
+                 enumerated member's, got {stated:?}"
             );
             assert_eq!(
                 counted(&stated),
@@ -263,16 +262,16 @@ async fn a_name_the_floor_admits_keeps_the_clause_its_characters_earn() {
 }
 
 #[tokio::test]
-async fn the_name_of_no_characters_earns_the_floor_alone() {
+async fn the_name_of_no_characters_earns_the_floor_and_the_expression() {
     let router = seeded().await;
 
     // The empty name: the expression admits one or more characters, so it is outside the
-    // expression as well as below the floor, and the refusal still reports the member once —
-    // by the floor, the first rule of the form it breaks. The request states no value for the
-    // member the input requires beside the name, which is the refusal that reports the form
-    // over a value the member's own minimum turns down
-    // (`tests/all/empty_table_name_names_no_table.rs` pins that whole message); what is read
-    // back here is that ONE of the form's rules is stated and that the envelope counts it.
+    // expression as well as below the floor, and a refusal raised ahead of the handler states
+    // both rules. The request states no value for the member the input requires beside the
+    // name, which is the refusal that reports the form over a value the member's own minimum
+    // turns down (`tests/all/empty_table_name_names_no_table.rs` pins that whole message);
+    // what is read back here is WHICH of the form's rules are stated and that the envelope
+    // counts them.
     let (status, body) = call(
         &router,
         "GetItem",
@@ -291,9 +290,9 @@ async fn the_name_of_no_characters_earns_the_floor_alone() {
          {stated:?}"
     );
     assert!(
-        !stated.contains(OUTSIDE_THE_PATTERN),
-        "case \"the empty name\": the member contributes one violation, so the expression's \
-         clause must not be stated beside the floor's, got {stated:?}"
+        stated.contains(&clause("", OUTSIDE_THE_PATTERN)),
+        "case \"the empty name\": the expression admits one or more characters, so its clause \
+         is stated beside the floor's, got {stated:?}"
     );
     assert!(
         stated.contains(&capacity_clause()),

@@ -1891,6 +1891,14 @@ impl Provisioner {
             Self::EksIdentityProviderConfig => {
                 Ok(update_eks_identity_provider_config(resource, declared))
             }
+            // "Updates an existing capability" — `UpdateCapability` takes the role the
+            // capability acts through, the configuration of its own kind and the delete
+            // propagation policy, so each of those reaches the capability Amazon EKS already
+            // holds and the capability keeps its name, its ARN and the Kubernetes resources
+            // that service installed for it. Its tags travel separately ([`Self::retag`]), and
+            // a change to anything else asks for a different capability
+            // ([`eks_capabilities::update_eks_capability`]).
+            Self::EksCapability => update_eks_capability(ctx, region, resource, declared).await,
             // A Kinesis resource policy is stored by `PutResourcePolicy` whether or not the
             // resource already carries one — an attach "replaces whatever policy the resource
             // carried" — so that one call is this type's update as well as its create, and a
@@ -2190,6 +2198,17 @@ impl Provisioner {
             // ([`eks_identity_provider_config::retag_eks_identity_provider_config`]).
             Self::EksIdentityProviderConfig => {
                 Box::pin(retag_eks_identity_provider_config(
+                    ctx, region, resource, declared, propagated,
+                ))
+                .await
+            }
+            // A capability's tags are the same two calls over the ARN Amazon EKS minted for
+            // it: `CreateCapability`'s `tags` map applies to the capability that call creates
+            // and to no capability that already exists, and `UpdateCapability` carries no tag
+            // member at all — so this is where the set it is to end up carrying is reconciled
+            // ([`eks_capabilities::retag_eks_capability`]).
+            Self::EksCapability => {
+                Box::pin(retag_eks_capability(
                     ctx, region, resource, declared, propagated,
                 ))
                 .await

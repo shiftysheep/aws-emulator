@@ -9,18 +9,20 @@
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
 //! DeletePublicKey")`, over an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and
 //! no `@length`) — so one code and one status carry TWO sentences and the submitted value chooses
-//! between them. ONE thing says a public key was never issued the value: it CLAIMS a namespace of
+//! between them. TWO things say a public key was never issued the value: it CLAIMS a namespace of
 //! this service's LETTER mint that a public key does not own — another kind's namespace letter, at
 //! any width, or the public key's own letter over a body of a width no identifier is issued at —
-//! which is the identifier the route
+//! or this account really HOLDS another kind's record under it, which NAMES that record; either is
+//! the identifier the route
 //! reports it cannot READ. EVERY other value is carried
 //! through to the STORE, and the key the account holds none under is the key reported ABSENT,
 //! because WHICH identifier of a form this kind IS issued in was ever issued is a property of the
 //! store, and a value under a namespaced label,
 //! under a letter no kind of this
 //! service issues an identifier under, written as the UUID the kinds keyed OUTSIDE that mint carry
-//! their identifier in, or outside every form this service issues an identifier in
-//! claims no namespace of that mint for a route to read.
+//! their identifier in that no record answers to, or outside every form this service issues an
+//! identifier in
+//! claims no namespace of that mint for a route to read and names no record of another kind.
 //!
 //! The rows span what the rule generalises over — the FORM the submitted value is written in,
 //! across every namespace and mint this service issues an identifier in: a live distribution id
@@ -129,13 +131,14 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
             UNREADABLE_IDENTIFIER,
         ),
         // A live record of a kind keyed OUTSIDE that mint: a key group's id is drawn as a UUID,
-        // which claims no namespace of the letter mint a public key is issued under — so the route
-        // reads nothing in it against a key, resolves it against the key store and reports the key
-        // that is ABSENT, whatever record this account holds under it.
+        // which claims no namespace of the letter mint a public key is issued under — so nothing in
+        // the way it is written rules a key out, and what does is the RECORD: the value NAMES the
+        // group this account holds under it, so no public key was ever issued it and the route
+        // reports the identifier it cannot read.
         (
             "a live key group id, drawn as a UUID".to_string(),
             group_id,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         // The other two namespaces of the LETTER mint, at the width an identifier is issued at:
         // the value is written as that kind's identifier whether or not a record answers to it.

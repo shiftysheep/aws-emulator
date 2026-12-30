@@ -2167,7 +2167,10 @@ pub fn render_static_map(palette: &Palette, view: &StaticMapView) -> Vec<u8> {
     );
     canvas.vline(right, i64::from(inset), bottom, palette.graticule.rgba());
 
-    canvas.to_jpeg()
+    // A static map is served as a PNG, whose IHDR carries the pixel size the
+    // request asked for; `crate::state::static_maps` announces the same media
+    // type.
+    canvas.to_png()
 }
 
 /// How many place candidates there are per axis of the frame.

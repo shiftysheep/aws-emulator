@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateHubContentPresignedUrls
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateHubContentPresignedUrls`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateHubContentPresignedUrls::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: hands out one time-limited download URL per ARTIFACT of the hub content
+//! version the request addresses — the files that content's own document declares
+//! ([`crate::state::hub_content_artifacts`]), each pre-signed for the window the model
+//! publishes and carrying the local path a download writes it to — paged by `MaxResults` and
+//! `NextToken` through this service's one pagination walk. A hub the account does not hold, a
+//! content name the hub holds nothing under and a version it does not hold are each refused
+//! with `ResourceNotFound`, the class this service is recorded answering for absent hub
+//! content; gated content (a document declaring its end-user
+//! licence agreement) serves nothing to a request that did not accept that agreement, and an
+//! `ExpectedS3Url` the content's files are not published under refuses the call rather than
+//! answering from another location. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -85,6 +87,14 @@
 //! * `NextToken` (NextToken, len 0..8192, pattern .*) — A token for pagination. If present,
 //!   indicates that more presigned URLs are available. Use this token in a subsequent request
 //!   to retrieve additional URLs.
+//!
+//! ## Errors
+//!
+//! * `ResourceNotFound` (HTTP 400) — widened in through `extra_errors` (see below): this
+//!   operation's own `errors` list is empty
+//!   (`smithy_query(query="operation",operation="CreateHubContentPresignedUrls")`), while the
+//!   SERVICE models the shape and every other operation of the hub family is recorded stating
+//!   an absent hub or hub content with it.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -100,9 +110,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-sagemaker-sagemaker.jso
 // here — hence the `CreateHubContentPresignedUrlsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.sagemaker#CreateHubContentPresignedUrls")]
+//
+// `ResourceNotFound` is widened in through `extra_errors`: this operation's own error list is
+// empty, while the SERVICE models the shape and the rest of the hub family is recorded stating
+// an absent hub or hub content with it (`DescribeHubContent`, `DeleteHubContentReference`,
+// whose recorded refusal is `ResourceNotFound` carrying
+// `crate::state::hub_content_not_found`'s sentence). A caller addressing content that is not
+// there is told exactly that, in the one class this service states the fact in, rather than
+// being answered a refusal of the request itself.
+#[smithy_macros::operation_error(
+    "com.amazonaws.sagemaker#CreateHubContentPresignedUrls",
+    extra_errors = ["ResourceNotFound"]
+)]
 #[derive(Debug)]
 pub enum CreateHubContentPresignedUrlsErrorModeled {
+    ResourceNotFound(ResourceNotFound),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -156,18 +178,146 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateHubContentPresignedUrls` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateHubContentPresignedUrlsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateHubContentPresignedUrls"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `HubName` is a `HubNameOrArn`, so either form addresses the same hub, and
+        // `HubContentType` is a modelled enum, so a value outside its set is refused before
+        // this handler runs.
+        let hub_name = crate::state::name_from_arn_or_name(&input.hub_name).to_string();
+
+        let (content, settled) = {
+            let mut store = state.lock();
+            // The one write this reporting call makes: the `Importing` -> `Available`
+            // transition the clock already owed every stored version, which was due at its
+            // stored instant whether or not anybody asked for a URL — so a reader of the
+            // content and this call cannot disagree about which versions the hub holds.
+            let settled = store.settle_hub_contents(::std::time::SystemTime::now());
+
+            // The hub has to hold the content: there is nothing to hand out URLs for
+            // otherwise. The hub Amazon Web Services publishes its catalogue in is the one
+            // hub no account holds a record of — "For public content, use SageMakerPublicHub"
+            // (`HubName`'s own doc) — so a request naming it addresses the published
+            // catalogue's own entries rather than a hub of this account.
+            if !crate::state::is_public_hub(&hub_name) && !store.hubs.contains_key(&hub_name) {
+                return Err(CreateHubContentPresignedUrlsErrorModeled::ResourceNotFound(
+                    ResourceNotFound {
+                        message: Some(crate::state::hub_not_found(&hub_name)),
+                    },
+                )
+                .into());
+            }
+
+            // `HubContentVersion` is optional: "If not specified, the latest version is
+            // used." The store keys a content's versions by their parsed components
+            // ascending, so the last of them is the latest.
+            let versions = store.hub_content_versions(
+                &hub_name,
+                &input.hub_content_type,
+                &input.hub_content_name,
+            );
+            let content = match input.hub_content_version.as_deref() {
+                Some(requested) => versions
+                    .iter()
+                    .find(|content| content.version == requested)
+                    .copied(),
+                None => versions.last().copied(),
+            }
+            .cloned();
+            (content, settled)
+        };
+        let content = content.ok_or_else(|| {
+            CreateHubContentPresignedUrlsErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::hub_content_not_found(
+                    &input.hub_content_name,
+                )),
+            })
+        })?;
+
+        // The files this content version HAS, read off the record the write left behind.
+        let artifacts = crate::state::hub_content_artifacts(&content);
+
+        // Gated content — one whose document declares the end-user licence agreement its
+        // artifacts are subject to — hands out nothing until the request acknowledges that
+        // agreement (`AccessConfig.AcceptEula`).
+        let accepted_eula = input
+            .access_config
+            .as_ref()
+            .and_then(|access| access.accept_eula)
+            .unwrap_or(false);
+        if crate::state::hub_content_is_gated(&content.document) && !accepted_eula {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::hub_content_eula_not_accepted(&content.name),
+            ));
+        }
+
+        // `ExpectedS3Url` states where the caller expects the content's files to be published,
+        // so a content published somewhere else is refused rather than downloaded from a
+        // location the caller did not expect.
+        if let Some(expected) = input
+            .access_config
+            .as_ref()
+            .and_then(|access| access.expected_s3_url.as_deref())
+            .filter(|expected| !expected.is_empty())
+        {
+            if let Some(outside) = artifacts
+                .iter()
+                .find(|artifact| !artifact.location.starts_with(expected))
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::hub_content_artifact_outside_expected_url(
+                        expected,
+                        &outside.location,
+                    ),
+                ));
+            }
+        }
+
+        // One page of the content's artifacts, through the one pagination walk every
+        // paginated answer of this service is cut with: the boundary names the file the page
+        // stopped at, so walking the token reports every file exactly once whatever page size
+        // the caller asked for, and a token this service did not issue for this content is
+        // refused rather than answered from an arbitrary position.
+        let locations: Vec<&str> = artifacts
+            .iter()
+            .map(|artifact| artifact.location.as_str())
+            .collect();
+        let (page, next_token) = crate::state::name_page(
+            &locations,
+            input.max_results,
+            input.next_token.as_deref(),
+            crate::state::DEFAULT_PRESIGNED_URL_PAGE_SIZE,
+        )
+        .ok_or_else(|| {
+            crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+        })?;
+
+        // Each file on the page as the caller downloads it: the pre-signed address of the
+        // location the content declares, and the local path that file is written to.
+        let authorized_url_configs = page
+            .iter()
+            .filter_map(|location| {
+                artifacts
+                    .iter()
+                    .find(|artifact| artifact.location == *location)
+            })
+            .map(|artifact| AuthorizedUrl {
+                url: Some(crate::state::hub_content_artifact_url(
+                    ctx,
+                    &artifact.location,
+                )),
+                local_path: Some(artifact.local_path.clone()),
+            })
+            .collect();
+
+        for arn in settled {
+            // Each transition is a state change, so it leaves the same record a write does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &arn, ctx);
+        }
+        Ok(CreateHubContentPresignedUrlsOutput {
+            authorized_url_configs,
+            next_token,
+        })
     }
 }

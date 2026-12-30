@@ -428,10 +428,7 @@ pub(crate) fn pods(
 
 #[test]
 fn a_services_endpoints_are_the_addresses_of_the_pods_it_selects() {
-    std::thread::Builder::new()
-        .name("eks-service-endpoints".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-service-endpoints", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -867,8 +864,5 @@ fn a_services_endpoints_are_the_addresses_of_the_pods_it_selects() {
                 gone.status, 404,
                 "the endpoints of a deleted Service are gone with it, got {gone:?}"
             );
-        })
-        .expect("spawn the eks-service-endpoints thread")
-        .join()
-        .expect("the eks-service-endpoints thread");
+    });
 }

@@ -208,6 +208,19 @@ pub enum VariantRule {
     Equals { key: String, value: String },
     /// The context holds `key` with one of `values`.
     OneOf { key: String, values: Vec<String> },
+    /// The context holds `key` and its value BEGINS with `value`.
+    StartsWith { key: String, value: String },
+    /// The context holds `key` and its value ENDS with `value`.
+    EndsWith { key: String, value: String },
+    /// The context holds `key` and its value CARRIES `value` somewhere in it.
+    Contains { key: String, value: String },
+    /// The context holds `key`, its value is a number, and that number stands in `relation`
+    /// to `value`. A value that is not a number does not match, whatever the relation.
+    Compared {
+        key: String,
+        value: f64,
+        relation: Relation,
+    },
     /// The context holds `key` at all, whatever its value.
     Exists { key: String },
     /// Every nested rule matches. An empty list matches every context.
@@ -216,6 +229,31 @@ pub enum VariantRule {
     Any(Vec<VariantRule>),
     /// The nested rule does not match — including because the key it reads is absent.
     Not(Box<VariantRule>),
+}
+
+/// How a NUMERIC comparison stands ([`VariantRule::Compared`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relation {
+    /// Greater than the value compared against.
+    Greater,
+    /// Greater than or equal to it.
+    GreaterOrEqual,
+    /// Less than it.
+    Less,
+    /// Less than or equal to it.
+    LessOrEqual,
+}
+
+impl Relation {
+    /// Whether `held` stands in this relation to `value`.
+    fn holds(self, held: f64, value: f64) -> bool {
+        match self {
+            Self::Greater => held > value,
+            Self::GreaterOrEqual => held >= value,
+            Self::Less => held < value,
+            Self::LessOrEqual => held <= value,
+        }
+    }
 }
 
 impl VariantRule {
@@ -270,6 +308,24 @@ impl VariantRule {
             Self::OneOf { key, values } => context
                 .get(key)
                 .is_some_and(|held| values.iter().any(|value| value == held)),
+            Self::StartsWith { key, value } => context
+                .get(key)
+                .is_some_and(|held| held.starts_with(value.as_str())),
+            Self::EndsWith { key, value } => context
+                .get(key)
+                .is_some_and(|held| held.ends_with(value.as_str())),
+            Self::Contains { key, value } => context
+                .get(key)
+                .is_some_and(|held| held.contains(value.as_str())),
+            Self::Compared {
+                key,
+                value,
+                relation,
+            } => context.get(key).is_some_and(|held| {
+                held.trim()
+                    .parse::<f64>()
+                    .is_ok_and(|held| relation.holds(held, *value))
+            }),
             Self::Exists { key } => context.contains_key(key),
             Self::All(rules) => {
                 budget > 0

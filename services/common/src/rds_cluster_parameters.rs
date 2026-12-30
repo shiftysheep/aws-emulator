@@ -462,6 +462,21 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
                       commits when it is violated.",
     },
     ClusterParameterSpec {
+        // Which generation of the engine's query planner a cluster runs. The published domain
+        // is the three generations it ships, written as the release numbers the planner itself
+        // carries, which is why the published data type is `float` and not an enumeration of
+        // words.
+        name: "planner_version",
+        apply_type: APPLY_TYPE_DYNAMIC,
+        data_type: "float",
+        allowed_values: "1.0,2.0,3.0",
+        default_value: "3.0",
+        publishes_default: true,
+        is_modifiable: true,
+        minimum_engine_version: "8.0.0",
+        description: "Planner version to execute the query",
+    },
+    ClusterParameterSpec {
         name: "profiler",
         apply_type: APPLY_TYPE_DYNAMIC,
         data_type: "string",
@@ -470,7 +485,7 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         publishes_default: true,
         is_modifiable: true,
         minimum_engine_version: "4.0.0",
-        description: "Enables database profiler.",
+        description: "Enables profiling for slow operations",
     },
     ClusterParameterSpec {
         name: "profiler_sampling_rate",
@@ -481,7 +496,7 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         publishes_default: true,
         is_modifiable: true,
         minimum_engine_version: "4.0.0",
-        description: "Fraction of slow operations that should be profiled or logged.",
+        description: "Sampling rate for logged operations",
     },
     ClusterParameterSpec {
         name: "profiler_threshold_ms",

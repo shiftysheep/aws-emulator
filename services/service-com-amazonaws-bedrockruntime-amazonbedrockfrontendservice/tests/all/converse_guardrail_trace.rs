@@ -104,10 +104,15 @@ fn publish(engine: &engine::InMemoryEngine, policies: GuardrailPolicies) {
 
 /// The `Converse` request body: one user turn, and the guardrail configuration a row
 /// asks for.
+///
+/// The generation ceiling is GENEROUS: what these rows are about is the guardrail, so the
+/// whole completion has to fit inside the ceiling rather than run into it — a turn
+/// generation ran into the ceiling of stops on that ceiling instead of on the reason the
+/// guardrail gave it.
 fn converse_body(prompt: &str, guardrail: Option<Value>) -> Value {
     let mut body = json!({
         "messages": [{ "role": "user", "content": [{ "text": prompt }] }],
-        "inferenceConfig": { "maxTokens": 20, "temperature": 0.0 },
+        "inferenceConfig": { "maxTokens": 512, "temperature": 0.0 },
     });
     if let Some(guardrail) = guardrail {
         body["guardrailConfig"] = guardrail;

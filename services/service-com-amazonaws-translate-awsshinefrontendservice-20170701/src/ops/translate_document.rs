@@ -10,10 +10,12 @@
 //!
 //! As in `TranslateText`, the text of each of the document's own text nodes is
 //! translated word by word out of this service's bilingual lexicons and the
-//! terms of the custom terminology the request named; a word neither of them
-//! holds is carried through as it was written, and a pair this service cannot
-//! translate is refused with the modelled `UnsupportedLanguagePairException`
-//! (HTTP 400) naming that pair rather
+//! terms of the custom terminology the request named; a word written in another
+//! form of a lexicon's headword — an inflection, or one of the words English
+//! derives from a headword — is answered through that headword, so an answered
+//! text node is in the target language throughout, and a pair this service
+//! cannot translate is refused with the modelled
+//! `UnsupportedLanguagePairException` (HTTP 400) naming that pair rather
 //! than with the document that was sent. Everything around that is real: the
 //! markup comes back exactly as it arrived, which of its text the document
 //! asked to keep verbatim (`translate="no"`) is honoured, and the resolved

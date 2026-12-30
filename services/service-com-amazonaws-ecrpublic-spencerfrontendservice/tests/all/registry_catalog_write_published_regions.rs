@@ -16,7 +16,7 @@
 //! them.
 //!
 //! The sibling suite in `registry_catalog_write_regions.rs` drives the same rule through the
-//! crate's `serves_region`, so it follows that function wherever it goes. This table is
+//! crate's `performs_in_region`, so it follows that function wherever it goes. This table is
 //! written out by hand instead: the one Region AWS performs this control action in
 //! (`us-east-1`), the other Region AWS publishes an `api.ecr-public` endpoint in
 //! (`us-west-2`, `smithy_query(query="service_info")` — reachable for every other operation,

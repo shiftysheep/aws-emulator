@@ -14,7 +14,7 @@
 //!   type, in that order;
 //! * the catalog is walked in a stable order in which, within one term and
 //!   scope, offerings run in lexicographic payment-option order; and the search
-//!   answers with a resumable cursor whenever it returned anything.
+//!   answers with a resumable cursor whenever the page it served came back full.
 //!
 //! Everything goes through the same `MultiServiceRouter` the emulator boots, so
 //! what is pinned is the HTTP behaviour. The harness (`Emulator`, `text`) is the
@@ -327,9 +327,9 @@ async fn catalog_rows_run_in_lexicographic_payment_option_order() {
     );
 }
 
-/// The offerings search answers with a resumable cursor: it carries one while
-/// matches remain past the page it served, resuming it loses and repeats
-/// nothing, and the walk ends on the page with no more results to return.
+/// The offerings search answers with a resumable cursor: it carries one
+/// whenever the page it served came back full, resuming it loses and repeats
+/// nothing, and the walk ends on the first page that came back short.
 #[tokio::test]
 async fn the_offerings_search_answers_with_a_resumable_cursor() {
     let emulator = Emulator::new();
@@ -421,27 +421,28 @@ async fn the_offerings_search_answers_with_a_resumable_cursor() {
             expected.len(),
             catalog.len()
         );
-        // A cursor comes back only while matches remain past the page served,
-        // so the walk is exactly the pages its matches fill.
+        // The cursor comes from the page SERVED: a full page is resumable and a
+        // short one ends the walk, so a walk is the full pages its matches fill
+        // plus the short answer that ends it.
         let page_size = if max_results > 0 {
             usize::try_from(max_results).unwrap_or(1)
         } else {
             state::DEFAULT_OFFERINGS_PAGE_SIZE
         };
-        let expected_pages = expected.len().div_ceil(page_size).max(1);
+        let expected_pages = expected.len() / page_size + 1;
         let first = pages.first().expect("a walk answers at least one page");
         assert_eq!(
             first.1.is_some(),
-            expected_pages > 1,
-            "case {case:?}: a first answer carries the cursor to resume at only while matches \
-             remain past its page ({} matches at {page_size} a page), got {:?}",
+            expected.len() >= page_size,
+            "case {case:?}: a first answer carries the cursor to resume at exactly when its page \
+             came back full ({} matches at {page_size} a page), got {:?}",
             expected.len(),
             first.1
         );
         assert_eq!(
             pages.len(),
             expected_pages,
-            "case {case:?}: a walk that ends on the page exhausting its {} matches takes \
+            "case {case:?}: a walk that ends on the first short page of its {} matches takes \
              {expected_pages} calls at {page_size} a page, got {}",
             expected.len(),
             pages.len()

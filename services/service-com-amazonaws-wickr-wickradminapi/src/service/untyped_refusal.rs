@@ -26,25 +26,25 @@
 //!
 //! # What it reaches, and what it deliberately does not
 //!
-//! One operation's one refusal at a time: [`UntypedRefusalOperation`] is built for the STATUS
-//! that operation's untyped refusal carries, and is put in front of that operation alone
-//! ([`crate::service`]). Every other answer of that operation — a success, a refusal of
-//! another class — and every answer of every other operation keeps the shape its renderer
-//! named it with.
+//! One operation's one refusal at a time: [`untyped`] is applied to the STATUS that
+//! operation's untyped refusal carries, for the one operation the service fronts with it
+//! ([`crate::service`], through [`crate::service::finished_answer`]). Every other answer of
+//! that operation — a success, a refusal of another class — and every answer of every other
+//! operation keeps the shape its renderer named it with.
 //!
 //! Nothing here decides WHICH refusals a service names: each is a fact of this API's wire,
 //! stated once beside the status it carries
-//! ([`crate::service::untyped_bot_refusal`], [`crate::service::untyped_security_group_refusal`]).
+//! ([`crate::service::untyped_bot_refusal`], [`crate::service::untyped_security_group_refusal`],
+//! [`crate::service::untyped_tag_refusal`]).
 //!
 //! The status, the sentence, every other member and every other header stay exactly as the
 //! framework rendered them, and the whole success path is untouched. The service's response
 //! envelope is applied LAST, after the discriminator is gone, because its entity tag is a
 //! function of the bytes the client receives.
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use aws_smithy_runtime_api::http::Response as RtResponse;
 use aws_smithy_types::body::SdkBody;
 use serde_json::Value;
-use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 
 /// The response header a `restJson1` client resolves a failure's error shape from, named by
 /// the tree's one home for it.
@@ -114,68 +114,6 @@ pub fn untyped(mut resp: RtResponse, untyped_status: u16) -> RtResponse {
     }
     *resp.body_mut() = SdkBody::from(rewritten);
     resp
-}
-
-/// Serves the modelled operation this service's routing table names for the request exactly
-/// as the framework would, reports the one refusal of it that names no error shape untyped,
-/// and answers the result in this service's response envelope.
-///
-/// It owns no operation and no routing of its own: the one it delegates to is the one the
-/// generated routing table names for the request, resolved from the `svc` the framework
-/// passes into [`ErasedOperation::run`], so the whole walk — deserialize, validate, handle,
-/// serialize — and every status, code, message and body byte it answers with stay the
-/// framework's. This wrapper owns only whether that one refusal names its shape on the wire.
-#[derive(Debug, Clone, Copy)]
-pub struct UntypedRefusalOperation {
-    /// The status of the one refusal the fronted operation answers untyped. Every other
-    /// status it answers passes through untouched.
-    untyped_status: u16,
-}
-
-impl UntypedRefusalOperation {
-    /// The value a service holds for one operation, carrying the status that operation's
-    /// untyped refusal travels at. A service builds it in its constructor, because
-    /// `Service::override_operation` hands back a borrow of it.
-    #[must_use]
-    pub const fn new(untyped_status: u16) -> Self {
-        Self { untyped_status }
-    }
-}
-
-impl ErasedOperation for UntypedRefusalOperation {
-    fn run<'r>(
-        &'r self,
-        svc: &'r dyn Service,
-        req: &'r RtRequest,
-        ctx: &'r OperationContext<'r>,
-    ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            let definition = svc.definition();
-            let modeled = definition
-                .protocol()
-                .routing_key(req)
-                .ok()
-                .and_then(|key| definition.routing_table().get(key));
-            let answered = match modeled {
-                Some(operation) => untyped(operation.run(svc, req, ctx).await, self.untyped_status),
-                // Unreachable through a `Service::override_operation` that claims a request
-                // only when the routing table holds its key; answered as the framework
-                // answers an unroutable request rather than guessed at.
-                None => definition.routing_error_response(req),
-            };
-            // LAST, over the bytes the client receives: the envelope's entity tag is a
-            // function of the body, so it cannot be computed over one a later step
-            // rewrites.
-            crate::service::response_envelope::enveloped(answered)
-        })
-    }
-
-    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // `None` is "defer to the modelled operation the routing key names" — which is the
-        // operation this wrapper delegates to, so its model-declared schemes decide and
-        // this wrapper cannot weaken them.
-        None
-    }
 }
 
 #[cfg(test)]

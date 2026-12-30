@@ -294,8 +294,10 @@ async fn the_imported_authorization_is_enforced_by_the_deployed_stage() {
             path: "/guarded",
             headers: &[],
             status: 403,
-            // The default body of this response type, which ends at the document it renders.
-            body: "{\"message\":\"Missing Authentication Token\"}",
+            // The default body of this response type as a CREDENTIAL refusal of it is served:
+            // the document its own default template renders, and the single line terminator
+            // that refusal carries past it.
+            body: "{\"message\":\"Missing Authentication Token\"}\n",
         },
         Leg {
             case: "the same method reached with a SigV4 credential",

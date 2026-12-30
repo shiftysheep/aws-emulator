@@ -14,14 +14,26 @@
 //! The suites beside this one bound the WALL CLOCK a transition settles inside
 //! (`lifecycle_poll_loops`, `derived_resource_readiness`: look again every 25 ms until a
 //! generous deadline). They cannot see the quantity this one pins, because a 120 s deadline is
-//! satisfied by a span that costs a 2 s-cadence client sixty reads. What is pinned here is the
-//! READ COUNT: at most [`READS_ALLOWED`] reads, spaced [`CLIENT_POLL_INTERVAL`] apart — far
-//! tighter than the 30 s an SDK waiter leaves between its attempts, so a convergence seen
-//! inside this many reads is one that waiter sees inside as many attempts.
+//! satisfied by a span that costs a 2 s-cadence client sixty reads. What is pinned here is what
+//! the convergence COSTS the client waiting for it, from three sides:
 //!
-//! Nothing here asserts how fast the host runs: the spacing is a client's cadence, the bound
-//! is a count of reads, and each read is a REPORTING call, so the transition it observes is
-//! one the clock already owed.
+//! * the READ COUNT: at most [`READS_ALLOWED`] reads, spaced [`CLIENT_POLL_INTERVAL`] apart —
+//!   far tighter than the 30 s an SDK waiter leaves between its attempts, so a convergence seen
+//!   inside this many reads is one that waiter sees inside as many attempts;
+//! * the WALL CLOCK those reads are spent over ([`CONVERGENCE_BUDGET`], from the create that
+//!   started the transition to the read that observes the terminal status); and
+//! * the WALL CLOCK the control-plane calls AHEAD of the wait cost ([`BRING_UP_BUDGET`]),
+//!   because a client that has to wait for a terminal status is one whose own budget the creates
+//!   before the wait have already been taken from, and one with nothing left never reads at all.
+//!
+//! Each bound is the quantity under test, so each is finite; every other limit here is generous,
+//! and none of them says how fast the host must run — the two wall-clock budgets sit an order of
+//! magnitude above what the emulator spends.
+//!
+//! Nothing here asserts how fast the host runs: the spacing is a client's cadence, the bounds
+//! are a count of reads and two budgets two orders of magnitude above what this emulator spends,
+//! and each read is a REPORTING call, so the transition it observes is one the clock already
+//! owed.
 //!
 //! The rows span what the rule generalises over: a member of a DB cluster and a standalone DB
 //! instance, the graph engine a Neptune client provisions and an Aurora engine family, the
@@ -32,7 +44,7 @@
 //! `smithy_query(query="operation", operation="CreateDBInstance")` for the members a create
 //! carries.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithy_server_runtime::MultiServiceRouter;
 use tokio::time::sleep;
@@ -58,6 +70,27 @@ const CLIENT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// of reads" the rule is stated in. The bound is the quantity under test, so it is the one
 /// limit here that is tight; everything else about the timing is generous.
 const READS_ALLOWED: usize = 3;
+
+/// How long the convergence may take from the create that started it, and how many reads this
+/// suite makes before it gives up.
+///
+/// [`READS_ALLOWED`] bounds what a client SPENDS; this bounds how long it spends it over, which
+/// is what a client that has only seconds of its own budget left actually has. The give-up count
+/// is deliberately LARGER than [`READS_ALLOWED`], so a convergence slower than this budget is
+/// caught by the wall-clock bound itself rather than hidden behind a read count that ran out
+/// first. Generous: the transition is owed about half a second after the create, so a loaded
+/// host has an order of magnitude to spend before either bound is near.
+const CONVERGENCE_BUDGET: Duration = Duration::from_secs(10);
+const READS_BEFORE_GIVING_UP: usize = 12;
+
+/// What the control-plane calls AHEAD of the first read may cost the client: the creates of the
+/// row's cluster and of every member it carries, plus the reads of the cluster's own
+/// convergence where the row waits for it.
+///
+/// Generous for the same reason, and finite because a create path that grew into a client's
+/// provisioning budget would leave it no reads to spend — a client that has to wait for a
+/// terminal status is one whose budget the calls before the wait have already been taken from.
+const BRING_UP_BUDGET: Duration = Duration::from_secs(10);
 
 /// When the members of a row are created, relative to the cluster they join.
 #[derive(Clone, Copy, PartialEq)]
@@ -210,28 +243,50 @@ async fn reported_status(
 }
 
 /// Read `identifier`'s status until it reports [`AVAILABLE`], looking again
-/// [`CLIENT_POLL_INTERVAL`] later and at most [`READS_ALLOWED`] times; the bound being reached
-/// first is the failure, named with the status the last read answered.
+/// [`CLIENT_POLL_INTERVAL`] later: it must do so within [`READS_ALLOWED`] reads AND within
+/// [`CONVERGENCE_BUDGET`] of `created_at`, the instant the create that started the transition
+/// was answered. Either bound being reached first is the failure, named with the status the
+/// last read answered and what that read cost.
 async fn await_available(
     router: &MultiServiceRouter,
     case: &str,
     resource: Resource,
     identifier: &str,
+    created_at: Instant,
 ) {
     let mut last = String::new();
-    for read in 1..=READS_ALLOWED {
+    for read in 1..=READS_BEFORE_GIVING_UP {
         last = reported_status(router, case, resource, identifier).await;
+        let spent = created_at.elapsed();
         if last == AVAILABLE {
+            assert!(
+                spent <= CONVERGENCE_BUDGET,
+                "case {case:?}: {identifier:?} reported {AVAILABLE:?} only {spent:?} after its \
+                 create, past the {CONVERGENCE_BUDGET:?} a client may spend waiting for it"
+            );
+            assert!(
+                read <= READS_ALLOWED,
+                "case {case:?}: {identifier:?} cost {read} reads of {} spaced \
+                 {CLIENT_POLL_INTERVAL:?} apart before it answered {AVAILABLE:?} ({spent:?} \
+                 after its create), more than the {READS_ALLOWED} a client that polls nothing \
+                 else can spend",
+                resource.reporting_operation()
+            );
             return;
         }
-        if read < READS_ALLOWED {
-            sleep(CLIENT_POLL_INTERVAL).await;
-        }
+        assert!(
+            spent <= CONVERGENCE_BUDGET,
+            "case {case:?}: {identifier:?} still reported {last:?} {spent:?} after its create, \
+             past the {CONVERGENCE_BUDGET:?} a client may spend waiting for {AVAILABLE:?} with \
+             nothing but reports of its own"
+        );
+        sleep(CLIENT_POLL_INTERVAL).await;
     }
     panic!(
         "case {case:?}: {identifier:?} must report {AVAILABLE:?} within {READS_ALLOWED} reads of \
          {} spaced {CLIENT_POLL_INTERVAL:?} apart — a client that polls nothing else has only \
-         its first few reads to see the transition in — and the last of them reported {last:?}",
+         its first few reads to see the transition in — and {READS_BEFORE_GIVING_UP} of them all \
+         reported {last:?}",
         resource.reporting_operation()
     );
 }
@@ -243,6 +298,10 @@ async fn a_created_db_instance_reports_available_within_a_clients_first_reads() 
         // resources before that row has read them.
         let router = emulator();
         let cluster = format!("emu-firstreads-{index}");
+        // What the client spends BEFORE it may wait for the member: the creates of this row,
+        // and the cluster's own convergence where the row waits for that first. The reads it
+        // then waits with are what is left of its budget after this.
+        let sequence_began = Instant::now();
 
         if let Some(order) = row.cluster {
             let created = create_cluster(&router, row.case, &cluster, row.engine).await;
@@ -253,12 +312,21 @@ async fn a_created_db_instance_reports_available_within_a_clients_first_reads() 
                  it stored, got {answered:?} in {created}",
                 row.case
             );
+            let cluster_created_at = Instant::now();
             if order == MemberOrder::OnceTheClusterIsAvailable {
-                await_available(&router, row.case, Resource::Cluster, &cluster).await;
+                await_available(
+                    &router,
+                    row.case,
+                    Resource::Cluster,
+                    &cluster,
+                    cluster_created_at,
+                )
+                .await;
             }
         }
 
         let mut identifiers: Vec<String> = Vec::new();
+        let mut created_at: Vec<Instant> = Vec::new();
         for position in 0..row.members {
             let identifier = format!("{cluster}-{position}");
             let created = create_instance(
@@ -276,11 +344,27 @@ async fn a_created_db_instance_reports_available_within_a_clients_first_reads() 
                  {answered:?} in {created}",
                 row.case
             );
+            created_at.push(Instant::now());
             identifiers.push(identifier);
         }
+        let spent_before_the_wait = sequence_began.elapsed();
+        assert!(
+            spent_before_the_wait <= BRING_UP_BUDGET,
+            "case {:?}: the control-plane calls ahead of the provisioning wait cost the client \
+             {spent_before_the_wait:?}, past the {BRING_UP_BUDGET:?} it may spend before its \
+             first read — a client whose budget the create path consumes never reads at all",
+            row.case
+        );
 
-        for identifier in &identifiers {
-            await_available(&router, row.case, Resource::Instance, identifier).await;
+        for (position, identifier) in identifiers.iter().enumerate() {
+            await_available(
+                &router,
+                row.case,
+                Resource::Instance,
+                identifier,
+                created_at[position],
+            )
+            .await;
             // And a REPORT does not move a status that has settled: the next read answers the
             // same thing, so a client that keeps polling cannot be told the instance left the
             // state it reached.

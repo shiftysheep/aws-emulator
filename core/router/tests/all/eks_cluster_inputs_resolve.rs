@@ -102,10 +102,7 @@ fn assert_subnet_refusal(case: &str, cluster: &str, unresolved: &str, answer: &A
 
 #[test]
 fn eks_resolves_its_subnets_against_ec2_and_its_connector_role_against_iam() {
-    std::thread::Builder::new()
-        .name("eks-cluster-inputs".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-cluster-inputs", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -783,8 +780,5 @@ fn eks_resolves_its_subnets_against_ec2_and_its_connector_role_against_iam() {
                      resolved, got {answer:?}"
                 );
             }
-        })
-        .expect("spawn the eks cluster-inputs thread")
-        .join()
-        .expect("every cluster input must be resolved against the service that owns it");
+    });
 }

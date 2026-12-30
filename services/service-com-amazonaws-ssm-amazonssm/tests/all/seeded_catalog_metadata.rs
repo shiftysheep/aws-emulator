@@ -202,14 +202,17 @@ async fn a_published_documents_schema_version_and_platforms_come_from_its_body()
             platforms: &["Windows"],
         },
         Row {
-            name: "AWS-RefreshAssociation",
-            schema_version: "1.2",
-            platforms: EVERY_PLATFORM,
-        },
-        Row {
             name: "AWS-JoinDirectoryServiceDomain",
             schema_version: "1.2",
             platforms: &["Windows", "Linux"],
+        },
+        // A command document of the SAME family that Systems Manager publishes at the 2.0
+        // generation instead, whose step is declared as a `mainSteps` entry: the schema
+        // version is the one document's own published datum, not the family's.
+        Row {
+            name: "AWS-RefreshAssociation",
+            schema_version: "2.0",
+            platforms: EVERY_PLATFORM,
         },
         // An entry of the same family the issue's reproduction did not cite.
         Row {

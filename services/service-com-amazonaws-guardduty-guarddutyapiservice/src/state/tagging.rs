@@ -7,6 +7,14 @@
 //! parse of that ARN, the tag map it resolves to and the one quota every resource's
 //! tags are bounded by live here together — once — and the operations that add,
 //! remove and report tags cannot disagree about any of them.
+//!
+//! Which ARNs it admits is a property of this SERVICE's resources rather than of the
+//! `@pattern` the model puts on `GuardDutyArn`: that expression spells out only the
+//! detector resource path and is older than the classes GuardDuty has since given a
+//! `TagMap` and an ARN of their own (the Malware Protection plan, a custom detection
+//! rule's association), which the endpoint takes as well. So the member carries
+//! `skip_validation` in `crate::ops::types` and the ARN is resolved here, against the
+//! records this service holds.
 
 use super::*;
 
@@ -70,9 +78,40 @@ pub const TAGGED_SUB_RESOURCE_SEGMENTS: [(&str, TaggedSubResource); 6] = [
     ),
 ];
 
+/// Which resource of this service a tagging ARN names, as its resource PATH
+/// spells it out.
+///
+/// A taggable resource of GuardDuty either hangs off a detector — the detector
+/// itself and every collection under it — or off the service's own records, which is
+/// where a Malware Protection plan
+/// ([`ComAmazonawsGuarddutyGuarddutyapiserviceState::malware_protection_plan_in`])
+/// and a custom detection rule's association
+/// ([`ComAmazonawsGuarddutyGuarddutyapiserviceState::detection_rule_association_by_id`])
+/// live, so each is resolved in the map that holds it and they are kept apart here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaggedResourceKind {
+    /// The `DetectorId` the resource path names, and the sub-resource the path
+    /// continues into with the id that names it within the detector — `None` when
+    /// the ARN names the detector itself.
+    Detector {
+        detector_id: String,
+        sub_resource: Option<(TaggedSubResource, String)>,
+    },
+    /// One Malware Protection plan, named by the `MalwareProtectionPlanId` its
+    /// create minted ([`malware_protection_plan_arn`] builds exactly this path).
+    MalwareProtectionPlan { plan_id: String },
+    /// One account's association with a custom detection rule, named by the rule it
+    /// binds and the `AssociationId` its create minted
+    /// ([`custom_detection_rule_association_arn`] builds exactly this path).
+    CustomDetectionRuleAssociation {
+        rule_id: String,
+        association_id: String,
+    },
+}
+
 /// The resource a tagging operation's `ResourceArn` names, as the ARN spells it
-/// out: the scope it claims plus the detector and — for a sub-resource — which
-/// one of the detector's collections holds it, under which id.
+/// out: the scope it claims plus which resource of this service its resource path
+/// addresses.
 ///
 /// Form only. Nothing here is resolved against the store, and the claimed scope
 /// is not checked either: the scope is [`scoped_tagged_resource`]'s job and the
@@ -85,62 +124,85 @@ pub struct TaggedResource {
     pub region: String,
     /// The account the ARN claims.
     pub account_id: String,
-    /// The `DetectorId` the resource path names.
-    pub detector_id: String,
-    /// The sub-resource the path continues into and the id that names it within
-    /// the detector, or `None` when the ARN names the detector itself.
-    pub sub_resource: Option<(TaggedSubResource, String)>,
+    /// Which resource of this service the ARN's resource path names.
+    pub resource: TaggedResourceKind,
 }
 
 /// The resource `arn` names, when `arn` is the ARN of a GuardDuty resource that
 /// carries tags.
 ///
-/// `None` when it is not: a resource path that is not a detector's, or one whose
-/// type segment is none of [`TAGGED_SUB_RESOURCE_SEGMENTS`] — the Malware
-/// Protection plan and custom-detection-rule ARNs
-/// ([`malware_protection_plan_arn`], [`custom_detection_rule_arn`]) are of that
-/// kind, and are not reachable through `/tags/{ResourceArn}` at all because the
-/// member's pattern admits only the detector path.
+/// `None` when it is not: a resource path of no class this service keeps a tag map
+/// for, or a detector path whose type segment is none of
+/// [`TAGGED_SUB_RESOURCE_SEGMENTS`] — the PUBLISHED rule's own ARN
+/// ([`custom_detection_rule_arn`]) is of that kind, because a published rule is
+/// AWS-managed and carries no tag map of this account's.
+///
+/// The `@pattern` the model puts on `GuardDutyArn`
+/// (`smithy_query(operation="ListTagsForResource")`) spells out only the DETECTOR
+/// resource path, and is older than the resource classes GuardDuty has gained a
+/// `TagMap` of their own since; the endpoint takes the ARN of any taggable
+/// resource of the service, so the form admitted here is the set of ARNs this
+/// service's own builders mint for a resource that carries tags rather than that
+/// one expression (which is why the member carries `skip_validation` in
+/// `crate::ops::types`).
 pub fn parse_tagged_resource_arn(arn: &str) -> Option<TaggedResource> {
     let [_, partition, service, region, account_id, resource] = arn_fields(arn)?;
     if service != GUARDDUTY_ARN_SERVICE {
         return None;
     }
     let segments: Vec<&str> = resource.split('/').collect();
-    let (detector_id, sub_resource) = match segments.as_slice() {
-        ["detector", detector_id] if !detector_id.is_empty() => ((*detector_id).to_string(), None),
+    let resource = match segments.as_slice() {
+        ["detector", detector_id] if !detector_id.is_empty() => TaggedResourceKind::Detector {
+            detector_id: (*detector_id).to_string(),
+            sub_resource: None,
+        },
         ["detector", detector_id, kind, id] if !detector_id.is_empty() && !id.is_empty() => {
             let sub_resource = TAGGED_SUB_RESOURCE_SEGMENTS
                 .iter()
                 .find(|(segment, _)| segment == kind)
                 .map(|(_, sub_resource)| *sub_resource)?;
-            (
-                (*detector_id).to_string(),
-                Some((sub_resource, (*id).to_string())),
-            )
+            TaggedResourceKind::Detector {
+                detector_id: (*detector_id).to_string(),
+                sub_resource: Some((sub_resource, (*id).to_string())),
+            }
         }
-        _ => return None,
+        [MALWARE_PROTECTION_PLAN_ARN_SEGMENT, plan_id] if !plan_id.is_empty() => {
+            TaggedResourceKind::MalwareProtectionPlan {
+                plan_id: (*plan_id).to_string(),
+            }
+        }
+        rest => rule_association_path(rest)?,
     };
     Some(TaggedResource {
         partition: partition.to_string(),
         region: region.to_string(),
         account_id: account_id.to_string(),
-        detector_id,
-        sub_resource,
+        resource,
     })
 }
 
-/// Classify a `ResourceArn` this endpoint resolves no taggable resource for, the
-/// way [`minted_id_rejection`] classifies an id: an ARN that names no resource
-/// this service tags is a parameter failure, a well-formed one this
-/// account/Region does not hold an ownership failure. The class comes from the
-/// REQUEST, and neither message quotes the ARN back.
-pub fn resource_arn_rejection(arn: &str) -> String {
-    if parse_tagged_resource_arn(arn).is_some() {
-        not_owned_message(RESOURCE_ARN_MEMBER)
-    } else {
-        invalid_parameter_message(RESOURCE_ARN_MEMBER)
-    }
+/// The custom-detection-rule association `segments` names, or `None` for a resource
+/// path that is not one.
+///
+/// The association's path EXTENDS the rule's own
+/// ([`custom_detection_rule_association_arn`]): the segments of
+/// [`CUSTOM_DETECTION_RULE_ARN_PATH`], the rule's id, the association segment and the
+/// association's id. The opening segments are taken from that constant rather than
+/// spelled out again, so the path this resolves and the path a read reports cannot
+/// drift apart.
+fn rule_association_path(segments: &[&str]) -> Option<TaggedResourceKind> {
+    let rule_path: Vec<&str> = CUSTOM_DETECTION_RULE_ARN_PATH.split('/').collect();
+    let [rule_id, association, association_id] = segments.strip_prefix(rule_path.as_slice())?
+    else {
+        return None;
+    };
+    (*association == CUSTOM_DETECTION_RULE_ASSOCIATION_ARN_SEGMENT
+        && !rule_id.is_empty()
+        && !association_id.is_empty())
+    .then(|| TaggedResourceKind::CustomDetectionRuleAssociation {
+        rule_id: (*rule_id).to_string(),
+        association_id: (*association_id).to_string(),
+    })
 }
 
 /// The most tags one resource carries — the PUBLISHED quota, not a figure this
@@ -212,9 +274,11 @@ pub fn created_tag_count_rejection(tags: Option<&HashMap<String, String>>) -> Op
 /// `None` unless the ARN could name a resource this endpoint serves: the partition
 /// and account it claims must be this emulator's ([`::engine::emulator_arn`] mints
 /// every ARN here under them) and the Region must be the one serving the request,
-/// because a detector and everything hanging off it are regional — "you must create
-/// a detector in each Region where you enable the service"
-/// (`smithy_query(query="doc",shape="CreateDetector")`).
+/// because every resource of this service that carries a tag map is regional — "you
+/// must create a detector in each Region where you enable the service"
+/// (`smithy_query(query="doc",shape="CreateDetector")`), and a Malware Protection
+/// plan and a rule association are likewise made through one Region's endpoint and
+/// reported by that one alone.
 ///
 /// Form and scope only: nothing here is resolved against the store. Both halves of
 /// the tagging surface reach the store through this one check, so neither can admit
@@ -251,7 +315,8 @@ impl DeletedSubResources {
 }
 
 /// The whole `ResourceArn` -> tag-map resolution, written ONCE for both borrow
-/// kinds: the scope check, the detector lookup and the per-collection dispatch over
+/// kinds: the scope check, the per-class lookup — the Malware Protection plan in the
+/// service's own map, the detector in its — and the per-collection dispatch over
 /// every sub-resource [`TAGGED_SUB_RESOURCE_SEGMENTS`] names.
 ///
 /// [`ComAmazonawsGuarddutyGuarddutyapiserviceState::tagged_resource_tags`] and
@@ -275,8 +340,40 @@ macro_rules! tagged_resource_tags_of {
         let region: &str = $region;
         let deleted: DeletedSubResources = $deleted;
         let resource = scoped_tagged_resource(region, $arn)?;
-        let detector = $state.$detector_in(region, &resource.detector_id)?;
-        let Some((sub_resource, id)) = &resource.sub_resource else {
+        let (detector_id, sub_resource) = match &resource.resource {
+            // A plan hangs off the service's own records rather than off a detector,
+            // and is regional for the same reason one is
+            // ([`ComAmazonawsGuarddutyGuarddutyapiserviceState::malware_protection_plan_in`]),
+            // so it is resolved in the plan map under the Region serving the request.
+            TaggedResourceKind::MalwareProtectionPlan { plan_id } => {
+                return $state
+                    .malware_protection_plans
+                    .$get(plan_id)
+                    .filter(|plan| plan.region == region)
+                    .map(|plan| & $($mutability)? plan.tags);
+            }
+            // An association hangs off the service's own records too, keyed by the
+            // Region serving the request and the rule it binds, with the id a handle
+            // onto that rule's association — the resolution
+            // [`ComAmazonawsGuarddutyGuarddutyapiserviceState::detection_rule_association_by_id`]
+            // makes for the association's own read.
+            TaggedResourceKind::CustomDetectionRuleAssociation {
+                rule_id,
+                association_id,
+            } => {
+                return $state
+                    .custom_detection_rule_associations
+                    .$get(&(region.to_string(), rule_id.clone()))
+                    .filter(|record| record.association_id == *association_id)
+                    .map(|record| & $($mutability)? record.tags);
+            }
+            TaggedResourceKind::Detector {
+                detector_id,
+                sub_resource,
+            } => (detector_id, sub_resource),
+        };
+        let detector = $state.$detector_in(region, detector_id)?;
+        let Some((sub_resource, id)) = sub_resource else {
             return Some(& $($mutability)? detector.tags);
         };
         match sub_resource {

@@ -199,6 +199,22 @@ pub fn reserved_tag_key() -> ValidationException {
     }
 }
 
+/// The refusal a requested tag list earns where any `Key` it carries lies in the reserved
+/// namespace, or `None` where every key it names is a caller's to write.
+///
+/// The ONE question every path by which a caller asks this service to record tags asks: a tag
+/// write onto a resource that already exists and the `Tags` a create carries alike, since the
+/// namespace belongs to the service's own tags whichever call offers a key in it. Asking it
+/// here rather than in each handler is what keeps one entry point from admitting a key another
+/// refuses — so a resource of this service can never come to carry a reserved key at all.
+#[must_use]
+pub fn refused_reserved_tag_key(requested: &[Tag]) -> Option<ValidationException> {
+    requested
+        .iter()
+        .any(|tag| is_reserved_tag_key(&tag.key))
+        .then(reserved_tag_key)
+}
+
 /// Why a tag WRITE is refused: the ARN reaches no stored resource, exactly as a tag read is
 /// refused; the write asks for a key the caller may not write; or the resource it reaches has
 /// no room for the tags asked for.
@@ -427,8 +443,8 @@ impl ComAmazonawsIotwirelessIotwirelessState {
     ) -> Result<(), RefusedTagWrite> {
         // A reserved key is a property of the request alone, so it is refused before any
         // lookup and before any of the write lands.
-        if requested.iter().any(|tag| is_reserved_tag_key(&tag.key)) {
-            return Err(RefusedTagWrite::ReservedKey(reserved_tag_key()));
+        if let Some(refusal) = refused_reserved_tag_key(requested) {
+            return Err(RefusedTagWrite::ReservedKey(refusal));
         }
         let resource = self.resolve_tagged_resource(resource_arn)?;
         // The resolution above found the record under this same borrow of the store.

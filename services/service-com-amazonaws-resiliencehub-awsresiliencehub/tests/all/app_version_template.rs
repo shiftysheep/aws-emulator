@@ -798,3 +798,733 @@ async fn a_resolution_follows_the_snapshot_it_resolved_across_a_republish() {
             );
     }
 }
+
+// ---------------------------------------------------------------------------
+// `PutDraftAppVersionTemplate`: the app template document a client writes IS the
+// draft version's contents.
+// ---------------------------------------------------------------------------
+
+/// Put one app template document into `app_arn`'s draft version. The document
+/// travels as the `appTemplateBody` JSON STRING the model binds it as.
+async fn put_template(router: &MultiServiceRouter, app_arn: &str, document: &Value) -> Reply {
+    put_body(router, app_arn, &document.to_string()).await
+}
+
+/// The same call with the body as a raw string, for a case about a body that is no
+/// document at all.
+async fn put_body(router: &MultiServiceRouter, app_arn: &str, body: &str) -> Reply {
+    post(
+        router,
+        "/put-draft-app-version-template",
+        &json!({"appArn": app_arn, "appTemplateBody": body}),
+    )
+    .await
+}
+
+/// The logical identifiers the rendered document keeps OUT of the application.
+fn excluded_identifiers(body: &Value) -> BTreeSet<String> {
+    body["excludedResources"]["logicalResourceIds"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!("the document carries excludedResources.logicalResourceIds, got {body:?}")
+        })
+        .iter()
+        .map(|logical| {
+            logical["identifier"]
+                .as_str()
+                .unwrap_or_else(|| panic!("every exclusion has an identifier, got {logical:?}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// `DescribeAppVersionResource`'s record of one resource of the draft version.
+async fn describe_resource(
+    router: &MultiServiceRouter,
+    app_arn: &str,
+    resource_name: &str,
+) -> Value {
+    let case = format!("the stored resource {resource_name}");
+    post(
+        router,
+        "/describe-app-version-resource",
+        &json!({
+            "appArn": app_arn,
+            "appVersion": DRAFT_APP_VERSION,
+            "resourceName": resource_name,
+        }),
+    )
+    .await
+    .ok(&case)["physicalResource"]
+        .clone()
+}
+
+/// A row of the app-template table: one document a client puts, and what the
+/// draft's template renders back for it.
+///
+/// The rows differ along what the rule generalises over — how many resources the
+/// document declares (none, one, three, two), whether each states its own `name` or
+/// is named by the logical identifier it is declared under, which of the
+/// `logicalResourceId` source members it carries, how many Application Components
+/// group them, whether it states application-wide `additionalInfo`, and which of
+/// the two forms the member's documentation gives `excludedResources` it uses.
+struct Template {
+    label: &'static str,
+    /// The application this row writes its document to, named for the row.
+    app_name: &'static str,
+    document: Value,
+    /// The logical identifier, `type` and `name` the rendered document reports for
+    /// each INCLUDED resource.
+    resources: &'static [(&'static str, &'static str, Option<&'static str>)],
+    /// The `name`, `type` and assigned resource names of each Application Component
+    /// the rendered document reports — the AppCommon component the service
+    /// maintains included, because it is part of every version's component set.
+    components: &'static [(&'static str, &'static str, &'static [&'static str])],
+    /// The logical identifiers under `excludedResources.logicalResourceIds`.
+    excluded: &'static [&'static str],
+    /// The application-wide `additionalInfo` the rendered document reports, when
+    /// the document states one.
+    additional_info: Option<Value>,
+}
+
+/// The table. The `type` of every resource is one the service's supported-resource
+/// catalogue names and every Application Component type is one of the Resilience
+/// Hub component types, because a template stating anything else is refused — the
+/// refusal table below is where those live.
+fn template_table() -> Vec<Template> {
+    vec![
+        Template {
+            label: "a document that declares nothing",
+            app_name: "template-empty",
+            document: json!({
+                "resources": [],
+                "appComponents": [],
+                "excludedResources": {"logicalResourceIds": []},
+                "version": 2.0,
+            }),
+            resources: &[],
+            components: &[(APP_COMMON_COMPONENT.0, APP_COMMON_COMPONENT.1, &[])],
+            excluded: &[],
+            additional_info: None,
+        },
+        Template {
+            label: "one named resource, grouped by one component",
+            app_name: "template-one-resource",
+            document: json!({
+                "resources": [{
+                    "logicalResourceId": {"identifier": "Bucket1"},
+                    "type": "AWS::S3::Bucket",
+                    "name": "first-bucket",
+                }],
+                "appComponents": [{
+                    "name": "storage",
+                    "type": "AWS::ResilienceHub::StorageAppComponent",
+                    "resourceNames": ["first-bucket"],
+                }],
+                "excludedResources": {"logicalResourceIds": []},
+                "version": 2.0,
+            }),
+            resources: &[("Bucket1", "AWS::S3::Bucket", Some("first-bucket"))],
+            components: &[
+                (APP_COMMON_COMPONENT.0, APP_COMMON_COMPONENT.1, &[]),
+                (
+                    "storage",
+                    "AWS::ResilienceHub::StorageAppComponent",
+                    &["first-bucket"],
+                ),
+            ],
+            excluded: &[],
+            additional_info: None,
+        },
+        Template {
+            label: "three resources named by their logical identifiers, two components",
+            app_name: "template-three-resources",
+            document: json!({
+                "resources": [
+                    {"logicalResourceId": {"identifier": "Queue1"}, "type": "AWS::SQS::Queue"},
+                    {"logicalResourceId": {"identifier": "Table1"}, "type": "AWS::DynamoDB::Table"},
+                    {
+                        "logicalResourceId": {"identifier": "Function1"},
+                        "type": "AWS::Lambda::Function",
+                    },
+                ],
+                "appComponents": [
+                    {
+                        "name": "data",
+                        "type": "AWS::ResilienceHub::DatabaseAppComponent",
+                        "resourceNames": ["Queue1", "Table1"],
+                    },
+                    {
+                        "name": "compute",
+                        "type": "AWS::ResilienceHub::ComputeAppComponent",
+                        "resourceNames": ["Function1"],
+                    },
+                ],
+                "excludedResources": {"logicalResourceIds": []},
+                "version": 2.0,
+            }),
+            resources: &[
+                ("Function1", "AWS::Lambda::Function", Some("Function1")),
+                ("Queue1", "AWS::SQS::Queue", Some("Queue1")),
+                ("Table1", "AWS::DynamoDB::Table", Some("Table1")),
+            ],
+            components: &[
+                (APP_COMMON_COMPONENT.0, APP_COMMON_COMPONENT.1, &[]),
+                (
+                    "compute",
+                    "AWS::ResilienceHub::ComputeAppComponent",
+                    &["Function1"],
+                ),
+                (
+                    "data",
+                    "AWS::ResilienceHub::DatabaseAppComponent",
+                    &["Queue1", "Table1"],
+                ),
+            ],
+            excluded: &[],
+            additional_info: None,
+        },
+        Template {
+            label: "resources in a CloudFormation stack and a resource group, with \
+                    configuration parameters",
+            app_name: "template-sources",
+            document: json!({
+                "resources": [
+                    {
+                        "logicalResourceId": {
+                            "identifier": "Instance1",
+                            "logicalStackName": "prod-stack",
+                        },
+                        "type": "AWS::EC2::Instance",
+                        "name": "prod-instance",
+                        "additionalInfo": {"failover-regions": ["us-west-2"]},
+                    },
+                    {
+                        "logicalResourceId": {
+                            "identifier": "Volume1",
+                            "resourceGroupName": "prod-group",
+                        },
+                        "type": "AWS::EC2::Volume",
+                    },
+                ],
+                "appComponents": [{
+                    "id": "compute-1",
+                    "name": "compute",
+                    "type": "AWS::ResilienceHub::ComputeAppComponent",
+                    "resourceNames": ["prod-instance"],
+                }],
+                "excludedResources": {"logicalResourceIds": []},
+                "additionalInfo": {"failover-regions": ["us-west-2"]},
+                "version": 2.0,
+            }),
+            resources: &[
+                ("Instance1", "AWS::EC2::Instance", Some("prod-instance")),
+                ("Volume1", "AWS::EC2::Volume", Some("Volume1")),
+            ],
+            components: &[
+                (APP_COMMON_COMPONENT.0, APP_COMMON_COMPONENT.1, &[]),
+                (
+                    "compute",
+                    "AWS::ResilienceHub::ComputeAppComponent",
+                    &["prod-instance"],
+                ),
+            ],
+            excluded: &[],
+            additional_info: Some(json!({"failover-regions": ["us-west-2"]})),
+        },
+        Template {
+            label: "exclusions stated as the array of groups the documentation describes",
+            app_name: "template-exclusions",
+            document: json!({
+                "resources": [{
+                    "logicalResourceId": {"identifier": "Bucket1"},
+                    "type": "AWS::S3::Bucket",
+                    "name": "kept-bucket",
+                }],
+                "appComponents": [],
+                "excludedResources": [{"logicalResourceIds": [
+                    {"identifier": "Bucket2"},
+                    {"identifier": "Bucket3", "logicalStackName": "other-stack"},
+                ]}],
+                "version": 2.0,
+            }),
+            resources: &[("Bucket1", "AWS::S3::Bucket", Some("kept-bucket"))],
+            components: &[(APP_COMMON_COMPONENT.0, APP_COMMON_COMPONENT.1, &[])],
+            excluded: &["Bucket2", "Bucket3"],
+            additional_info: None,
+        },
+    ]
+}
+
+/// The document a client PUTs is what the draft version holds: every resource it
+/// declares, under the name it is addressed by, grouped by the Application
+/// Components it assigns them to, with the logical resources it keeps out of the
+/// application reported as excluded — and the document a read renders stores back
+/// unchanged, which is what makes the body one a client may read, edit and write
+/// back.
+#[tokio::test]
+async fn an_app_template_document_is_what_the_draft_version_holds() {
+    let router = emulator();
+    for row in template_table() {
+        let Template {
+            label,
+            app_name,
+            document,
+            resources,
+            components,
+            excluded,
+            additional_info,
+        } = row;
+        let app_arn = create_an_app(&router, app_name).await;
+
+        let reply = put_template(&router, &app_arn, &document).await;
+        let put = reply.ok(label);
+        assert_eq!(
+            (put["appArn"].as_str(), put["appVersion"].as_str()),
+            (Some(app_arn.as_str()), Some(DRAFT_APP_VERSION)),
+            "case {label:?}: the put must answer the application it wrote and the draft \
+             version it wrote to, got {put:?}"
+        );
+
+        let rendered = template(&router, &app_arn, DRAFT_APP_VERSION).await;
+
+        let stored = resources_by_identifier(&rendered);
+        let declared: BTreeSet<String> = resources
+            .iter()
+            .map(|(identifier, _, _)| (*identifier).to_string())
+            .collect();
+        assert_eq!(
+            resource_identifiers(&rendered),
+            declared,
+            "case {label:?}: the draft must hold exactly the resources the document \
+             declares, got {rendered:?}"
+        );
+        for (identifier, kind, name) in resources {
+            let resource = stored.get(*identifier).unwrap_or_else(|| {
+                panic!("case {label:?}: no resource {identifier}, got {rendered:?}")
+            });
+            assert_eq!(
+                (resource["type"].as_str(), resource["name"].as_str()),
+                (Some(*kind), *name),
+                "case {label:?}: resource {identifier} must keep the type and the name the \
+                 document gives it, got {resource:?}"
+            );
+        }
+
+        let rendered_components = components_by_name(&rendered);
+        assert_eq!(
+            rendered_components.len(),
+            components.len(),
+            "case {label:?}: expected {} Application Components, got {rendered_components:?}",
+            components.len()
+        );
+        for (name, kind, assigned) in components {
+            let component = rendered_components.get(*name).unwrap_or_else(|| {
+                panic!(
+                    "case {label:?}: no Application Component {name}, got {rendered_components:?}"
+                )
+            });
+            let mut names: Vec<&str> = assigned.to_vec();
+            names.sort_unstable();
+            assert_eq!(
+                (
+                    component["type"].as_str(),
+                    component["resourceNames"].clone()
+                ),
+                (Some(*kind), json!(names)),
+                "case {label:?}: Application Component {name} must keep its type and the \
+                 resources the document assigns to it, got {component:?}"
+            );
+        }
+
+        assert_eq!(
+            excluded_identifiers(&rendered),
+            excluded
+                .iter()
+                .map(|identifier| (*identifier).to_string())
+                .collect::<BTreeSet<String>>(),
+            "case {label:?}: the document's exclusions must be what the draft keeps out of \
+             the application, got {rendered:?}"
+        );
+        assert_eq!(
+            rendered.get("additionalInfo"),
+            additional_info.as_ref(),
+            "case {label:?}: the application-wide configuration must be the document's, got \
+             {rendered:?}"
+        );
+
+        // The document a read renders is a document this operation takes back in,
+        // so writing it back stores the same draft.
+        put_template(&router, &app_arn, &rendered)
+            .await
+            .ok(&format!("{label}, written back as it was read"));
+        let again = template(&router, &app_arn, DRAFT_APP_VERSION).await;
+        assert_eq!(
+            again, rendered,
+            "case {label:?}: putting back the document a read rendered must store the same \
+             document, got {again:?}"
+        );
+    }
+}
+
+/// The document is the application's WHOLE structure: what it declares replaces
+/// what the draft held, a resource it re-declares keeps the physical resource it
+/// was mapped to, a resource it excludes stays stored and out of the application,
+/// and none of it touches a published version.
+#[tokio::test]
+async fn a_document_replaces_the_draft_and_keeps_what_it_re_declares() {
+    let router = emulator();
+    let app_arn = create_an_app(&router, "template-replacement").await;
+    add_a_component(
+        &router,
+        &app_arn,
+        "storage",
+        "AWS::ResilienceHub::StorageAppComponent",
+    )
+    .await;
+    for resource in ["first-bucket", "second-bucket"] {
+        add_a_resource(
+            &router,
+            &app_arn,
+            resource,
+            "storage",
+            "AWS::S3::Bucket",
+            &json!({}),
+        )
+        .await;
+    }
+    publish(&router, &app_arn, Some("before-the-template")).await;
+    let published = template(&router, &app_arn, RELEASE_APP_VERSION).await;
+
+    // The document re-declares one of the two resources the draft holds and adds
+    // one of its own, so the resource it leaves out is no longer part of the
+    // application.
+    let document = json!({
+        "resources": [
+            {
+                "logicalResourceId": {"identifier": "FirstBucket"},
+                "type": "AWS::S3::Bucket",
+                "name": "first-bucket",
+            },
+            {
+                "logicalResourceId": {"identifier": "ThirdQueue"},
+                "type": "AWS::SQS::Queue",
+                "name": "third-queue",
+            },
+        ],
+        "appComponents": [{
+            "name": "storage",
+            "type": "AWS::ResilienceHub::StorageAppComponent",
+            "resourceNames": ["first-bucket", "third-queue"],
+        }],
+        "excludedResources": {"logicalResourceIds": []},
+        "version": 2.0,
+    });
+    put_template(&router, &app_arn, &document)
+        .await
+        .ok("the replacing document");
+
+    let rendered = template(&router, &app_arn, DRAFT_APP_VERSION).await;
+    assert_eq!(
+        resource_identifiers(&rendered),
+        ["FirstBucket", "ThirdQueue"]
+            .iter()
+            .map(|identifier| (*identifier).to_string())
+            .collect::<BTreeSet<String>>(),
+        "case \"the replacing document\": the draft must hold exactly what the document \
+         declares, got {rendered:?}"
+    );
+
+    // A resource the document re-declares keeps the physical resource it was
+    // mapped to; one the document introduces is addressed by the identifier the
+    // template declared it under, which is a Resilience Hub-native identifier
+    // rather than an ARN.
+    let re_declared = describe_resource(&router, &app_arn, "first-bucket").await;
+    assert_eq!(
+        re_declared["physicalResourceId"]["identifier"].as_str(),
+        Some("first-bucket"),
+        "case \"the replacing document\": a re-declared resource keeps its physical \
+         resource, got {re_declared:?}"
+    );
+    let introduced = describe_resource(&router, &app_arn, "third-queue").await;
+    assert_eq!(
+        (
+            introduced["physicalResourceId"]["identifier"].as_str(),
+            introduced["physicalResourceId"]["type"].as_str(),
+        ),
+        (Some("ThirdQueue"), Some("Native")),
+        "case \"the replacing document\": a resource the template introduces is addressed \
+         by the identifier it declared, got {introduced:?}"
+    );
+
+    // Excluding a resource the draft holds keeps the record and takes it out of
+    // the application.
+    let excluding = json!({
+        "resources": [{
+            "logicalResourceId": {"identifier": "ThirdQueue"},
+            "type": "AWS::SQS::Queue",
+            "name": "third-queue",
+        }],
+        "appComponents": [],
+        "excludedResources": {"logicalResourceIds": [{"identifier": "FirstBucket"}]},
+        "version": 2.0,
+    });
+    put_template(&router, &app_arn, &excluding)
+        .await
+        .ok("the excluding document");
+    let rendered = template(&router, &app_arn, DRAFT_APP_VERSION).await;
+    assert_eq!(
+        (
+            resource_identifiers(&rendered),
+            excluded_identifiers(&rendered)
+        ),
+        (
+            BTreeSet::from(["ThirdQueue".to_string()]),
+            BTreeSet::from(["FirstBucket".to_string()])
+        ),
+        "case \"the excluding document\": the excluded resource must be out of the \
+         application and reported as excluded, got {rendered:?}"
+    );
+    let excluded_resource = describe_resource(&router, &app_arn, "first-bucket").await;
+    assert_eq!(
+        (
+            excluded_resource["excluded"].as_bool(),
+            excluded_resource["physicalResourceId"]["identifier"].as_str(),
+        ),
+        (Some(true), Some("first-bucket")),
+        "case \"the excluding document\": an excluded resource stays stored, marked out of \
+         the application, got {excluded_resource:?}"
+    );
+
+    // The draft is the ONE version this operation writes.
+    let release = template(&router, &app_arn, RELEASE_APP_VERSION).await;
+    assert_eq!(
+        release, published,
+        "case \"the published release\": writing the draft's template must leave a \
+         published version as it was, got {release:?}"
+    );
+}
+
+/// A row of the refusal table: a body that states no app template this service can
+/// carry out, and the status and error code it is refused with.
+struct Refusal {
+    label: &'static str,
+    /// The `appTemplateBody` as the request carries it — a raw string, so a case
+    /// can state a body that is no JSON document at all.
+    body: String,
+    status: u16,
+    code: &'static str,
+    /// The refusal's own sentence, for the classes this service states a sentence
+    /// for elsewhere too (its `invalid_resource_type_message`,
+    /// `invalid_app_component_type_message` and
+    /// `duplicate_template_resource_message`, which
+    /// `CreateAppVersionResource` and `CreateAppVersionAppComponent` state for the
+    /// same classes).
+    message: Option<&'static str>,
+}
+
+impl Refusal {
+    /// The `resourceType` the refusal names: a conflict over a resource of the app
+    /// template names the resource shape it is about, while a `ValidationException`
+    /// carries no such member.
+    fn resource_type(&self) -> &'static str {
+        match self.code {
+            "ConflictException" => "PhysicalResource",
+            _ => "",
+        }
+    }
+}
+
+/// The table: every row is one way a body can fail to state an app template, from
+/// not being a document at all to declaring one resource twice.
+fn refusal_table() -> Vec<Refusal> {
+    vec![
+        Refusal {
+            label: "a body that is not a JSON document",
+            body: "not a document at all".to_string(),
+            status: 400,
+            code: "ValidationException",
+            message: None,
+        },
+        Refusal {
+            label: "a document that is an array rather than an object",
+            body: "[]".to_string(),
+            status: 400,
+            code: "ValidationException",
+            message: None,
+        },
+        Refusal {
+            label: "resources stated as an object rather than an array",
+            body: json!({"resources": {}}).to_string(),
+            status: 400,
+            code: "ValidationException",
+            message: None,
+        },
+        Refusal {
+            label: "a resource with no logicalResourceId",
+            body: json!({"resources": [{"type": "AWS::S3::Bucket"}]}).to_string(),
+            status: 400,
+            code: "ValidationException",
+            message: None,
+        },
+        Refusal {
+            label: "a resource with no type",
+            body: json!({"resources": [{"logicalResourceId": {"identifier": "Bucket1"}}]})
+                .to_string(),
+            status: 400,
+            code: "ValidationException",
+            message: None,
+        },
+        Refusal {
+            label: "a resource type the service does not support",
+            body: json!({"resources": [{
+                "logicalResourceId": {"identifier": "Thing1"},
+                "type": "AWS::Fake::Thing",
+            }]})
+            .to_string(),
+            status: 400,
+            code: "ValidationException",
+            message: Some("Invalid resource type: AWS::Fake::Thing"),
+        },
+        Refusal {
+            label: "a resource name outside the name a resource can carry",
+            body: json!({"resources": [{
+                "logicalResourceId": {"identifier": "Bucket1"},
+                "type": "AWS::S3::Bucket",
+                "name": "-not-a-name",
+            }]})
+            .to_string(),
+            status: 400,
+            code: "ValidationException",
+            message: None,
+        },
+        Refusal {
+            label: "a component type that names no Application Component",
+            body: json!({"appComponents": [{"name": "storage", "type": "AWS::S3::Bucket"}]})
+                .to_string(),
+            status: 400,
+            code: "ValidationException",
+            message: Some("Invalid AppComponent type: AWS::S3::Bucket."),
+        },
+        Refusal {
+            label: "a component assigned a resource the template does not include",
+            body: json!({
+                "resources": [],
+                "appComponents": [{
+                    "name": "storage",
+                    "type": "AWS::ResilienceHub::StorageAppComponent",
+                    "resourceNames": ["ghost-bucket"],
+                }],
+            })
+            .to_string(),
+            status: 400,
+            code: "ValidationException",
+            message: None,
+        },
+        Refusal {
+            label: "an additionalInfo entry with no values",
+            body: json!({
+                "resources": [],
+                "appComponents": [],
+                "additionalInfo": {"failover-regions": []},
+            })
+            .to_string(),
+            status: 400,
+            code: "ValidationException",
+            message: None,
+        },
+        Refusal {
+            label: "two resources under one logicalResourceId",
+            body: json!({"resources": [
+                {"logicalResourceId": {"identifier": "Bucket1"}, "type": "AWS::S3::Bucket"},
+                {"logicalResourceId": {"identifier": "Bucket1"}, "type": "AWS::SQS::Queue"},
+            ]})
+            .to_string(),
+            status: 409,
+            code: "ConflictException",
+            message: Some(
+                "Resource with id Bucket1 exists in the current app template. Please update \
+                 the the app template to remove the duplicated resource.",
+            ),
+        },
+        Refusal {
+            label: "two resources under one name",
+            body: json!({"resources": [
+                {
+                    "logicalResourceId": {"identifier": "Bucket1"},
+                    "type": "AWS::S3::Bucket",
+                    "name": "one-bucket",
+                },
+                {
+                    "logicalResourceId": {"identifier": "Bucket2"},
+                    "type": "AWS::S3::Bucket",
+                    "name": "one-bucket",
+                },
+            ]})
+            .to_string(),
+            status: 409,
+            code: "ConflictException",
+            message: Some(
+                "Resource with id one-bucket exists in the current app template. Please \
+                 update the the app template to remove the duplicated resource.",
+            ),
+        },
+    ]
+}
+
+/// A body that states no app template this service can carry out is refused, and
+/// the draft it was written to is left exactly as it was — a refused put stores
+/// nothing.
+#[tokio::test]
+async fn a_body_that_states_no_app_template_is_refused_and_stores_nothing() {
+    let router = emulator();
+    let app_arn = create_an_app(&router, "template-refusals").await;
+
+    // One stored document to refuse puts against, so every row also proves the
+    // refused write changed nothing.
+    let stored = json!({
+        "resources": [{
+            "logicalResourceId": {"identifier": "Bucket1"},
+            "type": "AWS::S3::Bucket",
+            "name": "kept-bucket",
+        }],
+        "appComponents": [],
+        "excludedResources": {"logicalResourceIds": []},
+        "version": 2.0,
+    });
+    put_template(&router, &app_arn, &stored)
+        .await
+        .ok("the document the refusals are judged against");
+    let before = template(&router, &app_arn, DRAFT_APP_VERSION).await;
+
+    for row in refusal_table() {
+        let reply = put_body(&router, &app_arn, &row.body).await;
+        reply.refused(row.label, row.status, row.code, row.resource_type());
+        if let Some(message) = row.message {
+            assert_eq!(
+                reply.body["message"].as_str(),
+                Some(message),
+                "case {:?}: expected the refusal to state {message:?}, got {:?}",
+                row.label,
+                reply.body
+            );
+        }
+        let after = template(&router, &app_arn, DRAFT_APP_VERSION).await;
+        assert_eq!(
+            after, before,
+            "case {:?}: a refused put must leave the draft as it was, got {after:?}",
+            row.label
+        );
+    }
+
+    // The template is the template OF an application, so one that was never
+    // created has none to write.
+    let unknown =
+        format!("arn:aws:resiliencehub:{REGION}:{ACCOUNT}:app/00000000-0000-4000-8000-000000000000");
+    put_template(&router, &unknown, &stored).await.refused(
+        "an application that was never created",
+        404,
+        "ResourceNotFoundException",
+        "App",
+    );
+}

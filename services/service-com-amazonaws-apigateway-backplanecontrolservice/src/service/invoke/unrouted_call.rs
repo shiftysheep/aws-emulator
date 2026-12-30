@@ -37,7 +37,7 @@ use smithy_server_runtime::OperationContext;
 use super::super::resource_policy;
 use super::{
     access_denied, carries_sigv4_credential, execute_api_authorization, invalid_signature,
-    most_specific_match, sigv4_access_key_id, sigv4_authentication, source_address,
+    most_specific_match, sigv4_access_key_id, sigv4_authentication, source_address, DocumentEnding,
     GatewayRefusal, MESSAGE_MEMBER, MISSING_AUTHENTICATION_TOKEN,
 };
 use crate::state::DeploymentEntry;
@@ -57,8 +57,9 @@ fn resource_not_found(route: &str, verb: &str) -> GatewayRefusal {
             "No method found matching route {route} for http method {verb}."
         ))),
         error_type: Some("NotFoundException"),
-        validation_detail: Cow::Borrowed(""),
+        validation_detail: None,
         message_member: MESSAGE_MEMBER,
+        document_ending: DocumentEnding::AtTheDocument,
     }
 }
 

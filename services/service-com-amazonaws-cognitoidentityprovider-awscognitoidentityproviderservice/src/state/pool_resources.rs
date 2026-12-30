@@ -208,7 +208,67 @@ impl UserPoolDomain {
 /// pool's hosted endpoints names the same host.
 #[must_use]
 pub fn cognito_prefix_domain_name(prefix: &str, region: &str) -> String {
-    format!("{prefix}.auth.{region}.amazoncognito.com")
+    format!(
+        "{}.{HOSTED_UI_DNS_ZONE}",
+        cognito_prefix_domain_labels(prefix, region)
+    )
+}
+
+/// The DNS zone Amazon Cognito serves its prefix domains in, the suffix of the
+/// name above (`CreateUserPoolDomain.Domain`) — the one part of that name which
+/// is neither the domain's nor the pool's Region.
+pub const HOSTED_UI_DNS_ZONE: &str = "amazoncognito.com";
+
+/// The labels an Amazon Cognito PREFIX domain `prefix` of a pool in `region`
+/// carries IN FRONT of the zone its hosted authorization server is served in:
+/// `<prefix>.auth.<region>`, read off the same documented form
+/// [`cognito_prefix_domain_name`] composes.
+///
+/// They are what IDENTIFIES the domain in the host of that server, which is why
+/// an address this emulator publishes for the server carries them as well
+/// ([`hosted_ui_served_authority`]).
+#[must_use]
+pub fn cognito_prefix_domain_labels(prefix: &str, region: &str) -> String {
+    format!("{prefix}.auth.{region}")
+}
+
+/// The `host[:port]` THIS EMULATOR serves the hosted authorization server of a domain whose
+/// own labels are `domain_labels` at, for an emulator reached at `served_authority`.
+///
+/// Amazon Cognito serves that server on a host whose LEADING LABELS are the domain's own —
+/// `<prefix>.auth.<region>` for a prefix domain and the fully-qualified name itself for a
+/// custom one (`CreateUserPoolDomain.Domain`) — so a client that is SENT to a pool's sign-in
+/// can tell which domain it landed on, and anything deriving the issuer, a cookie domain or
+/// the sign-out address from that host reads the domain back out of it. Those labels are
+/// therefore what this emulator publishes too, written in front of the zone it may announce a
+/// name of its own in ([`::service_common::data_plane_addressing::announced_zone_of_authority`],
+/// the workspace's one reading of that question) where Amazon Cognito's own
+/// [`HOSTED_UI_DNS_ZONE`] stands in the documented form: a name in the zone AWS serves
+/// resolves nowhere near this process, while the zone RFC 6761 reserves for the loopback
+/// interface — which is what that reading answers for an emulator reached at an address — is
+/// answered with that interface for every name under it.
+///
+/// The PORT travels, because the emulator answers on the port it was reached at and a host
+/// without it names a port nothing here listens on. An emulator reached at no port publishes
+/// none, and a port no socket can carry is left out rather than written into an address
+/// nothing answers.
+///
+/// This emulator ANSWERS that host: a request whose `Host` carries a domain of this emulator
+/// in its leading labels is served as that domain's (`crate::service::oauth2`,
+/// `crate::service::hosted_ui`).
+#[must_use]
+pub fn hosted_ui_served_authority(domain_labels: &str, served_authority: &str) -> String {
+    use ::service_common::data_plane_addressing as addressing;
+
+    let host = format!(
+        "{domain_labels}.{}",
+        addressing::announced_zone_of_authority(served_authority)
+    );
+    match addressing::addressed_port(Some(served_authority)).and_then(|port| u16::try_from(port).ok())
+    {
+        Some(port) => addressing::host_port_authority(&host, port),
+        None => host,
+    }
 }
 
 /// The words an Amazon Cognito prefix domain may not contain

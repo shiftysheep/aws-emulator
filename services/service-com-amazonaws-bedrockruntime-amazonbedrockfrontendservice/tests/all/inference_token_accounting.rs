@@ -504,24 +504,49 @@ async fn invoke(router: &MultiServiceRouter, model_id: &str, body: String, case:
 
 /// RULE: the generation cap bounds the turn under every name the invoked family's request
 /// format publishes for it — the generated tokens never exceed it — and the family's
-/// length stop reason is reported exactly when the served tokens spend the whole cap with
-/// more of the completion left to say, while a cap that leaves budget unspent, or no cap at
-/// all, leaves the turn reported as finished.
+/// length stop reason is reported exactly when the cap ran out with more of the completion
+/// left to say, which spends the cap in full, while a cap the whole completion fits inside,
+/// or no cap at all, leaves the turn reported as finished.
 #[tokio::test]
 async fn the_generation_cap_is_honoured_under_every_name_its_family_publishes() {
     let router = emulator();
-    // The shortest completion this emulator serves is what the caps below are placed
-    // around: a cap at or below it cannot hold anything beside it, so the cap is spent in
-    // full; one token more leaves budget unspent.
+    // The shortest completion this emulator serves, which is where the smallest caps below
+    // are placed.
     let floor = i64::from(state::count_text_tokens(state::EMULATED_COMPLETION_FLOOR));
 
     for row in CAP_SPELLING_ROWS {
-        for (size, cap, spent) in [
-            ("one token", 1, true),
-            ("one token below the shortest completion", floor - 1, true),
-            ("exactly the shortest completion", floor, true),
-            ("one token above the shortest completion", floor + 1, false),
-            ("far above any completion", 512, false),
+        // The control first: the same body with NO cap at all is answered with the whole
+        // completion and the family's finished stop reason, so the rows below report what
+        // the CAP did and not what the completion does anyway — and it is the length every
+        // cap is judged against, since a cap that whole completion does not fit inside is
+        // the cap generation runs into.
+        let case = format!("{} / no cap at all", row.case);
+        let served = invoke(&router, row.model_id, row.uncapped.to_string(), &case).await;
+        let whole = served
+            .pointer(row.output_tokens_pointer)
+            .and_then(Value::as_i64)
+            .unwrap_or_default();
+        assert!(
+            whole > floor,
+            "case {case:?}: expected an uncapped turn to generate more than the \
+             {floor}-token shortest completion, got {whole} in {served}"
+        );
+        assert_eq!(
+            served.pointer(row.stop_pointer).and_then(Value::as_str),
+            Some(row.finished_stop),
+            "case {case:?}: expected the stop reason {:?} at {}, got {served}",
+            row.finished_stop,
+            row.stop_pointer
+        );
+
+        for (size, cap) in [
+            ("one token", 1),
+            ("one token below the shortest completion", floor - 1),
+            ("exactly the shortest completion", floor),
+            ("one token above the shortest completion", floor + 1),
+            ("one token below the whole completion", whole - 1),
+            ("exactly the whole completion", whole),
+            ("far above any completion", 512),
         ] {
             let case = format!("{} / a cap of {cap} ({size})", row.case);
             let served = invoke(
@@ -540,38 +565,22 @@ async fn the_generation_cap_is_honoured_under_every_name_its_family_publishes() 
                 "case {case:?}: expected at most {cap} generated tokens, got {output} in \
                  {served}"
             );
-            let expected = match spent {
-                true => row.length_stop,
-                false => row.finished_stop,
+            // Generation ran into the ceiling exactly when the whole completion does not fit
+            // inside it, and such a turn spends the cap in full.
+            let (expected, expected_output) = match cap < whole {
+                true => (row.length_stop, cap),
+                false => (row.finished_stop, whole),
             };
             assert_eq!(
-                served.pointer(row.stop_pointer).and_then(Value::as_str),
-                Some(expected),
-                "case {case:?}: expected the stop reason {expected:?} at {}, got {served}",
+                (
+                    served.pointer(row.stop_pointer).and_then(Value::as_str),
+                    output
+                ),
+                (Some(expected), expected_output),
+                "case {case:?}: expected the stop reason {expected:?} at {} and \
+                 {expected_output} generated tokens, got {served}",
                 row.stop_pointer
             );
         }
-
-        // The control: the same body with no cap at all is answered with the whole
-        // completion and the family's finished stop reason, so the rows above report what
-        // the CAP did and not what the completion does anyway.
-        let case = format!("{} / no cap at all", row.case);
-        let served = invoke(&router, row.model_id, row.uncapped.to_string(), &case).await;
-        let output = served
-            .pointer(row.output_tokens_pointer)
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        assert!(
-            output > floor,
-            "case {case:?}: expected an uncapped turn to generate more than the \
-             {floor}-token shortest completion, got {output} in {served}"
-        );
-        let expected = row.finished_stop;
-        assert_eq!(
-            served.pointer(row.stop_pointer).and_then(Value::as_str),
-            Some(expected),
-            "case {case:?}: expected the stop reason {expected:?} at {}, got {served}",
-            row.stop_pointer
-        );
     }
 }

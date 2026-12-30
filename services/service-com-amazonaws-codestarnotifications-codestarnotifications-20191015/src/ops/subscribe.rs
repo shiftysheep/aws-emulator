@@ -227,17 +227,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Read with the request's own region, for the same reason the rule lookup below
         // is: a token first used at another regional endpoint bought a subscription on a
         // rule this endpoint does not hold, so it has no record here.
-        if let Some(token) = input.client_request_token.as_deref() {
-            if let Some(previous) = store.idempotent_request(&region, Self::NAME, token) {
-                if previous.fingerprint != fingerprint {
-                    return Err(invalid(format!(
-                        "ClientRequestToken {token} was already used with different parameters"
-                    )));
-                }
-                return Ok(SubscribeOutput {
-                    arn: Some(previous.arn.clone()),
-                });
-            }
+        //
+        // When the replay is judged, and the sentence a replay that changed a parameter is
+        // refused with, are the ledger's business and live beside it
+        // (`crate::state::replayed_request`), exactly as the bound below takes its sentence
+        // from the bound itself: this path supplies only the modelled error constructor that
+        // class reaches, so it words nothing of its own that could drift from the text the
+        // create path states.
+        if let Some(previous) = store
+            .replayed_request(
+                &region,
+                Self::NAME,
+                input.client_request_token.as_deref(),
+                &fingerprint,
+            )
+            .map_err(invalid)?
+        {
+            // Same token, same parameters: report the rule that token subscribed on.
+            return Ok(SubscribeOutput {
+                arn: Some(previous.arn.clone()),
+            });
         }
 
         // Upsert: an address already subscribed to this rule is one subscription, whose

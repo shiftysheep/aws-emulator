@@ -52,10 +52,21 @@ fn pattern_requirement(published: &str) -> String {
     format!("Member must satisfy regular expression pattern: {published}")
 }
 
-/// A clause stating NO value: a list or a map has no scalar rendering to quote, so a
-/// COLLECTION that broke its `@length` is stated without the value half.
-fn valueless_clause(member: &str, requirement: &str) -> String {
-    format!("Value at '{member}' failed to satisfy constraint: {requirement}")
+/// The `Filters` list of [`get_products_with_filters`] as a clause quotes it: every element
+/// rendered over the members `Filter` declares, in the order the request carried them.
+fn rendered_filters(count: usize) -> String {
+    let elements: Vec<String> = (0..count)
+        .map(|index| {
+            format!("Filter(type=TERM_MATCH, field=instanceType, value=t3.filter{index})")
+        })
+        .collect();
+    format!("[{}]", elements.join(", "))
+}
+
+/// A `PriceListArn` one character past the `@length` maximum the model declares (18..2048),
+/// so the value breaks that ceiling AND the `{1,1023}` tail of the expression.
+fn over_the_length_maximum() -> String {
+    format!("{ARN_PREFIX}{}", "a".repeat(2_049 - ARN_PREFIX.len()))
 }
 
 /// A `GetProducts` request carrying `count` well-formed filters, for the row that breaks
@@ -185,8 +196,9 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
             )],
         ),
         (
-            // Two clauses about one member: the pattern one is quoted the same way when it
-            // is not the only thing the request broke.
+            // Two clauses about one member, stated EXPRESSION first: the expression is
+            // the shape of the value, so it is stated ahead of the bound the value also
+            // missed — here the length minimum.
             "priceListArn below its length and outside its expression",
             "GetPriceListFileUrl",
             get_price_list_file_url("arn:aws:pricing"),
@@ -194,12 +206,32 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
                 clause(
                     "arn:aws:pricing",
                     "priceListArn",
-                    "Member must have length greater than or equal to 18",
+                    &pattern_requirement(PRICE_LIST_ARN_PATTERN_PUBLISHED),
                 ),
                 clause(
                     "arn:aws:pricing",
                     "priceListArn",
+                    "Member must have length greater than or equal to 18",
+                ),
+            ],
+        ),
+        (
+            // The same pair with the length CEILING broken instead, stated the same way
+            // round: the order is a property of the member's clauses, not of which bound
+            // the value missed.
+            "priceListArn above its length and outside its expression",
+            "GetPriceListFileUrl",
+            get_price_list_file_url(&over_the_length_maximum()),
+            vec![
+                clause(
+                    &over_the_length_maximum(),
+                    "priceListArn",
                     &pattern_requirement(PRICE_LIST_ARN_PATTERN_PUBLISHED),
+                ),
+                clause(
+                    &over_the_length_maximum(),
+                    "priceListArn",
+                    "Member must have length less than or equal to 2048",
                 ),
             ],
         ),
@@ -237,11 +269,13 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
         ),
         (
             // A COLLECTION over its own `@length`: the clause names the list member and
-            // states no value, because a list has no scalar rendering to quote.
+            // quotes the list the request carried, each element rendered over the members
+            // its shape declares.
             "filters above the list's length",
             "GetProducts",
             get_products_with_filters(51),
-            vec![valueless_clause(
+            vec![clause(
+                &rendered_filters(51),
                 "filters",
                 "Member must have length less than or equal to 50",
             )],
@@ -296,6 +330,111 @@ async fn a_pattern_requirement_is_quoted_without_the_whole_value_anchors() {
             served.get("PriceList").is_some(),
             "case {count} filters: a filter list at a published bound must be served, got \
              {served}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_clause_quotes_the_whole_value_and_the_whole_collection_the_request_carried() {
+    let router = router();
+
+    // RULE: a constraint clause states the value the request carried, WHOLE — a value no
+    // shorter than the request's own, and, for a member whose value is a collection, the
+    // collection itself rendered element by element, each modelled element as
+    // `Shape(member=value, …)`. The framework's own walk states neither: it elides a long
+    // value into a byte-bounded prefix plus `... [<n> bytes]`, and it renders a collection
+    // that broke its own `@length` as a summary of that collection's SIZE — two forms no
+    // caller ever sent.
+    //
+    // The rows span what the rule generalises over: which member, which constraint class
+    // the value broke, how far past the framework's own echo ceiling (256 characters) the
+    // value reaches, and whether the value is a scalar or a collection.
+    //
+    // The first ARN sits AT the declared length maximum, so only the expression's
+    // `{1,1023}` tail is broken; the second is one character past it
+    // ([`over_the_length_maximum`]), so the length clause is stated beside the expression's
+    // and both have to quote the value.
+    let at_the_length_maximum = format!("{ARN_PREFIX}{}", "a".repeat(2_048 - ARN_PREFIX.len()));
+    let long_format_version = "v".repeat(300);
+
+    // (case, operation, request, the values every clause of the refusal must quote)
+    let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
+        (
+            "a priceListArn past the expression's tail but inside its length",
+            "GetPriceListFileUrl",
+            get_price_list_file_url(&at_the_length_maximum),
+            vec![at_the_length_maximum.clone()],
+        ),
+        (
+            "a priceListArn past its own length maximum",
+            "GetPriceListFileUrl",
+            get_price_list_file_url(&over_the_length_maximum()),
+            vec![over_the_length_maximum()],
+        ),
+        (
+            "a formatVersion far past its length maximum",
+            "GetProducts",
+            json!({ "ServiceCode": "AmazonEC2", "FormatVersion": long_format_version.clone() }),
+            vec![long_format_version.clone()],
+        ),
+    ];
+
+    for (case, operation, body, quoted) in rows {
+        let parsed = err(&router, operation, &body, 400, "InvalidParameterException").await;
+        let actual = error_message(&parsed);
+        for value in &quoted {
+            assert!(
+                actual.contains(&format!("Value '{value}' at ")),
+                "case {case}: every clause must quote the whole submitted value, got \
+                 {actual:?}"
+            );
+        }
+        assert!(
+            !actual.contains("... ["),
+            "case {case}: no clause may state the framework's own elision of a value, got \
+             {actual:?}"
+        );
+    }
+
+    // A COLLECTION that broke its own `@length`: the clause quotes the list the request
+    // carried, in its own order, with each `Filter` rendered over the members the model
+    // declares for it. The rows differ in how many elements past the bound the list
+    // carries and in the filter types and values its elements hold.
+    for (case, count, filter_type) in [
+        ("one element past the maximum", 51usize, "TERM_MATCH"),
+        ("many elements past the maximum", 64, "ANY_OF"),
+    ] {
+        let filters: Vec<Value> = (0..count)
+            .map(|index| {
+                json!({
+                    "Type": filter_type,
+                    "Field": "instanceType",
+                    "Value": format!("t3.filter{index}"),
+                })
+            })
+            .collect();
+        let parsed = err(
+            &router,
+            "GetProducts",
+            &json!({ "ServiceCode": "AmazonEC2", "Filters": filters }),
+            400,
+            "InvalidParameterException",
+        )
+        .await;
+        let actual = error_message(&parsed);
+        let rendered: Vec<String> = (0..count)
+            .map(|index| {
+                format!("Filter(type={filter_type}, field=instanceType, value=t3.filter{index})")
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            envelope(&[clause(
+                &format!("[{}]", rendered.join(", ")),
+                "filters",
+                "Member must have length less than or equal to 50",
+            )]),
+            "case {case}: the clause must quote the submitted collection, got {actual:?}"
         );
     }
 }

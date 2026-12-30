@@ -64,6 +64,10 @@ pub const JOB_RUN_FORM_TYPE_NAME: &str = "JobRun";
 /// job, named the way the run's is ([`JOB_RUN_FORM_TYPE_NAME`]).
 pub const JOB_FORM_TYPE_NAME: &str = "Job";
 
+/// The `LineageForm$TypeName` the form a DATASET node carries is an instance of: the form of
+/// a dataset, named the way the two above are.
+pub const DATASET_FORM_TYPE_NAME: &str = "Dataset";
+
 /// What separates the namespace of an OpenLineage DATASET from its name in the identifier
 /// the events name its node by.
 ///
@@ -133,10 +137,6 @@ pub struct PostedLineageEvent {
     /// The instant the event states, as the modelled timestamp a node reports it as: parsed
     /// ONCE, where the payload is read, so nothing later re-derives an instant from a number.
     pub event_instant: ::aws_smithy_types::DateTime,
-    /// That same instant as the event STATED it, which is what a form reporting the run's own
-    /// clock reports — the run's instants are the producer's, so they are reported as the
-    /// producer wrote them and not re-rendered.
-    pub event_time: String,
     pub report: LineageEventReport,
 }
 
@@ -157,8 +157,8 @@ struct ReportedRun {
     run_id: String,
     /// The `eventType` the event stated, when it stated one.
     status: Option<String>,
-    /// The instant the event stated, as it stated it.
-    event_time: String,
+    /// The instant the event stated, as the parsed timestamp the catalog records it as.
+    event_instant: ::aws_smithy_types::DateTime,
 }
 
 impl ReportedRun {
@@ -186,9 +186,19 @@ const JOB: &str = "job";
 /// The payload member an OpenLineage DATASET event reports its dataset in.
 const DATASET: &str = "dataset";
 
-/// The payload members an OpenLineage run event lists the datasets a run read and wrote in.
+/// The payload members an OpenLineage event lists the datasets a run read and wrote in.
 const INPUTS: &str = "inputs";
 const OUTPUTS: &str = "outputs";
+
+/// The members EVERY OpenLineage event has to state, whichever kind it is: the software that
+/// emitted it and the version of the specification it is written against.
+///
+/// A hand-written catalog, from the OpenLineage event schema, whose base event requires
+/// `eventTime`, `producer` and `schemaURL` of every event kind — the Glue model carries the
+/// posted event as one opaque string (`LineageEvent`, `smithy_query(query="shape",
+/// shape="LineageEvent")`), so it states nothing about the document's own members. A payload
+/// leaving one of them out states less than an event has to state.
+const REQUIRED_EVENT_MEMBERS: [&str; 2] = ["producer", "schemaURL"];
 
 /// The members a thing an event names is read from.
 const NAME: &str = "name";
@@ -210,75 +220,85 @@ const RUN_END_STATES: [&str; 3] = ["COMPLETE", "ABORT", "FAIL"];
 
 /// Read `payload` as the OpenLineage event a post carries, or say why it is not one.
 ///
-/// The ONE reading of a posted payload: what makes a payload servable is that it is an
+/// The ONE reading of a posted payload. What makes a payload servable is that it is an
 /// OpenLineage RUN event — a JSON object reporting a `run` with a `runId`, the `job` that run
-/// belongs to, and the instant it happened at — or a DATASET event, which reports one dataset
-/// and that same instant. Anything else (text that is not JSON, an event reporting neither, an
-/// event leaving out the instant) is refused by [`NOT_A_LINEAGE_EVENT_MESSAGE`] and nothing is
+/// belongs to and the datasets it read and wrote — or a DATASET event, which reports one
+/// dataset ("Supported event types are run events and dataset events",
+/// `PostLineageEventRequest$Event`); and that it states every member such an event has to
+/// state: the three of [`REQUIRED_EVENT_MEMBERS`] and the instant, and, for each thing it
+/// names, the name it is known by ([`lineage_name`]).
+///
+/// Every payload that is not one — text that is no JSON document, a document reporting
+/// neither a run nor a dataset, one leaving a required member out and one stating a member
+/// no value can be read from — is refused by [`NOT_A_LINEAGE_EVENT_MESSAGE`], and nothing is
 /// recorded for it.
 pub fn posted_lineage_event(payload: &str) -> Result<PostedLineageEvent, String> {
-    let document: ::serde_json::Value =
-        ::serde_json::from_str(payload).map_err(|_| NOT_A_LINEAGE_EVENT_MESSAGE.to_string())?;
-    let object = document
-        .as_object()
-        .ok_or_else(|| NOT_A_LINEAGE_EVENT_MESSAGE.to_string())?;
+    read_lineage_event(payload).ok_or_else(|| NOT_A_LINEAGE_EVENT_MESSAGE.to_string())
+}
+
+/// The event `payload` carries, or `None` for a payload that is not one: the reading itself,
+/// with [`posted_lineage_event`] carrying the one sentence every failure of it is refused by,
+/// so no branch below can word a refusal of its own.
+fn read_lineage_event(payload: &str) -> Option<PostedLineageEvent> {
+    let document: ::serde_json::Value = ::serde_json::from_str(payload).ok()?;
+    let object = document.as_object()?;
 
     // The instant the event happened at: every OpenLineage event states one, so a payload
     // that states none — or states one no instant can be read from — is not an event the
     // catalog can record.
-    let event_time = object
-        .get(EVENT_TIME)
-        .and_then(::serde_json::Value::as_str)
-        .ok_or_else(|| NOT_A_LINEAGE_EVENT_MESSAGE.to_string())?
-        .to_string();
-    let event_instant =
-        stated_instant(&event_time).ok_or_else(|| NOT_A_LINEAGE_EVENT_MESSAGE.to_string())?;
+    let event_instant = stated_instant(object.get(EVENT_TIME).and_then(::serde_json::Value::as_str)?)?;
 
-    // A RUN event is the one that reports a run AND the job it belongs to; a dataset event
-    // reports a dataset alone, so neither carries what the other is recognised by.
-    let run = object
-        .get(RUN)
-        .and_then(::serde_json::Value::as_object)
-        .and_then(|run| run.get(RUN_ID))
-        .and_then(::serde_json::Value::as_str)
-        .filter(|run_id| !run_id.is_empty());
-    let report = match (run, object.get(JOB).and_then(lineage_name)) {
-        (Some(run_id), Some(job)) => LineageEventReport::Run {
+    // And the members every event states beside that instant ([`REQUIRED_EVENT_MEMBERS`]).
+    for required in REQUIRED_EVENT_MEMBERS {
+        object
+            .get(required)
+            .and_then(::serde_json::Value::as_str)
+            .filter(|stated| !stated.is_empty())?;
+    }
+
+    // Which kind of event the payload reports, read off the member that names the kind: a
+    // payload carrying `run` reports a run however readable that run is, so one whose `runId`
+    // or `job` cannot be read is a run event missing a member it has to state rather than an
+    // event of another kind.
+    let report = if object.contains_key(RUN) {
+        let run_id = object
+            .get(RUN)
+            .and_then(::serde_json::Value::as_object)
+            .and_then(|run| run.get(RUN_ID))
+            .and_then(::serde_json::Value::as_str)
+            .filter(|run_id| !run_id.is_empty())?;
+        LineageEventReport::Run {
             event_type: stated_run_state(object.get(EVENT_TYPE))?,
             run_id: run_id.to_string(),
-            job,
-            inputs: lineage_names(object.get(INPUTS)),
-            outputs: lineage_names(object.get(OUTPUTS)),
-        },
-        _ => LineageEventReport::Dataset {
-            dataset: object
-                .get(DATASET)
-                .and_then(lineage_name)
-                .ok_or_else(|| NOT_A_LINEAGE_EVENT_MESSAGE.to_string())?,
-        },
+            job: object.get(JOB).and_then(lineage_name)?,
+            inputs: lineage_names(object.get(INPUTS))?,
+            outputs: lineage_names(object.get(OUTPUTS))?,
+        }
+    } else {
+        LineageEventReport::Dataset {
+            dataset: object.get(DATASET).and_then(lineage_name)?,
+        }
     };
 
-    Ok(PostedLineageEvent {
+    Some(PostedLineageEvent {
         event_instant,
-        event_time,
         report,
     })
 }
 
-/// The run state a run event stated, when it stated one: a member of [`RUN_STATES`], and an
-/// error for a value outside it — a state the catalog has no record for is not one it can
-/// report back. A run event that states none is admitted: the OpenLineage run event schema
-/// leaves the member optional.
-fn stated_run_state(stated: Option<&::serde_json::Value>) -> Result<Option<String>, String> {
+/// The run state a run event stated, when it stated one: a member of [`RUN_STATES`], and
+/// `None` for a value outside it — a state the catalog has no record for is not one it can
+/// report back, so the payload is no event it serves. `Some(None)` for a run event that
+/// states none, which the OpenLineage run event schema leaves optional.
+fn stated_run_state(stated: Option<&::serde_json::Value>) -> Option<Option<String>> {
     match stated {
-        None | Some(::serde_json::Value::Null) => Ok(None),
+        None | Some(::serde_json::Value::Null) => Some(None),
         Some(stated) => {
             let state = stated
                 .as_str()
                 .map(str::to_uppercase)
-                .filter(|state| RUN_STATES.contains(&state.as_str()))
-                .ok_or_else(|| NOT_A_LINEAGE_EVENT_MESSAGE.to_string())?;
-            Ok(Some(state))
+                .filter(|state| RUN_STATES.contains(&state.as_str()))?;
+            Some(Some(state))
         }
     }
 }
@@ -287,28 +307,32 @@ fn stated_run_state(stated: Option<&::serde_json::Value>) -> Result<Option<Strin
 /// `namespace` it is unique in when the event states one.
 fn lineage_name(value: &::serde_json::Value) -> Option<LineageName> {
     let object = value.as_object()?;
-    let name = object
-        .get(NAME)
-        .and_then(::serde_json::Value::as_str)
-        .filter(|name| !name.is_empty())?;
-    Some(LineageName {
-        namespace: object
-            .get(NAMESPACE)
+    let stated = |member: &str| {
+        object
+            .get(member)
             .and_then(::serde_json::Value::as_str)
-            .filter(|namespace| !namespace.is_empty())
-            .map(str::to_string),
-        name: name.to_string(),
+            .filter(|stated| !stated.is_empty())
+            .map(str::to_string)
+    };
+    Some(LineageName {
+        namespace: stated(NAMESPACE),
+        name: stated(NAME)?,
     })
 }
 
-/// The datasets a payload member lists, in the order the event listed them. A member the
-/// event omits lists none, and an entry naming nothing is not one — a node is reported by the
-/// name the event gave it, so an entry with no name is nothing to report.
-fn lineage_names(value: Option<&::serde_json::Value>) -> Vec<LineageName> {
+/// The datasets a payload member lists, in the order the event listed them, or `None` when it
+/// lists an entry that names nothing fully ([`lineage_name`]) — a run event states the
+/// datasets it read and wrote, so one of them stated incompletely is a member of the event
+/// that cannot be read. A member the event omits lists none.
+fn lineage_names(value: Option<&::serde_json::Value>) -> Option<Vec<LineageName>> {
+    let Some(value) = value else {
+        return Some(Vec::new());
+    };
     value
-        .and_then(::serde_json::Value::as_array)
-        .map(|entries| entries.iter().filter_map(lineage_name).collect())
-        .unwrap_or_default()
+        .as_array()?
+        .iter()
+        .map(lineage_name)
+        .collect::<Option<Vec<LineageName>>>()
 }
 
 /// The instant an OpenLineage `eventTime` states, as the modelled timestamp, or `None` when no
@@ -335,27 +359,22 @@ fn stated_instant(stated: &str) -> Option<::aws_smithy_types::DateTime> {
 ///
 /// ONE sentence for every payload it refuses — text that is not JSON, a document reporting
 /// neither a run nor a dataset, one leaving out the instant every event states — because what
-/// each of them fails is the same requirement: "The lineage event that you want to post, in
-/// OpenLineage format. Supported event types are run events and dataset events"
-/// (`PostLineageEventRequest$Event`). It states that requirement and nothing the caller sent,
-/// so one payload's contents are never echoed back.
-pub const NOT_A_LINEAGE_EVENT_MESSAGE: &str =
-    "The event is not in OpenLineage format. Only OpenLineage run events and dataset events \
-     are supported.";
+/// each of them fails is the same requirement: the event must carry the fields an OpenLineage
+/// run or dataset event is required to carry ("The lineage event that you want to post, in
+/// OpenLineage format. Supported event types are run events and dataset events",
+/// `PostLineageEventRequest$Event`). Fixed text with no variable part, so one payload's
+/// contents are never echoed back.
+pub const NOT_A_LINEAGE_EVENT_MESSAGE: &str = "Event contains invalid or missing required fields";
 
 /// The message a node read is refused with for an identifier this catalog holds no lineage
 /// node under: the value of that refusal's `EntityNotFoundException$Message`.
 ///
-/// Worded the way this catalog words a miss of one of its own entities
-/// ([`super::glossary_not_found_message`], [`super::form_type_not_found_message`]): the
-/// resource is named as the API names it — a lineage node — and the identifier the request
-/// addressed is the sentence's one variable part. It is NOT wrapped in the catalog's error
-/// document, which is the business-metadata front end's recorded behaviour for the glossary
-/// and form type surfaces and is recorded for neither lineage operation.
-#[must_use]
-pub fn lineage_node_not_found_message(identifier: &str) -> String {
-    format!("Lineage node {identifier} not found.")
-}
+/// The lineage surface words no sentence for a node it holds nothing under — the refusal
+/// carries the error class alone, so a client reads WHICH error it is and nothing else — and
+/// the identifier the request addressed is therefore never echoed back. This is unlike the
+/// business-metadata front end, which words and wraps its own misses
+/// ([`super::glossary_not_found_message`], [`super::form_type_not_found_message`]).
+pub const LINEAGE_NODE_NOT_FOUND_MESSAGE: &str = "";
 
 /// One stored lineage node: what it is, the identifier the events name it by, what the latest
 /// event about it reported, and the neighbours the events have stated.
@@ -387,13 +406,17 @@ pub struct LineageNodeEntry {
     /// The `eventType` the latest event about that run stated, as the event stated it: the
     /// state of the run as of that event. `None` for a node no run event has stated one for.
     pub run_status: Option<String>,
-    /// The instant the run STARTED, as the event that reported its start stated it. `None`
-    /// until an event reporting it has been posted.
-    pub run_started_at: Option<String>,
     /// The instant the run ENDED, as the event that reported its end stated it
     /// ([`RUN_END_STATES`]). `None` while no event has reported the run ending, which is what
     /// a run still in flight reports.
-    pub run_ended_at: Option<String>,
+    pub run_ended_at: Option<::aws_smithy_types::DateTime>,
+    /// The instant this catalog RECORDED the node: the clock when the first event naming the
+    /// thing it stands for was processed. Kept through every later event, so the node reports
+    /// one creation instant however many events have named it since.
+    pub created_at: ::aws_smithy_types::DateTime,
+    /// The instant this catalog last processed an event naming this node, which is when the
+    /// record a read reports was last written.
+    pub updated_at: ::aws_smithy_types::DateTime,
     /// The nodes this one is downstream OF, as the processed events have stated them: for a
     /// dataset a job wrote, that job; for a job and for each run of it, the datasets that were
     /// read.
@@ -423,22 +446,18 @@ impl LineageNodeEntry {
     /// Record what `reported` says about the run this node reports.
     ///
     /// A further event about the SAME run reports a later state of that one execution: the
-    /// state it states, and the instant it states as the instant the run started or ended
-    /// — which side of the run that is comes from the state the event reports
-    /// ([`RUN_END_STATES`]), because a run's start and its end are each reported by one event.
-    /// An event about ANOTHER run of the same job is a different execution, so the node takes
-    /// that run and nothing of the one before it.
+    /// state it states, and — for an event reporting the run coming to rest
+    /// ([`RUN_END_STATES`]) — the instant it ended at. An event about ANOTHER run of the same
+    /// job is a different execution, so the node takes that run and nothing of the one before
+    /// it.
     fn report_run(&mut self, reported: &ReportedRun) {
         if self.run_id.as_deref() != Some(reported.run_id.as_str()) {
             self.run_id = Some(reported.run_id.clone());
-            self.run_started_at = None;
             self.run_ended_at = None;
         }
         self.run_status.clone_from(&reported.status);
         if reported.ends_the_run() {
-            self.run_ended_at = Some(reported.event_time.clone());
-        } else {
-            self.run_started_at = Some(reported.event_time.clone());
+            self.run_ended_at = Some(reported.event_instant);
         }
     }
 
@@ -447,7 +466,9 @@ impl LineageNodeEntry {
     /// Every member is read off the stored node, so two reads of one node cannot describe it
     /// differently and nothing a caller sent is echoed back. Both neighbour lists are reported
     /// — a side with no neighbour as the empty list, which is what the graph states about it —
-    /// bounded by the model's own ceiling ([`MAX_LINEAGE_NODE_NEIGHBORS`]).
+    /// bounded by the model's own ceiling ([`MAX_LINEAGE_NODE_NEIGHBORS`]). The two instants
+    /// the catalog holds for the record itself are reported beside them: when it recorded this
+    /// node and when it last wrote it.
     #[must_use]
     pub fn report(&self) -> crate::ops::types::GetLineageNodeOutput {
         crate::ops::types::GetLineageNodeOutput {
@@ -462,68 +483,69 @@ impl LineageNodeEntry {
             upstream_nodes: Some(node_references(&self.upstream_node_ids)),
             downstream_nodes: Some(node_references(&self.downstream_node_ids)),
             forms_output: Some(self.forms()),
+            created_at: Some(self.created_at),
+            updated_at: Some(self.updated_at),
         }
     }
 
     /// "The metadata of the specified lineage node, as a list of forms"
     /// (`GetLineageNodeResponse$FormsOutput`).
     ///
-    /// A DATASET node carries none: an event states no metadata for the data it names.
+    /// Every node carries the form of the thing it stands for, and that form's content
+    /// describes THAT thing and nothing else:
     ///
-    /// Every node an event reports a RUN for carries the form of that RUN
-    /// ([`JOB_RUN_FORM_TYPE_NAME`]): the `runId` the event named it by, the identifier of the
-    /// run's own node, the state the latest event about it stated, the instants that run
-    /// started and ended at, and the job it is one execution of. A JOB node carries it for the
-    /// LATEST run of that job, because this surface binds nothing that lists a job's runs —
-    /// `GetLineageNode` and `PostLineageEvent` are the whole of it — so a client that knows a
-    /// job reaches its current execution from the job node.
-    ///
-    /// A JOB node carries the form of the JOB as well ([`JOB_FORM_TYPE_NAME`]), which is what
-    /// names that current execution: the job's own identifier and the identifier of the node of
-    /// its latest run. A run node carries no job form — which run of a job is its latest is the
-    /// JOB's state, not one run's.
+    /// * a DATASET node carries the dataset form ([`DATASET_FORM_TYPE_NAME`]) with an empty
+    ///   document, because an OpenLineage event states no typed attribute for the data it
+    ///   names, and a form with nothing in it is still the form the node carries;
+    /// * every node an event reports a RUN for carries the form of that RUN
+    ///   ([`JOB_RUN_FORM_TYPE_NAME`]): the instant that run came to rest, the job it is one
+    ///   execution of and the state the latest event about it stated. A JOB node carries it
+    ///   for the LATEST run of that job, because this surface binds nothing that lists a
+    ///   job's runs — `GetLineageNode` and `PostLineageEvent` are the whole of it — so a
+    ///   client that knows a job reaches its current execution from the job node;
+    /// * a JOB node carries the form of the JOB as well ([`JOB_FORM_TYPE_NAME`]), which names
+    ///   that current execution: the identifier of the node of its latest run. A run node
+    ///   carries no job form — which run of a job is its latest is the JOB's state, not one
+    ///   run's.
     ///
     /// Every value is read off the stored node, so a read reports the run as the posted events
-    /// left it and nothing a caller sent is echoed back.
+    /// left it and nothing a caller sent is echoed back, and each key is one the form's own
+    /// kind describes: a consumer reading the document finds the thing it was built for and
+    /// nothing beside it.
     #[must_use]
     pub fn forms(&self) -> Vec<crate::ops::types::LineageForm> {
-        let Some(run_id) = self.run_id.as_deref() else {
-            return Vec::new();
-        };
-        let run_identifier = self.run_source_identifier();
         let mut forms: Vec<crate::ops::types::LineageForm> = Vec::new();
+
+        if self.type_name == LINEAGE_NODE_TYPE_DATASET {
+            forms.push(lineage_form(
+                DATASET_FORM_TYPE_NAME,
+                ::serde_json::Map::new(),
+            ));
+            return forms;
+        }
+
+        if self.run_id.is_none() {
+            return forms;
+        }
+        let run_identifier = self.run_source_identifier();
 
         if self.type_name == LINEAGE_NODE_TYPE_JOB {
             let mut job = ::serde_json::Map::new();
-            job.insert("id".to_string(), self.source_identifier.as_str().into());
-            job.insert("name".to_string(), self.name.as_str().into());
             job.insert("latestRunId".to_string(), run_identifier.as_str().into());
             forms.push(lineage_form(JOB_FORM_TYPE_NAME, job));
         }
 
         let mut run = ::serde_json::Map::new();
-        run.insert("jobRunId".to_string(), run_id.into());
-        run.insert(
-            "jobRunSourceIdentifier".to_string(),
-            run_identifier.as_str().into(),
-        );
+        // The instant the run came to rest, as the event that reported its end stated it,
+        // stated at the resolution this form states an instant to ([`form_instant`]).
+        if let Some(ended_at) = self.run_ended_at {
+            run.insert("endTime".to_string(), form_instant(ended_at).into());
+        }
         if let Some(job) = self.job_source_identifier() {
-            run.insert(
-                "Job".to_string(),
-                ::serde_json::json!({ "id": job, "latestRunId": run_identifier }),
-            );
+            run.insert("job".to_string(), ::serde_json::json!({ "id": job }));
         }
         if let Some(status) = self.run_status.as_deref() {
             run.insert("status".to_string(), status.into());
-        }
-        // The two instants the run itself has: the one the event reporting its start stated,
-        // and the one the event reporting its end stated — each as that event stated it, so the
-        // form reports the run's own clock and not this emulator's.
-        if let Some(started_at) = self.run_started_at.as_deref() {
-            run.insert("startTime".to_string(), started_at.into());
-        }
-        if let Some(ended_at) = self.run_ended_at.as_deref() {
-            run.insert("endTime".to_string(), ended_at.into());
         }
         forms.push(lineage_form(JOB_RUN_FORM_TYPE_NAME, run));
         forms
@@ -560,6 +582,18 @@ impl LineageNodeEntry {
             _ => None,
         }
     }
+}
+
+/// One instant as a lineage form states it: the ISO-8601 UTC date-time at WHOLE-SECOND
+/// resolution.
+///
+/// A form's instants are stated at the resolution this surface states them to, whatever
+/// resolution the posted event wrote — a producer stating milliseconds and one stating whole
+/// seconds describe the same moment, and a consumer parsing the document reads one form of it.
+fn form_instant(at: ::aws_smithy_types::DateTime) -> String {
+    ::aws_smithy_types::DateTime::from_secs(at.secs())
+        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_default()
 }
 
 /// One metadata form of a lineage node: the form type it is an instance of and its content,
@@ -774,18 +808,25 @@ impl ComAmazonawsGlueAwsglueState {
             .count()
     }
 
-    /// Record the nodes and the edges `posted` contributes.
+    /// Record the nodes and the edges `posted` contributes, as of the clock `now`.
     ///
     /// The ONE place a lineage node is created or moved on, so no later path can shape the
-    /// graph differently. A node this catalog already holds KEEPS its `LineageNodeId` and
-    /// takes the latest event's instant and run state; an event naming a thing for the first
-    /// time mints that node's id. The edges the event states are ADDED to the ones already
-    /// recorded, because the graph is what every processed event states together.
+    /// graph differently. A node this catalog already holds KEEPS its `LineageNodeId` and its
+    /// creation instant and takes the latest event's instant and run state; an event naming a
+    /// thing for the first time mints that node's id and dates it. The edges the event states
+    /// are ADDED to the ones already recorded, because the graph is what every processed event
+    /// states together.
     ///
-    /// Nothing here reads the clock: what a node reports is the instant the EVENT states, so
-    /// two readers of one graph see one answer however long after the post they ask.
-    pub fn record_lineage_event(&mut self, posted: &PostedLineageEvent) {
+    /// `now` is the only clock reading here, and it dates the catalog's own WRITE: what a node
+    /// reports about the thing it stands for is the instant the EVENT states, so two readers
+    /// of one graph see one answer however long after the post they ask.
+    pub fn record_lineage_event(
+        &mut self,
+        posted: &PostedLineageEvent,
+        now: ::std::time::SystemTime,
+    ) {
         let graph = event_graph(posted);
+        let recorded_at = super::to_date_time(now);
         // What this event reports about a run, for the two kinds of node that report one: the
         // run itself and the JOB it is one execution of. A dataset event reports no run.
         let reported_run = match &posted.report {
@@ -794,7 +835,7 @@ impl ComAmazonawsGlueAwsglueState {
             } => Some(ReportedRun {
                 run_id: run_id.clone(),
                 status: event_type.clone(),
-                event_time: posted.event_time.clone(),
+                event_instant: posted.event_instant,
             }),
             LineageEventReport::Dataset { .. } => None,
         };
@@ -822,6 +863,9 @@ impl ComAmazonawsGlueAwsglueState {
                             held.report_run(run);
                         }
                     }
+                    // The record was written by this event whatever it reported about the
+                    // thing, so the instant the catalog last wrote it is this one.
+                    held.updated_at = recorded_at;
                     held.id.clone()
                 }
                 None => {
@@ -839,8 +883,9 @@ impl ComAmazonawsGlueAwsglueState {
                             event_timestamp: posted.event_instant,
                             run_id: None,
                             run_status: None,
-                            run_started_at: None,
                             run_ended_at: None,
+                            created_at: recorded_at,
+                            updated_at: recorded_at,
                             upstream_node_ids: Vec::new(),
                             downstream_node_ids: Vec::new(),
                         };

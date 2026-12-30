@@ -3,15 +3,15 @@
 //! WHEN the datapoints a client has just published decide the metric alarm that watches them, end
 //! to end over the wire.
 //!
-//! ONE rule, asserted over a table: **an evaluation grades only the periods that have CLOSED, so a
-//! datapoint published into the period the clock is IN decides the alarm no earlier than the
-//! instant that period ends — the publish, the grading and the transition it produces cannot all
-//! happen inside the period being graded.** A period is one datapoint out of every observation
-//! stamped inside it — "CloudWatch aggregates all data points with time stamps that fall within
-//! each one-hour period" (`smithy_query(query="doc",shape="GetMetricStatistics")`) — and that
-//! aggregation is not in while the period is still being published into, so an evaluation running
-//! inside it can conclude nothing of it: neither that it held nothing, nor that what it holds now
-//! is all it will hold.
+//! ONE rule, asserted over a table: **a sliding window's evaluated range advances with the
+//! evaluation, so a datapoint published into the period the clock is IN decides the alarm at the
+//! next evaluation of it — the publish, the grading and the transition it produces all happen
+//! inside the period being graded, and the verdict is explained by exactly the datapoint
+//! published.** A period is one datapoint out of every observation stamped inside it — "CloudWatch
+//! aggregates all data points with time stamps that fall within each one-hour period"
+//! (`smithy_query(query="doc",shape="GetMetricStatistics")`) — and a rolling range reads that
+//! aggregation as it stands: what the period holds when the evaluation runs is what the verdict is
+//! taken over.
 //!
 //! Which period a datapoint falls in is decided by the instant it is stored at, and that is what
 //! its publisher declared: "Setting this to 1 specifies this metric as a high-resolution metric, so
@@ -23,21 +23,22 @@
 //! evaluation window selects: "Set exactly one of its members, `SlidingWindow` or
 //! `WallClockWindow`. If you don't set `EvaluationWindow`, the alarm uses a `SlidingWindow` by
 //! default." (`smithy_query(query="shape",shape="EvaluationWindow")`), a sliding window being the
-//! one that "advances each time the alarm is evaluated, forming a rolling time window". Every row
+//! one that "advances each time the alarm is evaluated, forming a rolling time window" and the one
+//! to choose "when you need the fastest detection". Every row
 //! here takes that default, the window a client writing an alarm gets without asking, whose
 //! boundaries are counted back from the granule its series is read at — the minute, or the alarm's
 //! own period where that is finer.
 //!
 //! The rows differ along what the rule generalises over: the alarm's `Period` (a sub-minute
 //! cadence, the minute and two multiples of it), the granularity the datapoint is stored at
-//! (regular, named and unnamed, and high resolution), and so how wide the period that has to close
-//! is. Every row asserts the same two things: no verdict over the datapoint while its period is
-//! open, and the verdict over exactly that datapoint once the period has closed, written no earlier
-//! than the close.
+//! (regular, named and unnamed, and high resolution), and so how wide the period the datapoint
+//! lands in is. Every row asserts the verdict over exactly that datapoint; the rows whose publish
+//! left a generous stretch of that period still ahead are held to the instant of the verdict too —
+//! written before the period closed.
 //!
 //! The second test is the other face of the same rule, on the one state a caller writes directly: a
 //! state `SetAlarmState` forced is taken back by the alarm's own next evaluation once that
-//! evaluation has a closed period to grade, and a client that publishes into the series has asked
+//! evaluation has a datapoint to grade, and a client that publishes into the series has asked
 //! for it — while an alarm nothing publishes for keeps the forced state for its own cadence.
 //!
 //! `PutMetricData` stamps a datapoint at the instant of the call when the client names no time
@@ -52,7 +53,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    alarm_stamp, build_router, described_alarm, now_secs, ok, wait_for_evaluation,
+    alarm_stamp, build_router, described_alarm, now_secs, ok,
     wait_for_period_room, AlarmKind, LOOK_INTERVAL, WORK_WAIT,
 };
 
@@ -82,17 +83,16 @@ const MINUTE_SECS: f64 = 60.0;
 const HIGH_RESOLUTION: i64 = 1;
 
 /// How much of the minute must still be ahead when the rows publish: enough for every row's
-/// publish, its alarm write and the read after the evaluation delay to land while the period that
-/// datapoint fell in is STILL open. Nothing is asserted about how long that takes — a row whose
-/// period closed in between skips the open-period half and is only held to the other one, which is
-/// the next thing the test waits for anyway.
+/// publish, its alarm write and the verdict the publish makes due to land while the period that
+/// datapoint fell in is STILL open. Nothing is asserted about how long that takes — the instant of
+/// the verdict is only held against the close for the rows this much room really belongs to, which
+/// is decided by each row's own granule and not by the speed of the host.
 const MINUTE_ROOM_SECS: f64 = 20.0;
 
 /// The states a row may read, of the modelled catalog (`StateValue`: `OK | ALARM |
 /// INSUFFICIENT_DATA`).
 const ALARM: &str = "ALARM";
 const OK: &str = "OK";
-const INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
 
 /// One row: the alarm's cadence and the resolution its datapoint is stored at — together deciding
 /// how wide the period the datapoint lands in is, and so when that period closes.
@@ -279,10 +279,10 @@ fn cited_datapoints(case: &str, alarm: &Value) -> Vec<f64> {
         .unwrap_or_default()
 }
 
-/// RULE: a datapoint published into the period the clock is in decides the alarm only once that
-/// period has closed — the verdict is held back, never the datapoint.
+/// RULE: a datapoint published into the period the clock is in decides the alarm at the next
+/// evaluation of it — the range advances into that period rather than waiting for it to close.
 #[tokio::test]
-async fn a_just_published_datapoint_decides_the_alarm_only_once_its_period_has_closed() {
+async fn a_just_published_datapoint_decides_the_alarm_inside_its_own_period() {
     // Every row watches its own series, so all of them are driven on ONE emulator and the phase of
     // the minute is waited for once rather than per row.
     let router = build_router();
@@ -291,36 +291,20 @@ async fn a_just_published_datapoint_decides_the_alarm_only_once_its_period_has_c
     let names: Vec<String> = (0..ROWS.len())
         .map(|index| format!("just-published-period-{index}"))
         .collect();
-    let mut closings: Vec<f64> = Vec::with_capacity(ROWS.len());
+    // Each row's publish instant beside the instant the period it fell in closes at.
+    let mut published: Vec<(f64, f64)> = Vec::with_capacity(ROWS.len());
     for ((index, row), name) in ROWS.iter().enumerate().zip(&names) {
         let at = now_secs();
         publish(&router, index, BREACHING_VALUE, row.storage_resolution, at).await;
         given_alarm(&router, name, index, row.period).await;
-        closings.push(closes_at(row, aggregated_instant(at, row.storage_resolution)));
+        published.push((at, closes_at(row, aggregated_instant(at, row.storage_resolution))));
     }
 
-    // The evaluation the write owes has run, and the period each row published into is still the
-    // one the clock is in: nothing of it is graded, so every row is still reporting the state its
-    // write left behind. A row whose period closed while the batch was running has already shown
-    // the other half of the rule below, and is held only to that.
-    wait_for_evaluation();
-    for ((row, name), closes) in ROWS.iter().zip(&names).zip(&closings) {
-        let case = row.case;
-        if now_secs() >= *closes {
-            continue;
-        }
-        let reported = reported_state(&router, case, name).await;
-        assert_eq!(
-            reported, INSUFFICIENT_DATA,
-            "case {case:?}: expected {INSUFFICIENT_DATA} while the period the datapoint was \
-             published into has not closed (at {closes}), got {reported:?}"
-        );
-    }
-
-    // And once that period has closed, the same datapoint decides every row — explained by the
-    // value it carried, and written no earlier than the close: what the rule holds back is the
-    // instant of the verdict, never the verdict itself.
-    for ((row, name), closes) in ROWS.iter().zip(&names).zip(&closings) {
+    // The datapoint decides every row, explained by the value it carried. A row whose publish left
+    // a generous stretch of its own period still ahead is held to the instant of the verdict as
+    // well: it was written while that period was still open, which is what tells a range that
+    // advanced into the period from one that waited for its boundary.
+    for ((row, name), (at, closes)) in ROWS.iter().zip(&names).zip(&published) {
         let case = row.case;
         let alarm = until_state(&router, case, name, ALARM).await;
         assert_eq!(
@@ -334,12 +318,15 @@ async fn a_just_published_datapoint_decides_the_alarm_only_once_its_period_has_c
             "case {case:?}: expected the verdict to be explained by the datapoint published, got \
              {alarm}"
         );
+        if *closes - *at < MINUTE_ROOM_SECS {
+            continue;
+        }
         let updated = alarm_stamp(&alarm, "StateUpdatedTimestamp")
             .unwrap_or_else(|| panic!("case {case:?}: no StateUpdatedTimestamp in {alarm}"));
         assert!(
-            updated >= *closes,
-            "case {case:?}: the state was written only after the period closed, so {updated} must \
-             be at or after {closes}, got {alarm}"
+            updated < *closes,
+            "case {case:?}: the datapoint was graded inside the period it fell in, so {updated} \
+             must be before that period closes (at {closes}), got {alarm}"
         );
     }
 }

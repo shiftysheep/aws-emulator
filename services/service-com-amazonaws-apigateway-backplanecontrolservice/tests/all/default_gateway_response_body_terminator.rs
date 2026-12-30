@@ -6,8 +6,9 @@
 //! THE RULE UNDER TEST, one level above any one api:
 //!
 //! > The body of a refusal the endpoint rendered ITSELF from a gateway RESPONSE TYPE's own
-//! > default template ENDS AT that document — the endpoint appends no byte of its own past it,
-//! > for every response type alike — whatever status the
+//! > default template is that document followed by whatever the REFUSAL's own class sends past
+//! > it — nothing at all for every class but the credential refusal of the missing-token one,
+//! > which carries a single line terminator — whatever status the
 //! > api answers that type under; a body a `responseTemplates` entry the api declared
 //! > rendered, and an integration's own answer, are sent exactly as written, with nothing
 //! > appended to either. The `Content-Length` the answer announces is the body's own byte
@@ -20,17 +21,10 @@
 //! `$context.responseLength`.
 //!
 //! The rows span what the rule generalises over: HOW a refusal of the type a call carrying no
-//! placeable credential or route earns is reached (an `AWS_IAM` method reached with no
-//! credential at all, and a route the deployment holds no method for), the OTHER default
-//! bodies a 403 of the same stage carries (a key-required method reached with no key, a stage
-//! the api does not hold), the answer of a method that is SERVED, and — across three apis
-//! standing the same routes up — what the api declares for that response type: nothing, a
-//! `PutGatewayResponse` carrying a response template of its own, and one carrying a status code
-//! ALONE, which leaves the type's own default body in force under a status the developer chose.
-//!
-//! The rows span what the rule generalises over: HOW a refusal of the type a call carrying no
-//! placeable credential or route earns is reached (an `AWS_IAM` method reached with no
-//! credential at all, and a route the deployment holds no method for), the OTHER default
+//! placeable credential or route earns is reached — an `AWS_IAM` method reached with no
+//! credential at all, which is the CREDENTIAL half of that one response type, against a route
+//! the deployment holds no method for and a verb the matched resource declares no method for,
+//! which are its ROUTE half — the OTHER default
 //! bodies a 403 of the same stage carries (a key-required method reached with no key, a stage
 //! the api does not hold), the answer of a method that is SERVED, and — across three apis
 //! standing the same routes up — what the api declares for that response type: nothing, a
@@ -61,9 +55,12 @@ const REFUSED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 /// nothing of any body).
 const REFUSED_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
 
-/// What the endpoint sends PAST that document: nothing at all, for this response type as for
-/// every other. Recorded behaviour of the same plane, per response type.
-const REFUSED_TERMINATOR: &str = "";
+/// What the endpoint sends PAST that document, per REFUSAL of that one response type:
+/// a single line terminator for the refusal of a method whose authorization needed a
+/// CREDENTIAL the request did not carry, and nothing at all for the refusal of a route the
+/// deployment cannot place. Recorded behaviour of the same plane, per refusal.
+const CREDENTIAL_TERMINATOR: &str = "\n";
+const ROUTE_TERMINATOR: &str = "";
 
 /// The document the endpoint answers the OTHER 403s of this suite with — a key-required method
 /// reached with no key (`INVALID_API_KEY`) and a stage the api does not hold (`ACCESS_DENIED`)
@@ -120,19 +117,18 @@ impl Declared {
         }
     }
 
-    /// The status and body the refusals of that type earn under this declaration.
-    fn refusal(self) -> (u16, String) {
+    /// The status and body a refusal of that type whose own class sends `terminator` past the
+    /// rendered document earns under this declaration.
+    fn refusal(self, terminator: &str) -> (u16, String) {
         match self {
-            Self::Nothing => (
-                DEFAULT_STATUS,
-                format!("{REFUSED_DOCUMENT}{REFUSED_TERMINATOR}"),
-            ),
+            Self::Nothing => (DEFAULT_STATUS, format!("{REFUSED_DOCUMENT}{terminator}")),
             // A developer's own template is rendered and NOTHING is appended to it.
             Self::Template => (TEMPLATED_STATUS, CUSTOM_DOCUMENT.to_string()),
-            // A status alone leaves the type's own default body in force.
+            // A status alone leaves the type's own default body in force, terminated as that
+            // refusal's own class terminates it.
             Self::StatusOnly => (
                 STATUS_ONLY_STATUS,
-                format!("{REFUSED_DOCUMENT}{REFUSED_TERMINATOR}"),
+                format!("{REFUSED_DOCUMENT}{terminator}"),
             ),
         }
     }
@@ -141,8 +137,9 @@ impl Declared {
 /// What a row expects.
 enum Answer {
     /// The refusal of the response type the api customizes, whose status and body its own
-    /// declaration decides ([`Declared::refusal`]).
-    RefusedType,
+    /// declaration decides ([`Declared::refusal`]), carrying what that refusal's own class
+    /// sends past the rendered document.
+    RefusedType(&'static str),
     /// A refusal of a status and DEFAULT document of this row's own, which no declaration of
     /// that type changes: the endpoint renders it and appends nothing.
     Refused(u16, &'static str),
@@ -165,13 +162,19 @@ const ROWS: &[Row] = &[
         case: "the AWS_IAM method reached with no credential at all",
         verb: "GET",
         path: "signed",
-        answer: Answer::RefusedType,
+        answer: Answer::RefusedType(CREDENTIAL_TERMINATOR),
     },
     Row {
         case: "a route the deployment holds no method for",
         verb: "GET",
         path: "nowhere",
-        answer: Answer::RefusedType,
+        answer: Answer::RefusedType(ROUTE_TERMINATOR),
+    },
+    Row {
+        case: "a verb the matched resource declares no method for",
+        verb: "DELETE",
+        path: "open",
+        answer: Answer::RefusedType(ROUTE_TERMINATOR),
     },
     Row {
         case: "a key-required method reached with no key",
@@ -188,14 +191,14 @@ const ROWS: &[Row] = &[
 ];
 
 #[tokio::test]
-async fn a_default_gateway_response_body_ends_at_the_document() {
+async fn a_default_gateway_response_body_carries_the_ending_its_refusal_states() {
     let gateway = Gateway::new();
     for declared in [Declared::Nothing, Declared::Template, Declared::StatusOnly] {
         let api = deployed_api(&gateway, declared).await;
         for row in ROWS {
             let case = format!("{} under a {} api", row.case, declared.name());
             let (status, expected) = match row.answer {
-                Answer::RefusedType => declared.refusal(),
+                Answer::RefusedType(terminator) => declared.refusal(terminator),
                 Answer::Refused(status, document) => (status, document.to_string()),
                 Answer::Served(status, body) => (status, body.to_string()),
             };

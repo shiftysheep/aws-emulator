@@ -9,11 +9,12 @@
 //!
 //! > a refused request names, per violated constraint, the offending MEMBER PATH
 //! > and the CONSTRAINT it violated and nothing of the value the caller sent (an
-//! > absent member being reported as the `null` it was); a violation on an
-//! > ELEMENT of a collection is reported against the collection member itself
-//! > with the element's constraint nested inside
-//! > `Member must satisfy constraint: [ … ]`; and a `@pattern` is quoted without
-//! > the `^` / `$` anchors the model spells it with.
+//! > absent member being reported as the `null` it was); a refused ELEMENT of a
+//! > collection is ONE error against the collection member itself, carrying that
+//! > element target's WHOLE declared constraint set nested inside
+//! > `Member must satisfy constraint: [ … ]`; an enum value set is listed in the
+//! > order the service publishes it; and a `@pattern` is quoted without the
+//! > `^` / `$` anchors the model spells it with.
 //!
 //! Every row below differs from the others along what that rule generalises
 //! over: the constraint class (`@range`, `@length`, `@pattern`, enum value set,
@@ -41,6 +42,29 @@ const ID_PATTERN: &str = "wsinst-[0-9a-zA-Z]{8,63}";
 /// `^([\p{L}\p{Z}\p{N}_.:/=+\-@]+)$` without its anchors
 /// (`smithy_query(query="shape",shape="TagKey")`).
 const TAG_KEY_PATTERN: &str = r"([\p{L}\p{Z}\p{N}_.:/=+\-@]+)";
+
+/// Everything a `TagKey` must satisfy, as the service lists it when it refuses an
+/// element of a `TagKey` collection: the element target's WHOLE declared constraint set
+/// (`@length 1..128`, `@pattern`, `smithy_query(query="shape",shape="TagKey")`), in the
+/// order the service publishes — maximum length, minimum length, pattern — and not only
+/// the constraints the refused element happened to fail.
+fn tag_key_constraint_set() -> String {
+    format!(
+        "Member must have length less than or equal to 128, Member must have length greater \
+         than or equal to 1, Member must satisfy regular expression pattern: {TAG_KEY_PATTERN}"
+    )
+}
+
+/// The one error a refused `TagKeys` element states, whichever element and whichever of
+/// its constraints the walk found: the collection member is named once, and its element
+/// target's whole constraint set is nested inside the element wrapper.
+fn refused_tag_key_element() -> String {
+    format!(
+        "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: \
+         Member must satisfy constraint: [{}]",
+        tag_key_constraint_set()
+    )
+}
 
 /// `ClientToken`'s `@pattern` as advertised: the modelled `^[\x20-\x7E]+$`
 /// without its anchors — printable ASCII
@@ -257,28 +281,20 @@ async fn a_clause_names_the_member_path_and_the_constraint_only() {
             ),
         },
         // A refused scalar LIST ELEMENT: reported against the list member, with
-        // the element's constraint nested.
+        // the element target's whole constraint set nested.
         Case {
             name: "a tagKeys element outside the TagKey pattern",
             operation: "UntagResource",
             body: json!({ "WorkspaceInstanceId": valid_id(23), "TagKeys": ["no questions?"] }),
-            message: format!(
-                "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: \
-                 Member must satisfy constraint: [Member must satisfy regular expression \
-                 pattern: {TAG_KEY_PATTERN}]"
-            ),
+            message: refused_tag_key_element(),
         },
-        // An element failing TWO of its constraints nests each of them.
+        // An element failing TWO of its constraints is still ONE error against the
+        // collection member, with the same set nested.
         Case {
             name: "an empty tagKeys element",
             operation: "UntagResource",
             body: json!({ "WorkspaceInstanceId": valid_id(23), "TagKeys": [""] }),
-            message: format!(
-                "2 validation errors detected: Value at 'tagKeys' failed to satisfy constraint: \
-                 Member must satisfy constraint: [Member must have length greater than or equal \
-                 to 1]; Value at 'tagKeys' failed to satisfy constraint: Member must satisfy \
-                 constraint: [Member must satisfy regular expression pattern: {TAG_KEY_PATTERN}]"
-            ),
+            message: refused_tag_key_element(),
         },
         // The COLLECTION's own `@length` is a violation of the collection, not of
         // an element, so it is NOT nested: `TagKeyList` is `length 1..50`.
@@ -530,4 +546,228 @@ async fn a_value_inside_every_published_bound_is_not_refused() {
              (200, a not-found, or 501), got {status} with {raw}"
         );
     }
+}
+
+/// A `TagKey` of `len` characters that satisfies the modelled pattern, for a row that
+/// exercises a length bound on its own.
+fn valid_tag_key(len: usize) -> String {
+    "k".repeat(len)
+}
+
+#[tokio::test]
+async fn a_refused_element_states_its_targets_whole_constraint_set_as_one_error() {
+    let router = router();
+    // Every row refuses ONE element of ONE collection member, so every row is one
+    // validation error naming that member once, carrying the element target's whole
+    // declared constraint set — whichever of those constraints the element failed, and
+    // however many elements failed.
+    //
+    // The rows differ along what the rule generalises over: which constraint the element
+    // violates (minimum length, maximum length, pattern, both a length bound and the
+    // pattern), how far outside it is (one past the published maximum, and far past it),
+    // the element's position in the collection, and how many elements are refused.
+    let one_over_max = valid_tag_key(129);
+    let far_over_max = valid_tag_key(1_024);
+    let elements: Vec<(&str, Vec<String>)> = vec![
+        ("an element outside the pattern", vec!["no questions?".to_string()]),
+        ("an element below the minimum length", vec![String::new()]),
+        (
+            "an element one past the maximum length",
+            vec![one_over_max.clone()],
+        ),
+        (
+            "an element far past the maximum length",
+            vec![far_over_max.clone()],
+        ),
+        (
+            "an element past the maximum length AND outside the pattern",
+            vec![format!("{one_over_max}?")],
+        ),
+        (
+            "a refused element after an accepted one",
+            vec!["Kéy.1:a/b=c+d-e@f".to_string(), String::new()],
+        ),
+        (
+            "a refused element before an accepted one",
+            vec!["no questions?".to_string(), "env".to_string()],
+        ),
+        (
+            "several refused elements failing different constraints",
+            vec![String::new(), "no questions?".to_string(), one_over_max.clone()],
+        ),
+    ];
+
+    for (name, keys) in elements {
+        let body = json!({ "WorkspaceInstanceId": valid_id(23), "TagKeys": keys });
+        let actual = refusal_message(&router, name, "UntagResource", &body).await;
+        let expected = refused_tag_key_element();
+        assert_eq!(
+            actual, expected,
+            "case {name:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    // The count counts the request's refused MEMBERS, not the violations the walk found:
+    // a request whose id breaks two of its own constraints and whose tag key breaks the
+    // element rule states three errors, one per constraint for the scalar member and one
+    // for the whole collection member.
+    let name = "a scalar member and a collection element in one request";
+    let body = json!({ "WorkspaceInstanceId": "wsinst-1234567", "TagKeys": [""] });
+    let actual = refusal_message(&router, name, "UntagResource", &body).await;
+    let expected = format!(
+        "3 validation errors detected: Value at 'workspaceInstanceId' failed to satisfy \
+         constraint: Member must have length greater than or equal to 15; Value at \
+         'workspaceInstanceId' failed to satisfy constraint: Member must satisfy regular \
+         expression pattern: {ID_PATTERN}; Value at 'tagKeys' failed to satisfy constraint: \
+         Member must satisfy constraint: [{}]",
+        tag_key_constraint_set()
+    );
+    assert_eq!(
+        actual, expected,
+        "case {name:?}: expected {expected:?}, got {actual:?}"
+    );
+}
+
+/// The values listed inside the one `Member must satisfy enum value set: [ … ]` of
+/// `message`, in the order the message lists them.
+fn listed_enum_values(case: &str, message: &str) -> Vec<String> {
+    let opening = "Member must satisfy enum value set: [";
+    let listed = message
+        .split_once(opening)
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected an enum value set in the message, got {message:?}")
+        })
+        .0;
+    listed.split(", ").map(str::to_string).collect()
+}
+
+/// One row of the enum-order table: the request that refuses a value outside an enum, the
+/// order the service publishes that enum's values in, and the value set the model declares.
+struct EnumOrderCase {
+    /// What this row exercises, named in every assertion.
+    name: &'static str,
+    operation: &'static str,
+    body: Value,
+    published: &'static [&'static str],
+    modelled: &'static [&'static str],
+}
+
+#[tokio::test]
+async fn an_enum_value_set_is_listed_in_the_order_the_service_publishes_it() {
+    let router = router();
+    // The published order is NOT the model's declaration order and is not derivable from
+    // it, so each row pairs the order the service publishes with the value set the model
+    // declares: the listed values must be that set, as a SEQUENCE in the published order.
+    //
+    // SOURCE of each published order: the refusal AWS answers for a value outside that
+    // enum's set. The rows differ along the enum, the member carrying it (a member of a
+    // structure member, and an element of a collection), the operation, and the value
+    // sent (a value of no enum, one in the wrong case, and the empty string).
+    let platform_published: &[&str] = &[
+        "Linux/UNIX",
+        "Windows",
+        "SUSE Linux",
+        "Ubuntu Pro Linux",
+        "Red Hat Enterprise Linux",
+        "Windows BYOL",
+        "Red Hat BYOL Linux",
+    ];
+    let provision_published: &[&str] = &[
+        "DEALLOCATED",
+        "ALLOCATED",
+        "ERROR_ALLOCATING",
+        "ERROR_DEALLOCATING",
+        "ALLOCATING",
+        "DEALLOCATING",
+    ];
+
+    // `InstanceConfigurationFilter`'s three members are all `@required`, so a filter that
+    // reaches the constraint walk at all carries every one of them; only `PlatformType`
+    // is outside its set here.
+    let filtered = |platform: &str| {
+        json!({
+            "InstanceConfigurationFilter": {
+                "BillingMode": "HOURLY",
+                "PlatformType": platform,
+                "Tenancy": "SHARED",
+            },
+        })
+    };
+
+    let rows = vec![
+        EnumOrderCase {
+            name: "a platformType of no enum",
+            operation: "ListInstanceTypes",
+            body: filtered("NotAPlatformType"),
+            published: platform_published,
+            modelled: wsinst::ops::types::PLATFORM_TYPE_ENUM_VALUES,
+        },
+        EnumOrderCase {
+            name: "a platformType in the wrong case",
+            operation: "ListInstanceTypes",
+            body: filtered("windows"),
+            published: platform_published,
+            modelled: wsinst::ops::types::PLATFORM_TYPE_ENUM_VALUES,
+        },
+        EnumOrderCase {
+            name: "an empty platformType",
+            operation: "ListInstanceTypes",
+            body: filtered(""),
+            published: platform_published,
+            modelled: wsinst::ops::types::PLATFORM_TYPE_ENUM_VALUES,
+        },
+        EnumOrderCase {
+            name: "a provisionStates element of no enum",
+            operation: "ListWorkspaceInstances",
+            body: json!({ "ProvisionStates": ["NOT_A_REAL_STATE"] }),
+            published: provision_published,
+            modelled: wsinst::ops::types::PROVISION_STATE_ENUM_VALUES,
+        },
+        EnumOrderCase {
+            name: "a provisionStates element in the wrong case",
+            operation: "ListWorkspaceInstances",
+            body: json!({ "ProvisionStates": ["allocated"] }),
+            published: provision_published,
+            modelled: wsinst::ops::types::PROVISION_STATE_ENUM_VALUES,
+        },
+    ];
+
+    for case in rows {
+        let EnumOrderCase {
+            name,
+            operation,
+            body,
+            published,
+            modelled,
+        } = case;
+        let message = refusal_message(&router, name, operation, &body).await;
+        let listed = listed_enum_values(name, &message);
+        assert_eq!(
+            listed, published,
+            "case {name:?} on {operation}: expected the value set in the order the service \
+             publishes it, got {listed:?} in {message:?}"
+        );
+        let as_set: BTreeSet<&str> = listed.iter().map(String::as_str).collect();
+        let declared: BTreeSet<&str> = modelled.iter().copied().collect();
+        assert_eq!(
+            as_set, declared,
+            "case {name:?} on {operation}: expected the modelled value set {declared:?}, \
+             got {as_set:?}"
+        );
+    }
+
+    // The whole sentence for the structure member, so the member path and the frame
+    // around the set are pinned too, not just the order inside the brackets.
+    let name = "the whole enum refusal sentence";
+    let message = refusal_message(&router, name, "ListInstanceTypes", &filtered("x")).await;
+    let expected = format!(
+        "1 validation error detected: Value at 'instanceConfigurationFilter.platformType' \
+         failed to satisfy constraint: Member must satisfy enum value set: [{}]",
+        platform_published.join(", ")
+    );
+    assert_eq!(
+        message, expected,
+        "case {name:?}: expected {expected:?}, got {message:?}"
+    );
 }

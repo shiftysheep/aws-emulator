@@ -3,14 +3,13 @@
 //! WHICH token the contact media-processing pair names in `Resource not found of Type: <token>`,
 //! for every way the pair of identifiers a request carries can fail to name a contact.
 //!
-//! RULE: these two operations resolve the resources their two identifier members name in the
-//! order those resources are NESTED — the containing INSTANCE first, the contact only inside the
-//! instance that resolved — and report the token of the one that failed: the MEMBER name
-//! `InstanceId` for every value that names no instance this account holds (a value of the minted
-//! form naming none as much as a value outside the form this service mints,
-//! `state::is_resource_id`), the MEMBER name `ContactId` for a contact value outside that minted
-//! form inside an instance that resolved, and the KIND of resource (`CONTACT`) for a contact of
-//! the minted form the resolved instance does not hold.
+//! RULE: these two operations read the identifiers their two members carry — the containing
+//! INSTANCE before the contact inside it — and report the token of the reading that failed: the
+//! MEMBER name (`InstanceId`, `ContactId`) for a value whose FORM is not one this service could
+//! have minted (`state::is_resource_id`, which a value carrying a resource NAME is outside too),
+//! since no resource of that kind could carry it, and the KIND of resource (`CONTACT`) when both
+//! values take that form and the LOOKUP of the contact they address finds none — whether the
+//! instance holding it is there or not.
 //!
 //! The rows span what the rule generalises over: both operations, each of the two members, a
 //! value of the minted form that names nothing, a value in another case, a value carrying an ARN
@@ -41,14 +40,14 @@ const OTHER_ABSENT_ID: &str = "99999999-8888-7777-6666-555555555555";
 /// (`smithy_query(query="shape",shape="ContactId")` -> length min 1 max 256).
 const CONTACT_ID_MAX_LENGTH: usize = 256;
 
-/// The member name reported for an `InstanceId` that resolves to no instance this account holds.
+/// The member name reported for an `InstanceId` whose form is not one this service could have
+/// minted.
 const INSTANCE_ID_MEMBER: &str = "InstanceId";
 
 /// The member name reported for a `ContactId` that is no identifier this service mints.
 const CONTACT_ID_MEMBER: &str = "ContactId";
 
-/// The resource KIND reported for a contact of the minted form the resolved instance does not
-/// hold.
+/// The resource KIND reported for a contact the LOOKUP of a readable pair did not find.
 const CONTACT_KIND: &str = "CONTACT";
 
 /// One member of `com.amazonaws.connect#ContactMediaProcessingFailureMode`
@@ -110,10 +109,10 @@ fn sentence_of(body: &Value) -> String {
         .to_string()
 }
 
-/// RULE: the token a 404 of either media-processing operation names is the one of the resource
-/// that failed to resolve, the containing instance judged before the contact inside it: the
-/// member name for a value that names no resource that member could address, and the resource
-/// KIND when the instance resolved and the contact inside it did not.
+/// RULE: the token a 404 of either media-processing operation names is the member a value no
+/// resource could carry arrived in — the containing instance read before the contact inside it —
+/// and the resource KIND when both values are readable and the contact they address is not
+/// there.
 #[tokio::test]
 async fn the_unresolved_type_names_the_member_only_when_its_value_is_no_identifier() {
     let connect = Connect::new();
@@ -138,13 +137,19 @@ async fn the_unresolved_type_names_the_member_only_when_its_value_is_no_identifi
             "an instance of the minted form this account does not hold",
             ABSENT_ID.to_string(),
             contact_id.clone(),
-            INSTANCE_ID_MEMBER,
+            CONTACT_KIND,
         ),
         (
             "neither identifier naming anything, both of the minted form",
             ABSENT_ID.to_string(),
             OTHER_ABSENT_ID.to_string(),
-            INSTANCE_ID_MEMBER,
+            CONTACT_KIND,
+        ),
+        (
+            "an absent instance of the minted form beside a contact that is no identifier",
+            ABSENT_ID.to_string(),
+            "pats-chat".to_string(),
+            CONTACT_ID_MEMBER,
         ),
         (
             "a contact of the minted form the instance does not hold",

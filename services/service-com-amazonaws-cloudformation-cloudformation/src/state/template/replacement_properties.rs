@@ -67,6 +67,20 @@ pub fn replacement_deletes_first(resource_type: &str) -> bool {
 /// stating one of them differently asks for a different resource.
 pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
     match resource_type {
+        // An IAM Identity Center identity-store GROUP keeps the store it lives in: every call
+        // of that API on a group takes the `IdentityStoreId` beside the group's own id, so a
+        // declaration naming another store asks for a DIFFERENT group. `UpdateGroup` takes the
+        // display name and the description, which are the type's other two properties.
+        crate::state::provisioning::identitystore_resources::IDENTITYSTORE_GROUP => {
+            &["IdentityStoreId"]
+        }
+        // A MEMBERSHIP keeps everything: the resource IS the binding its three properties name,
+        // and that API publishes no call that re-points one — `CreateGroupMembership` and
+        // `DeleteGroupMembership` are all there is — so a declaration restating the store, the
+        // group or the member asks for a different membership.
+        crate::state::provisioning::identitystore_resources::IDENTITYSTORE_GROUP_MEMBERSHIP => {
+            &["GroupId", "IdentityStoreId", "MemberId"]
+        }
         // An AWS Serverless Application Repository APPLICATION keeps the license it was
         // published with: `UpdateApplication`'s input carries the author, the description, the
         // home page, the labels and the readme and NOTHING else, so a declaration restating the
@@ -127,6 +141,28 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `Description` and `Rules` alone, so a declaration naming another `TargetArn` asks for a
         // ruleset this stack can only make by creating it.
         crate::state::provisioner::databrew_resources::DATABREW_RULESET => &["TargetArn"],
+        // An Amazon EKS CLUSTER keeps what only `CreateCluster` settles
+        // ([`crate::state::provisioner::eks_cluster_in_place::EKS_CLUSTER_REPLACEMENT_PROPERTIES`]):
+        // the role its control plane assumes, the envelope encryption of its secrets, the
+        // self-managed add-on bootstrap, the Outpost it sits on, its hybrid remote networks and
+        // the address families its Kubernetes services are assigned from. A declaration
+        // restating one of them asks for a cluster this stack can only make by creating it.
+        EKS_CLUSTER => {
+            crate::state::provisioner::eks_cluster_in_place::EKS_CLUSTER_REPLACEMENT_PROPERTIES
+        }
+        // An Amazon EKS CAPABILITY keeps the cluster it runs for and WHICH kind of capability
+        // it is: both are fixed by `CreateCapability` — the cluster is the URI label of every
+        // call on one and `UpdateCapability` takes no `type` member at all — so a declaration
+        // restating either asks for a DIFFERENT capability, which CloudFormation replaces.
+        // (Its name is create-only for every type whose service cannot rename the resource,
+        // which [`name_is_create_only`] catches.) A cluster CERTIFICATE AUTHORITY keeps the
+        // cluster it is appended to for the same reason.
+        crate::state::provisioner::eks_capabilities::EKS_CAPABILITY => {
+            crate::state::provisioner::eks_capabilities::EKS_CAPABILITY_REPLACEMENT_PROPERTIES
+        }
+        crate::state::provisioner::eks_capabilities::EKS_CERTIFICATE_AUTHORITY => {
+            crate::state::provisioner::eks_capabilities::EKS_CERTIFICATE_AUTHORITY_REPLACEMENT_PROPERTIES
+        }
         // An Application Insights application IS the monitoring of one resource group: that
         // group is what the application is keyed by, every call on one takes it, and
         // `UpdateApplication` carries no member for it — so a declaration naming another group
@@ -1837,6 +1873,28 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // layer, and no call moves one to another layer.
         crate::state::provisioning::lambda_layer_version::LAMBDA_LAYER_VERSION => {
             crate::state::provisioning::lambda_layer_version::CREATE_ONLY_PROPERTIES
+        }
+        // A FUNCTION URL is addressed by the function it is held on and the qualifier it is
+        // held against: every call about one takes both, so a declaration stating either
+        // differently is about a DIFFERENT URL, which CloudFormation deploys by creating one.
+        // Its other properties are members of `UpdateFunctionUrlConfig`, so restating one is a
+        // change to the URL the stack already has
+        // ([`crate::state::provisioning::lambda_url::update`]).
+        crate::state::provisioning::lambda_url::LAMBDA_URL => {
+            crate::state::provisioning::lambda_url::CREATE_ONLY_PROPERTIES
+        }
+        // One STATEMENT of a layer version's policy cannot be changed at all: every property of
+        // the type is a member of `AddLayerVersionPermission` and of no other call, so a
+        // declaration restating any of them asks for a DIFFERENT statement — while a
+        // RESOURCE-BASED POLICY is addressed by the resource it is held against, whose own
+        // property is therefore the create-only one, the document itself being what the put
+        // rewrites ([`crate::state::provisioning::lambda_resource_grants`]).
+        crate::state::provisioning::lambda_resource_grants::LAMBDA_LAYER_VERSION_PERMISSION
+        | crate::state::provisioning::lambda_resource_grants::LAMBDA_RESOURCE_POLICY => {
+            crate::state::provisioning::lambda_resource_grants::kind_of(resource_type).map_or(
+                &[][..],
+                crate::state::provisioning::lambda_resource_grants::create_only_properties,
+            )
         }
         // A FUNCTION VERSION is the same case for the members the PUBLISH itself is made of:
         // `PublishVersion` "creates a version from the current code and configuration of a

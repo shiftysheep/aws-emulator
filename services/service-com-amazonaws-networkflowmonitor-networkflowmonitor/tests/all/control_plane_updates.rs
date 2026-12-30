@@ -734,13 +734,13 @@ async fn update_scope_refuses_more_targets_than_one_scope_holds() {
 }
 
 #[tokio::test]
-async fn a_tagged_resource_the_store_does_not_hold_is_named_in_the_refusal() {
-    // The service's GENERIC not-found renderer (`state::not_found`) serves what it
-    // mints no ARN of its own for: here the tagging operations, which address a
-    // resource BY its ARN. Its text follows the same form as the monitor and scope
-    // renderers — the resource label, the identifier the request named in square
-    // brackets, then `doesn't exist` — so one client-side matcher reads every
-    // not-found this service answers.
+async fn a_tagged_resource_the_store_does_not_hold_is_refused_with_the_tagging_sentence() {
+    // The ARN-ADDRESSED tagging surface is asked for no resource class of its own —
+    // one `resourceArn` addresses a scope, a monitor and a performance monitor alike
+    // — so its 404 carries the fixed sentence `state::TAGGED_RESOURCE_ABSENT` and
+    // names neither the class it looked for nor the ARN it was handed. The
+    // ARN-qualified sentences stay with the operations that ARE asked for one named
+    // class (a monitor's, a scope's), which the rows elsewhere in this suite pin.
     let emulator = Emulator::new();
     let unknown = [
         (
@@ -754,13 +754,15 @@ async fn a_tagged_resource_the_store_does_not_hold_is_named_in_the_refusal() {
             format!("arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:monitor/never-created"),
         ),
         (
-            "another service's ARN",
-            format!("arn:aws:ec2:{REGION}:{ACCOUNT_ID}:vpc/vpc-123"),
+            // The ARN of a resource type this service mints and this store holds
+            // nothing of: still the one fixed sentence.
+            "a performance monitor nothing was minted for",
+            format!("arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:monitor/never-created-either"),
         ),
     ];
 
     for (case, arn) in unknown {
-        let expected = format!("Resource [{arn}] doesn't exist");
+        let expected = "Resource was not found".to_string();
         for (operation, answer) in [
             ("ListTagsForResource", emulator.list_tags(&arn).await),
             (

@@ -408,9 +408,9 @@ async fn the_bodys_own_rule_decides_once_the_path_resource_is_there() {
         refused.body
     );
     assert!(
-        text(&refused.body, "message").contains("toolName"),
+        text(&refused.body, "message").contains("targetName"),
         "case CreateGatewayRateLimit on a gateway that is there: expected the refusal to name \
-         the dimension the entry carried, got {:?}",
+         the declared dimension key the entry left out, got {:?}",
         text(&refused.body, "message")
     );
 

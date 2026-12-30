@@ -40,6 +40,30 @@ Divergence 15 (TransactWriteItems, 400->400, fixture dynamodb-batch-caps-and-unp
 Model: smithy_query(operation=TransactGetItems) -> TransactItems required, TransactGetItemList @length{min:1,max:100}; smithy_query(operation=TransactWriteItems) -> TransactItems required, TransactWriteItemList @length{min:1,max:100}.
 Both clusters are reported with empty owned_by and empty stub_path by the replay.
 
+## Superseded: the quoting this report asked for was removed again
+
+The two recorded corpora disagree about this exact message, for request shapes that are the same down
+to the key values, so the emulator cannot serve both:
+
+- this report (wire corpus `simparity-wire-aws-v1`) quotes the serialized action list at the
+  lowerCamel member `'transactItems'`;
+- the behavioral corpus `simparity-behavioral-aws-v1` asserts
+  `1 validation error detected: Value at 'TransactItems' failed to satisfy constraint: Member must
+  have length less than or equal to 100` — no value, the member as the API spells it — in five units
+  (`dynamodb.transact-get-items-over-the-item-cap-rejected`,
+  `dynamodb.transact-write-exceeds-100-items`,
+  `dynamodb.transact-write-items-over-the-item-cap-rejected`,
+  `dynamodb.transact-write-items-action-cap-outranks-a-missing-table`,
+  `dynamodb.transact-write-items-condition-checks-count-toward-the-action-cap-rejected`).
+
+The quoting added for this report made all five regress, which the release gate then filed. The
+service now states the member and the bound alone, which is also what the same member states below
+its `@length` minimum and what the crate's own documentation of these members says. So this report is
+NOT to be fixed again by re-adding the quoting: if the wire recording is the current AWS behaviour,
+the change is the whole clause form of both operations (both ends of the bound, `CLAUSE_FORMS` in
+`services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/service.rs`), and the five behavioral
+units above have to be re-recorded with it.
+
 ## Steps to Reproduce
 1. Replay dynamodb-batch-caps-and-unprocessed#task#11: TransactGetItems with a TransactItems list above the modeled maximum of 100 -> 400 whose $.message is not AWS's "1 validation error detected: Value '<serialized list>' at 'transactItems' failed to satisfy constraint: ..." report.
 2. Replay dynamodb-batch-caps-and-unprocessed#task#12: TransactWriteItems with the same over-cap list -> same message divergence on the write path.

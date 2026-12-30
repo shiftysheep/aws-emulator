@@ -150,12 +150,11 @@ const OFFERED_6_LINE: [&str; 5] = ["6.3", "6.4", "6.5", "6.7", "6.8"];
 /// of which releases it runs (the 2021-01-01 surface's
 /// `state::SUPPORTED_ENGINE_VERSIONS`, which this surface projects). The model
 /// constrains only the SPELLING of a version and lists no releases.
-const CURRENT_LINE: [&str; 5] = [
+const CURRENT_LINE: [&str; 4] = [
     "OpenSearch_3.1",
     "OpenSearch_3.3",
     "OpenSearch_3.5",
     "OpenSearch_3.7",
-    "OpenSearch_3.9",
 ];
 
 /// One row per way a source version can sit in the inventory: the version,
@@ -301,26 +300,27 @@ const UPGRADE_PATHS: [UpgradePath; 17] = [
     UpgradePath {
         version: "OpenSearch_3.3",
         in_inventory: true,
-        targets: &["OpenSearch_3.5", "OpenSearch_3.7", "OpenSearch_3.9"],
+        targets: &["OpenSearch_3.5", "OpenSearch_3.7"],
     },
     // Another mid-line release of it, a release further along: the same rule, the
     // shorter target set.
     UpgradePath {
         version: "OpenSearch_3.5",
         in_inventory: true,
-        targets: &["OpenSearch_3.7", "OpenSearch_3.9"],
-    },
-    // The release before the newest one: the upgrade path out of it ends on the
-    // release the service currently runs.
-    UpgradePath {
-        version: "OpenSearch_3.7",
-        in_inventory: true,
-        targets: &["OpenSearch_3.9"],
+        targets: &["OpenSearch_3.7"],
     },
     // The newest release of all: nothing to upgrade to.
     UpgradePath {
-        version: "OpenSearch_3.9",
+        version: "OpenSearch_3.7",
         in_inventory: true,
+        targets: &[],
+    },
+    // A release PAST the newest one the inventory carries: the same rule answers
+    // it — nothing published sits ahead of it — and the inventory lists no source
+    // row for a release the service does not run.
+    UpgradePath {
+        version: "OpenSearch_3.9",
+        in_inventory: false,
         targets: &[],
     },
 ];

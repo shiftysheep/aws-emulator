@@ -454,13 +454,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// How many fields of one entity type a request may filter on: every `*Filters`
-/// shape documents "Client can add only one wildcard filter and a maximum of 8
-/// filters in a single `ListEntities` request".
+/// How many fields of one entity type a request may filter on: the count every
+/// `*Filters` shape whose fields can REACH it documents.
+///
+/// Eight of the eleven shapes state it. Seven carry the whole sentence "Client
+/// can add only one wildcard filter and a maximum of 8 filters in a single
+/// `ListEntities` request" (`AmiProductFilters`, `ContainerProductFilters`,
+/// `DataProductFilters`, `SaaSProductFilters`, `OfferFilters`,
+/// `PrincipalOfferFilters`, `ResaleAuthorizationFilters`), and `OfferSetFilters`
+/// states the count with the wildcard clause dropped —
+/// `smithy_query(query="doc", shape="OfferSetFilters")`. The three stating no
+/// count declare no more fields than it bounds: `SubsidiaryAuthorizationFilters`
+/// eight, `MachineLearningProductFilters` four and
+/// `ExpressPrivateOfferConfigurationFilters` three, so a request may name every
+/// field of theirs and the one bound applied below refuses nothing their
+/// documentation admits.
 const MAX_TYPE_FILTERS: usize = 8;
 
-/// How many of those fields may be filtered by a wildcard, from the same
-/// sentence.
+/// How many of those fields may be filtered by a wildcard (a `WildCardValue`
+/// member): the count every `*Filters` shape declaring more than one such field
+/// documents.
+///
+/// It is the clause the sentence above opens with, "Client can add only one
+/// wildcard filter", and `SubsidiaryAuthorizationFilters` carries that clause on
+/// its own, without the "maximum of 8" —
+/// `smithy_query(query="doc", shape="SubsidiaryAuthorizationFilters")`. The three
+/// shapes stating no wildcard clause declare at most one `WildCardValue` field
+/// each: `MachineLearningProductFilters` only `ProductTitle`, while
+/// `OfferSetFilters` and `ExpressPrivateOfferConfigurationFilters` declare none
+/// at all, so the one bound applied below again refuses nothing their
+/// documentation admits.
 const MAX_WILD_CARD_FILTERS: usize = 1;
 
 /// One ordering the served page is sorted by.

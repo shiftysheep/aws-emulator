@@ -16,11 +16,13 @@
 //!   (`smithy_query(query="shape",shape="UnauthorizedError")`), with this API's fixed
 //!   sentence for such a read.
 //! * It names its error SHAPE nowhere: no `x-amzn-errortype` header and no discriminator
-//!   member in the body, so a client classifies it by status. Everything else this service
-//!   refuses still names its shape — a network read of a deleted network is the typed
-//!   `ForbiddenError` this API states for a network that is gone, and a `networkId` it cannot
-//!   place at all is a typed `ForbiddenError` too, carrying this API's denial sentence and
-//!   told apart from this read's refusal by its status and by naming its shape.
+//!   member in the body, so a client classifies it by status. And it is not served as an error
+//!   DOCUMENT at all: the whole body is the bare sentence, under a text media type, so a
+//!   client reads it as text. Everything else this service refuses still names its shape in a
+//!   JSON document — a network read of a deleted network is the typed `ForbiddenError` this
+//!   API states for a network that is gone, and a `networkId` it cannot place at all is a
+//!   typed `ForbiddenError` too, carrying this API's denial sentence and told apart from this
+//!   read's refusal by its status and by naming its shape.
 //! * The sentence is entirely fixed text: it names neither the `groupId` nor the `networkId`
 //!   the request carried, so the refusal discloses nothing about what the account holds or
 //!   used to hold.
@@ -62,11 +64,19 @@ const UNAUTHORIZED_STATUS: u16 = 401;
 /// `code` / `Code` are the other spellings the same parsers accept.
 const DISCRIMINATOR_MEMBERS: [&str; 3] = ["__type", "code", "Code"];
 
+/// The media type this one refusal travels under, transcribed from the recorded wire and
+/// stated here independently of the service's own constant.
+const SENTENCE_MEDIA_TYPE: &str = "text/html; charset=utf-8";
+
+/// The media type every OTHER answer of this service travels under.
+const DOCUMENT_MEDIA_TYPE: &str = "application/json; charset=utf-8";
+
 /// One answer as a client sees it: the status, the `x-amzn-errortype` header restJson1
-/// resolves an error shape from, and the parsed body.
+/// resolves an error shape from, the media type it was announced under, and the parsed body.
 struct Answer {
     status: u16,
     error_type: String,
+    content_type: String,
     body: Value,
 }
 
@@ -126,6 +136,12 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_string();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
     let raw = response.into_body();
     let body = if raw.is_empty() {
         Value::Null
@@ -136,6 +152,7 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option
     Answer {
         status,
         error_type,
+        content_type,
         body,
     }
 }
@@ -228,8 +245,8 @@ async fn delete_network(router: &MultiServiceRouter, network_id: &str) {
 }
 
 /// Assert `answer` is the refusal this API states for a security group a read cannot resolve:
-/// the status, the fixed sentence, no error shape in either place, and nothing of the ids
-/// that were asked about.
+/// the status, the fixed sentence as the WHOLE body under the text media type, no error shape
+/// in either place, and nothing of the ids that were asked about.
 fn assert_refused_read(case: &str, answer: &Answer, network_id: &str, group_id: &str) {
     assert_eq!(
         answer.status, REFUSED_READ_STATUS,
@@ -237,11 +254,16 @@ fn assert_refused_read(case: &str, answer: &Answer, network_id: &str, group_id: 
         answer.status, answer.body
     );
     assert_eq!(
-        answer.message(),
-        SECURITY_GROUP_READ_REFUSED_MESSAGE,
-        "case {case:?}: expected the fixed sentence {SECURITY_GROUP_READ_REFUSED_MESSAGE:?}, got \
-         {:?}",
-        answer.message()
+        answer.body.as_str(),
+        Some(SECURITY_GROUP_READ_REFUSED_MESSAGE),
+        "case {case:?}: expected the bare sentence {SECURITY_GROUP_READ_REFUSED_MESSAGE:?} as the \
+         whole body, got {}",
+        answer.body
+    );
+    assert_eq!(
+        answer.content_type, SENTENCE_MEDIA_TYPE,
+        "case {case:?}: expected the text media type {SENTENCE_MEDIA_TYPE:?}, got {:?}",
+        answer.content_type
     );
     assert_eq!(
         answer.error_type, "",
@@ -448,10 +470,10 @@ async fn a_cascade_is_reported_at_the_resource_the_request_named() {
     );
 }
 
-/// The refusal body carries the sentence and nothing else, and another refusal of this API
-/// still names its shape: a `networkId` this store cannot place at all is refused with the
-/// typed `UnauthorizedError` this API states for it, so dropping the shape reaches the group
-/// read alone.
+/// The refusal body carries the sentence and nothing else — as TEXT rather than as an error
+/// document — and another refusal of this API still names its shape in a JSON document: a
+/// `networkId` this store cannot place at all is refused with the typed `UnauthorizedError`
+/// this API states for it, so the text form reaches the group read alone.
 #[tokio::test]
 async fn the_refusal_body_carries_the_sentence_alone_and_no_other_refusal_loses_its_shape() {
     let router = emulator();
@@ -462,16 +484,16 @@ async fn the_refusal_body_carries_the_sentence_alone_and_no_other_refusal_loses_
         "expected {REFUSED_READ_STATUS}, got {} with {}",
         answer.status, answer.body
     );
-    let object = answer
-        .body
-        .as_object()
-        .unwrap_or_else(|| panic!("the refusal body must be a JSON object, got {}", answer.body));
-    let members: Vec<&str> = object.keys().map(String::as_str).collect();
     assert_eq!(
-        members,
-        vec!["message"],
-        "expected the sentence alone, got {}",
+        answer.body.as_str(),
+        Some(SECURITY_GROUP_READ_REFUSED_MESSAGE),
+        "expected the sentence alone as the whole body, got {}",
         answer.body
+    );
+    assert_eq!(
+        answer.content_type, SENTENCE_MEDIA_TYPE,
+        "expected the text media type {SENTENCE_MEDIA_TYPE:?}, got {:?}",
+        answer.content_type
     );
 
     // The network read's own refusal of an id this store cannot place: that one a client
@@ -499,5 +521,11 @@ async fn the_refusal_body_carries_the_sentence_alone_and_no_other_refusal_loses_
         answer.error_type, "UnauthorizedError",
         "case \"an unplaceable networkId\": expected x-amzn-errortype UnauthorizedError, got {:?}",
         answer.error_type
+    );
+    assert_eq!(
+        answer.content_type, DOCUMENT_MEDIA_TYPE,
+        "case \"an unplaceable networkId\": expected the JSON media type {DOCUMENT_MEDIA_TYPE:?}, \
+         got {:?}",
+        answer.content_type
     );
 }

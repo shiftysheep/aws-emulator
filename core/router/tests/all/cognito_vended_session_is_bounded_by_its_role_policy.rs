@@ -288,10 +288,7 @@ struct Row<'a> {
 
 #[test]
 fn a_vended_session_is_bounded_by_the_policies_in_force_on_its_role() {
-    std::thread::Builder::new()
-        .name("cognito-bounded-vended-session".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("cognito-bounded-vended-session", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -507,8 +504,5 @@ fn a_vended_session_is_bounded_by_the_policies_in_force_on_its_role() {
                     );
                 }
             }
-        })
-        .expect("spawn the bounded-vended-session thread")
-        .join()
-        .expect("a vended session must be bounded by its role's policies");
+    });
 }

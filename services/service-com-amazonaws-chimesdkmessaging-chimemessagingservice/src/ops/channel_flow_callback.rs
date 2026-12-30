@@ -27,8 +27,9 @@
 //!
 //! A message no channel flow is processing — one already settled, one already denied, or one
 //! sent to a channel that carries no channel flow — has no processing for a callback to
-//! answer, which is the modelled `ConflictException`
-//! ([`crate::state::MESSAGE_NOT_IN_FLOW_PROCESSING_MESSAGE`]).
+//! complete, so the request names a message this answer cannot be applied to at all: the
+//! modelled `BadRequestException`, stating the callback id, the message id and the channel
+//! arn the request carried ([`crate::state::non_pending_message_message`]).
 //!
 //! The `Content` the callback stores is held to the same per-type ceiling and the same
 //! per-message retention budget as the content a send stores, because it is stored in the
@@ -308,12 +309,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
         // A callback answers a channel flow's PROCESSING of the message. A message no flow is
         // processing — already settled, already denied, or sent to a channel that carries no
-        // channel flow — has nothing for this answer to settle, which is a conflict in the
-        // current state of the resource rather than a changed message.
+        // channel flow — has nothing for this answer to settle: the processing this request
+        // asks to complete does not exist, so the request is one the caller has to correct
+        // rather than one a later attempt would be served, which is the modelled
+        // `BadRequestException` stating the three identifiers the request carried
+        // ([`crate::state::non_pending_message_message`]).
         if !message.awaits_flow_processing(now) {
-            return Err(conflict(
-                crate::state::MESSAGE_NOT_IN_FLOW_PROCESSING_MESSAGE,
-            ));
+            return Err(bad_request(crate::state::non_pending_message_message(
+                &input.callback_id,
+                &callback.message_id,
+                &input.channel_arn,
+            )));
         }
         // A REDACTION destroyed the message's `Content`, `Metadata` and `MessageAttributes`
         // ([`crate::state::ChannelMessageRecord::redact`]), so a processor's answer that
@@ -453,8 +459,8 @@ fn forbidden(message: &str) -> ChannelFlowCallbackError {
     .into()
 }
 
-/// Refuse the callback with the modelled 409 and the sentence the conflict owes: a message
-/// no channel flow is processing, or a `CallbackId` already used for a different answer.
+/// Refuse the callback with the modelled 409 and the sentence the conflict owes: a
+/// `CallbackId` already used for a different answer.
 fn conflict(message: &str) -> ChannelFlowCallbackError {
     ChannelFlowCallbackErrorModeled::ConflictException(ConflictException {
         code: Some("Conflict".to_string()),

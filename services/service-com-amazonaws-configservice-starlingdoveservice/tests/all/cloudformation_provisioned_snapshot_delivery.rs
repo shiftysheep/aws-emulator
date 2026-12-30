@@ -70,11 +70,17 @@ const BUCKET_RESOURCE_TYPE: &str = "AWS::S3::Bucket";
 const SUCCESS: &str = "SUCCESS";
 
 /// The logical ids the template declares its resources under.
-const BUCKET_LOGICAL_ID: &str = "DeliveryBucket";
+///
+/// `pub(crate)`: the suite that declares the WHOLE bring-up in one stack
+/// (`stack_declared_config_bring_up_in_every_region`) declares the same three resources, and
+/// both modules compile into this crate's one test binary — so the bucket, its policy and the
+/// recorder's role are declared ONCE and the two suites cannot drift about what a
+/// stack-provisioned Config bucket is.
+pub(crate) const BUCKET_LOGICAL_ID: &str = "DeliveryBucket";
 /// See [`BUCKET_LOGICAL_ID`].
-const POLICY_LOGICAL_ID: &str = "DeliveryBucketPolicy";
+pub(crate) const POLICY_LOGICAL_ID: &str = "DeliveryBucketPolicy";
 /// See [`BUCKET_LOGICAL_ID`].
-const ROLE_LOGICAL_ID: &str = "RecorderRole";
+pub(crate) const ROLE_LOGICAL_ID: &str = "RecorderRole";
 
 /// The stack outputs a row reads the bucket and the role out of.
 const BUCKET_OUTPUT: &str = "BucketName";
@@ -213,7 +219,9 @@ impl Emulator {
 
 /// `value` as one form-encoded awsQuery parameter: every byte that is not unreserved is
 /// percent-encoded, which is what lets a JSON template body travel as a parameter.
-fn form_encode(value: &str) -> String {
+///
+/// `pub(crate)` for the reason [`BUCKET_LOGICAL_ID`] records.
+pub(crate) fn form_encode(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.as_bytes() {
         match byte {
@@ -227,7 +235,9 @@ fn form_encode(value: &str) -> String {
 }
 
 /// The text of every `<tag>` element of an awsQuery answer, in document order.
-fn elements(xml: &str, tag: &str) -> Vec<String> {
+///
+/// `pub(crate)` for the reason [`BUCKET_LOGICAL_ID`] records.
+pub(crate) fn elements(xml: &str, tag: &str) -> Vec<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let mut found = Vec::new();
@@ -244,7 +254,9 @@ fn elements(xml: &str, tag: &str) -> Vec<String> {
 }
 
 /// A stack's `Outputs`, as the key/value map a client reads them as.
-fn outputs_of(xml: &str) -> std::collections::BTreeMap<String, String> {
+///
+/// `pub(crate)` for the reason [`BUCKET_LOGICAL_ID`] records.
+pub(crate) fn outputs_of(xml: &str) -> std::collections::BTreeMap<String, String> {
     elements(xml, "OutputKey")
         .into_iter()
         .zip(elements(xml, "OutputValue"))
@@ -253,7 +265,9 @@ fn outputs_of(xml: &str) -> std::collections::BTreeMap<String, String> {
 
 /// The role trust document the stack declares for the configuration recorder: Config
 /// assumes that role to deliver, so the role has to admit the Config service principal.
-fn recorder_trust_policy() -> Value {
+///
+/// `pub(crate)` for the reason [`BUCKET_LOGICAL_ID`] records.
+pub(crate) fn recorder_trust_policy() -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -268,7 +282,9 @@ fn recorder_trust_policy() -> Value {
 /// declares it: the bucket-level grants the service's own checks make, and the
 /// `AWSConfigBucketDelivery` grant of `s3:PutObject` on `objects`, conditioned on the
 /// canned ACL Config writes a delivered object with and on the delivering account.
-fn delivery_bucket_policy(objects: Value) -> Value {
+///
+/// `pub(crate)` for the reason [`BUCKET_LOGICAL_ID`] records.
+pub(crate) fn delivery_bucket_policy(objects: Value) -> Value {
     let bucket = json!({ "Fn::Sub": format!("arn:aws:s3:::${{{BUCKET_LOGICAL_ID}}}") });
     json!({
         "Version": "2012-10-17",
@@ -536,7 +552,9 @@ struct Row {
 
 /// Every object resource below is written against the stack's own bucket, so a row states
 /// what the policy covers without naming the bucket twice.
-fn every_object() -> Value {
+///
+/// `pub(crate)` for the reason [`BUCKET_LOGICAL_ID`] records.
+pub(crate) fn every_object() -> Value {
     json!({ "Fn::Sub": format!("arn:aws:s3:::${{{BUCKET_LOGICAL_ID}}}/*") })
 }
 

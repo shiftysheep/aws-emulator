@@ -52,9 +52,10 @@ use crate::monitor_lifecycle::{
 /// (`smithy_query(query="operation",operation="ListInternetEvents,GetInternetEvent")`).
 const EVENTS_PATH: &str = "/v20210603/InternetEvents";
 
-/// `MaxResults`' own `@httpQuery` name on `ListInternetEvents`, which is NOT the member
-/// name (`smithy_query(query="operation",operation="ListInternetEvents")`).
-const MAX_RESULTS_QUERY: &str = "InternetEventMaxResults";
+/// The query parameter Internet Monitor reads `ListInternetEvents`' page size from: the
+/// member's own name, NOT the `@httpQuery` name the model binds the member to, which the
+/// service reads for nothing (see `crate::internet_events`).
+const MAX_RESULTS_QUERY: &str = "MaxResults";
 
 /// The monitor the query cases hang their measurements off.
 const MONITOR: &str = "query-results-monitor";

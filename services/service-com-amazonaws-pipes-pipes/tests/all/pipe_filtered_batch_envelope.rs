@@ -23,7 +23,9 @@
 //! The rows differ along what the rule generalises over: which records of the batch the
 //! pattern admits (the second only, the first only, both, none), where the dropped records
 //! sit in it, how many message attributes each admitted record carries (none, one, two —
-//! which is what the attribute digest is computed over), and therefore whether the queue
+//! which is what the attribute digest is computed over), the declared TYPE of an attribute and
+//! so the value member it travels and is reported under (text under `stringValue`, bytes under
+//! `binaryValue`, with the other member absent), and therefore whether the queue
 //! published an attribute digest for it at all.
 //!
 //! A second rule has its own table: the records a client produces AFTER the pipe came up are
@@ -98,12 +100,22 @@ const HELD_ATTRIBUTES: [&str; 2] = [
 /// The `eventSource` an Amazon SQS record envelope reports.
 const SQS_EVENT_SOURCE: &str = "aws:sqs";
 
-/// One message attribute a record of a row carries: its name, its `DataType` and the
-/// `StringValue` it travels with.
+/// One message attribute a record of a row carries: its name, its `DataType`, the value it
+/// travels with, and which value MEMBER that type sends it under — a value whose type names
+/// bytes travels as `BinaryValue`, every other as `StringValue`, and a record envelope reports
+/// each under the matching lowercase member.
 struct Attribute {
     name: &'static str,
     data_type: &'static str,
     value: &'static str,
+}
+
+impl Attribute {
+    /// Whether this attribute's declared type sends it as BYTES. Source: the `Binary` data
+    /// type of `MessageAttributeValue`, whose value travels under `BinaryValue`.
+    const fn binary(&self) -> bool {
+        matches!(self.data_type.as_bytes().first(), Some(b'B'))
+    }
 }
 
 /// One record a row sends to the source queue.
@@ -234,6 +246,41 @@ async fn one_polled_batch_delivers_the_admitted_records_as_their_own_envelopes()
                     body: "a body spelling no document at all",
                     attributes: &[],
                     admitted: false,
+                },
+            ],
+        },
+        Row {
+            // A value whose declared type names BYTES: it travels under the other value
+            // member, and the envelope reports it under that one — beside a text attribute of
+            // the same record, so one envelope reports both members.
+            case: "an-admitted-record-carrying-a-binary-attribute",
+            records: &[
+                Record {
+                    label: "the dropped record carrying a binary attribute",
+                    body: r#"{"kind": "unwanted", "marker": "binary-dropped"}"#,
+                    attributes: &[Attribute {
+                        name: "blob",
+                        data_type: "Binary",
+                        value: "ZHJvcHBlZA==",
+                    }],
+                    admitted: false,
+                },
+                Record {
+                    label: "the admitted record carrying a binary attribute",
+                    body: r#"{"kind": "wanted", "marker": "binary"}"#,
+                    attributes: &[
+                        Attribute {
+                            name: "blob",
+                            data_type: "Binary",
+                            value: "YWRtaXR0ZWQ=",
+                        },
+                        Attribute {
+                            name: "probe",
+                            data_type: "String",
+                            value: "attr-good",
+                        },
+                    ],
+                    admitted: true,
                 },
             ],
         },
@@ -858,12 +905,25 @@ fn assert_envelope(
             attribute.name,
             attribute.data_type
         );
+        // The value member follows the declared TYPE: bytes under `binaryValue`, text under
+        // `stringValue`, and the member the value does not travel under is absent.
+        let (carrying, absent) = if attribute.binary() {
+            ("binaryValue", "stringValue")
+        } else {
+            ("stringValue", "binaryValue")
+        };
         assert_eq!(
-            reported["stringValue"].as_str(),
+            reported[carrying].as_str(),
             Some(attribute.value),
-            "case {case:?}: expected {label} to report {:?} carrying {:?}, got {envelope}",
+            "case {case:?}: expected {label} to report {:?} carrying {:?} under {carrying:?}, \
+             got {envelope}",
             attribute.name,
             attribute.value
+        );
+        assert!(
+            reported[absent].is_null(),
+            "case {case:?}: expected {label} to report no {absent:?} for {:?}, got {envelope}",
+            attribute.name
         );
     }
 }
@@ -890,9 +950,16 @@ async fn send(
     if !record.attributes.is_empty() {
         let mut attributes = serde_json::Map::new();
         for attribute in record.attributes {
+            // The value travels under the member its declared type names, which is also the
+            // member the envelope has to report it under.
+            let member = if attribute.binary() {
+                "BinaryValue"
+            } else {
+                "StringValue"
+            };
             attributes.insert(
                 attribute.name.to_string(),
-                json!({ "DataType": attribute.data_type, "StringValue": attribute.value }),
+                json!({ "DataType": attribute.data_type, member: attribute.value }),
             );
         }
         request["MessageAttributes"] = Value::Object(attributes);

@@ -222,6 +222,7 @@ pub fn aws_s3_call(facts: &SessionFacts, sql: &str) -> Option<Result<AwsS3Call, 
         return Some(Err(super::read_only::refusal(
             facts.wire,
             &facts.engine,
+            &facts.database,
             COPY_FROM_COMMAND,
         )));
     }

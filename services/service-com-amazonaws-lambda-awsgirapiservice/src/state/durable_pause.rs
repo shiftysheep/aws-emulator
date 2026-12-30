@@ -261,7 +261,10 @@ impl DurableExecutionRecord {
         client_token: Option<&str>,
         now: SystemTime,
     ) -> LifecycleOutcome {
-        if let Some(held) = self.lifecycle.pause.as_ref() {
+        // The pause this execution ANSWERED, which is what a repeat is identified against for
+        // the whole idempotency window — whatever the move it asked for has done since
+        // ([`DurableExecutionRecord::answered_pause`]).
+        if let Some(held) = self.answered_pause.as_ref() {
             // The PARAMETERS of a pause are the ones its own request states: the reason it
             // records and whether it pauses the execution timeout too.
             let same_parameters = held.reason == reason && held.timeout_paused == timeout_paused;
@@ -284,12 +287,14 @@ impl DurableExecutionRecord {
             return LifecycleOutcome::InProgress;
         }
         let requested = execution_instant(now);
-        self.lifecycle.pause = Some(PauseRequest {
+        let accepted = PauseRequest {
             requested,
             reason,
             timeout_paused,
             client_token: client_token.map(str::to_string),
-        });
+        };
+        self.answered_pause = Some(accepted.clone());
+        self.lifecycle.pause = Some(accepted);
         // The status changes "when Lambda processes the request", so the move is owed at an
         // instant after this call rather than at it.
         self.lifecycle.paused_due = requested.checked_add(DURABLE_LIFECYCLE_SPAN);
@@ -315,7 +320,8 @@ impl DurableExecutionRecord {
         client_token: Option<&str>,
         now: SystemTime,
     ) -> LifecycleOutcome {
-        if let Some(held) = self.lifecycle.resume.as_ref() {
+        // The resume this execution ANSWERED; see [`Self::pause`].
+        if let Some(held) = self.answered_resume.as_ref() {
             // The one parameter a resume states of its own is the reason it records.
             let same_parameters = held.reason == reason;
             if repeat_of(
@@ -336,17 +342,22 @@ impl DurableExecutionRecord {
             return LifecycleOutcome::InProgress;
         }
         let requested = execution_instant(now);
+        let accepted = ResumeRequest {
+            requested,
+            reason,
+            client_token: client_token.map(str::to_string),
+        };
+        // The request is remembered whatever the move it asks for does below, so a repeat of it
+        // inside the idempotency window is answered success again
+        // ([`DurableExecutionRecord::answered_resume`]).
+        self.answered_resume = Some(accepted.clone());
         if self.lifecycle.paused_due.is_some() {
             // The pause has not taken effect: this call "cancels the pause", so the execution
             // was never paused and takes no event for a pause that did not happen.
             self.lifecycle = DurableLifecycle::default();
             return LifecycleOutcome::Accepted;
         }
-        self.lifecycle.resume = Some(ResumeRequest {
-            requested,
-            reason,
-            client_token: client_token.map(str::to_string),
-        });
+        self.lifecycle.resume = Some(accepted);
         self.lifecycle.running_due = requested.checked_add(DURABLE_LIFECYCLE_SPAN);
         LifecycleOutcome::Accepted
     }

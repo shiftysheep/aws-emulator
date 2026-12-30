@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RemoveDBClusterFromDBClusterGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RemoveDBClusterFromDBClusterGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation takes a member DB cluster out of the DB cluster group that
+//! holds it — "the DB cluster continues to run as a standalone DB cluster", so it reports no
+//! `DBClusterGroupIdentifier` from that moment and the group no longer reports it as a
+//! `DBClusterGroupMember`. It is the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RemoveDBClusterFromDBClusterGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! broken".
 //!
 //! ## Shape of an operation
 //!
@@ -164,18 +162,103 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RemoveDBClusterFromDBClusterGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RemoveDBClusterFromDBClusterGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RemoveDBClusterFromDBClusterGroup"))
+        // Both resources are REGIONAL, and resolved exactly as the add that put the membership
+        // there resolves them (`crate::ops::add_db_cluster_to_db_cluster_group`): the group's
+        // identifier "is stored as a lowercase string", and the cluster reference is read
+        // through the one gate every member that names an existing DB cluster is read through.
+        let region = crate::state::request_region(ctx)
+            .map_err(RemoveDBClusterFromDBClusterGroupError::validation)?;
+        let group_identifier =
+            crate::state::db_cluster_group_key(&input.db_cluster_group_identifier);
+        let named_cluster = input.db_cluster_identifier.as_str();
+        let cluster_identifier = crate::state::db_cluster_lookup_identifier(named_cluster)
+            .map_err(RemoveDBClusterFromDBClusterGroupError::invalid_parameter_value)?
+            .to_ascii_lowercase();
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a removal nothing performed.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let cluster_key: crate::state::RegionalKey = (region.clone(), cluster_identifier);
+        let group_key: crate::state::RegionalKey = (region.clone(), group_identifier);
+        let mut store = state.lock();
+        store.settle_due_transitions(&region);
+
+        let Some(group) = store.db_cluster_groups.get(&group_key) else {
+            return Err(
+                RemoveDBClusterFromDBClusterGroupErrorModeled::DBClusterGroupNotFoundFault(
+                    DBClusterGroupNotFoundFault {
+                        message: Some(
+                            crate::state::DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        // A group that is still coming up, applying a change or on its way out is not in a
+        // state this call can be taken in, the same reading the add makes.
+        if !group.is_available() {
+            return Err(
+                RemoveDBClusterFromDBClusterGroupErrorModeled::InvalidDBClusterGroupStateFault(
+                    InvalidDBClusterGroupStateFault {
+                        message: Some(
+                            crate::state::db_cluster_group_not_available_for_modification_message(
+                                &group.status,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The cluster the request names has to be one this service holds: a reference that
+        // resolves to nothing is the modelled `DBClusterNotFoundFault`.
+        let Some(cluster) = store.db_clusters.get(&cluster_key) else {
+            return Err(
+                RemoveDBClusterFromDBClusterGroupErrorModeled::DBClusterNotFoundFault(
+                    DBClusterNotFoundFault {
+                        message: Some(crate::state::db_cluster_not_found_message(named_cluster)),
+                    },
+                )
+                .into(),
+            );
+        };
+        let cluster_arn = cluster.arn();
+        // What this removal can be performed on is settled by the GROUP's own member list: a
+        // cluster that is not among its members has no membership to end, so the value the
+        // request named is a value this call cannot be made with — the Query API's common
+        // `InvalidParameterValue`, exactly as this service answers the same refusal for a
+        // cluster a global database does not hold
+        // ([`crate::state::cluster_not_in_db_cluster_group_message`]). Nothing is removed for it.
+        let Some(group) = store.db_cluster_groups.get_mut(&group_key) else {
+            // The group was read a moment ago with this same lock held, so it cannot be gone:
+            // that would be a failure of this emulator's own store, not of the request.
+            return Err(RemoveDBClusterFromDBClusterGroupError::internal_failure(
+                "the DB cluster group was read a moment ago and is now gone",
+            ));
+        };
+        if group.member(&cluster_arn).is_none() {
+            return Err(
+                RemoveDBClusterFromDBClusterGroupError::invalid_parameter_value(
+                    crate::state::cluster_not_in_db_cluster_group_message(
+                        named_cluster,
+                        &input.db_cluster_group_identifier,
+                    ),
+                ),
+            );
+        }
+
+        // Every refusal is behind us, so the removal is ACCEPTED: the group loses the member
+        // and its remaining members keep the order they joined in. "The DB cluster continues to
+        // run as a standalone DB cluster", so the cluster keeps every setting of its own and
+        // only the membership ends — which is what makes the cluster's envelope report no DB
+        // cluster group and no upgrade wave from here, and what lets a delete of it through.
+        group.members.retain(|member| member.cluster_arn != cluster_arn);
+
+        Ok(RemoveDBClusterFromDBClusterGroupOutput)
     }
 }

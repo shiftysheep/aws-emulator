@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetProductApiPage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetProductApiPage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetProductApiPage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: looks the API page up in the product that owns it and reports the record
+//! this service's store holds, including the page body. `@readonly`: the only write is
+//! the transition the clock already made due — a page whose content generation fell due
+//! is `AVAILABLE` from that instant whether or not anybody read it.
 //!
 //! ## Shape of an operation
 //!
@@ -110,13 +105,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-apiportal-apiportalcont
 // here — hence the `GetProductApiPageError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.apiportal#GetProductApiPage")]
+//
+// One shape this SERVICE models that this OPERATION does not list is widened in:
+//
+// * `InternalServerException` (500) — the modelled server fault for a state store this
+//   handler cannot reach, which must never be reported as a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.apiportal#GetProductApiPage",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetProductApiPageErrorModeled {
     AccessDeniedException(AccessDeniedException),
     BadRequestException(BadRequestException),
     LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -170,18 +174,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetProductApiPage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetProductApiPageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetProductApiPage"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetProductApiPageErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        let not_found = |message: &str| {
+            GetProductApiPageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: message.to_string(),
+            })
+        };
+
+        // An API page of another account's product is one no request of this emulator
+        // reads: the resource-owner scope is authorized by the door in front of this
+        // service (`crate::service::resource_owner_scope`), so a request that reaches this
+        // handler names the one account whose products this store holds.
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        store.settle(now);
+
+        // The path names the parent product and then the page under it, and the refusal
+        // names the first of the two this store cannot resolve.
+        let page = store
+            .product_api_page(&input.product_id, &input.product_api_page_id)
+            .map_err(not_found)?;
+
+        Ok(GetProductApiPageOutput {
+            product_api_page_id: page.product_api_page_id.clone(),
+            product_api_page_arn: page.product_api_page_arn.clone(),
+            api_id: page.api_id.clone(),
+            display_content: page.display_content(),
+            try_it_state: page.try_it_state.clone(),
+            updated_at: page.updated_at(),
+            status: page.status.clone(),
+            // "The Markdown body of the page. Returned only when
+            // `includeRawDisplayContent` is `true`" — the same content the page publishes
+            // in `displayContent.body`, which is the Markdown source this page was
+            // generated or overridden with, so a caller that asks for it is answered from
+            // the one body the record holds.
+            raw_display_content: input
+                .include_raw_display_content
+                .unwrap_or_default()
+                .then(|| page.published_body())
+                .flatten(),
+            status_exception: page.status_exception.clone(),
+            tags: page.tags(),
+        })
     }
 }

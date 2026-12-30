@@ -243,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // not tell apart.
             if store.evaluator_names.contains_key(&input.evaluator_name) {
                 return Err(CreateEvaluatorErrorModeled::ConflictException(
-                    crate::state::evaluator_name_conflict(&input.evaluator_name),
+                    crate::state::evaluator_name_conflict(),
                 )
                 .into());
             }

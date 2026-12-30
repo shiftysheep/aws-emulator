@@ -25,8 +25,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::glue_catalog::{
-    account_catalog, emulator_with_catalog, error_code, lake_formation as call,
-    lake_formation_response, list_permissions,
+    account_catalog, batch_failures, create_lf_tag, emulator_with_catalog, error_code,
+    lake_formation as call, lake_formation_response, list_permissions,
 };
 
 /// The modelled error this service answers invalid input with.
@@ -100,9 +100,15 @@ fn grantee() -> String {
     format!("arn:aws:iam::{}:role/batch-engine", account_catalog())
 }
 
-/// An emulator whose Data Catalog holds the `sales` database.
+/// An emulator whose Data Catalog holds the `sales` database and the `team` LF-tag the rows'
+/// LF-Tag policy names — a grant on such a policy is a grant on the LF-Tag expression it
+/// carries, so the catalog has to hold those tags for the policy to be a resource at all
+/// (`lf_tag_policy_grants.rs` covers that rule itself; here it must not stand in the way of
+/// the row about the identifier's SIZE).
 async fn seeded() -> MultiServiceRouter {
-    emulator_with_catalog(&[("sales", &[])]).await
+    let router = emulator_with_catalog(&[("sales", &[])]).await;
+    create_lf_tag(&router, "team", &["eng"]).await;
+    router
 }
 
 /// One row of the table below: the case, the operation, the body it sends for a catalog
@@ -230,34 +236,7 @@ async fn a_batch_reports_the_entry_whose_catalog_identifier_is_past_the_limit() 
     }
 
     for operation in ["BatchGrantPermissions", "BatchRevokePermissions"] {
-        let (status, payload) = call(&router, operation, &json!({ "Entries": entries })).await;
-        assert_eq!(
-            status, 200,
-            "case {operation}: a batch answers 200 and reports its rejected entries, got \
-             {status} {payload:?}"
-        );
-        let failures = payload
-            .get("Failures")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_else(|| panic!("case {operation}: expected a Failures list, got {payload:?}"));
-        let reported: Vec<(String, String, String)> = failures
-            .iter()
-            .map(|failure| {
-                let text = |value: Option<&Value>| {
-                    value.and_then(Value::as_str).unwrap_or_default().to_string()
-                };
-                (
-                    text(failure.get("RequestEntry").and_then(|entry| entry.get("Id"))),
-                    text(failure.get("Error").and_then(|error| error.get("ErrorCode"))),
-                    text(
-                        failure
-                            .get("Error")
-                            .and_then(|error| error.get("ErrorMessage")),
-                    ),
-                )
-            })
-            .collect();
+        let reported = batch_failures(&router, operation, operation, &entries).await;
         let expected: Vec<(String, String, String)> = ids
             .iter()
             .map(|id| {
@@ -271,7 +250,7 @@ async fn a_batch_reports_the_entry_whose_catalog_identifier_is_past_the_limit() 
         assert_eq!(
             reported, expected,
             "case {operation}: expected one failure per entry past the limit, echoing its \
-             own id, got {failures:?}"
+             own id"
         );
         // The entry that carried a catalog identifier within the limit is the only one the
         // batch acted on: the failed entries recorded nothing.

@@ -540,6 +540,13 @@ async fn the_engine_mode_filter_selects_by_supported_engine_mode() {
         )
         .await;
         for version in &reported {
+            // A record of a SIBLING control plane's engine publishes no engine-mode list of
+            // its own (`describe_db_engine_versions::record_is_the_document_control_planes`),
+            // while the filter still reads the mode that engine's versions run — so what
+            // such an entry proves is that the filter selected it, not what it reports.
+            if subtrees(&version.scalars, "SupportedEngineModes").is_empty() {
+                continue;
+            }
             let modes = subtrees(&version.scalars, "SupportedEngineModes")
                 .into_iter()
                 .next()

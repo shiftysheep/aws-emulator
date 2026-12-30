@@ -7,16 +7,19 @@
 //! (`smithy_query(query="operation", operation="CreateProductPage")`), and an API page is
 //! the documentation it publishes for one Managed API; a product's navigation order
 //! points at both kinds by ARN. `CreateProductPage` writes one product-page record here,
-//! `GetProductPage` reads it and `DeleteProductPage` removes it, and
-//! `ListProductApiPages` reports the API-page records a product holds — and because a
-//! navigation entry is a REFERENCE to one of these records, the same module owns the
-//! forms those ARNs take and the parsing a reference has to go through to be resolved.
+//! `GetProductPage` reads it and `DeleteProductPage` removes it; `CreateProductApiPage`
+//! writes one API-page record, `GetProductApiPage` reads it and `ListProductApiPages`
+//! reports the set a product holds — and because a navigation entry is a REFERENCE to one
+//! of these records, the same module owns the forms those ARNs take and the parsing a
+//! reference has to go through to be resolved.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
+use super::managed_apis::ManagedApi;
 use crate::ops::types::{
-    ApiId, DisplayContent, ProductApiPageStatusException, ProductApiPageSummaryNoBody,
+    ApiId, ApiPageDisplayContent, ApiPageDisplayContentResponse, DisplayContent,
+    DisplayContentOverrides, ProductApiPageStatusException, ProductApiPageSummaryNoBody,
 };
 
 /// The most product pages one product holds.
@@ -26,6 +29,59 @@ use crate::ops::types::{
 /// shape="ProductPageArnList")`) carries `@length(max: 40)` with the note that "a
 /// product has at most ... (40) pages".
 pub const MAX_PAGES_PER_PRODUCT: usize = 40;
+
+/// The most API pages one product holds in this emulator's store.
+///
+/// A bound on the store rather than an AWS-published quota: the model states that for API
+/// pages "no service-side limit exists today" (`smithy_query(query="shape",
+/// shape="ProductApiPageArnList")`), so nothing else limits how many a caller can create,
+/// and an in-memory store on a developer's machine must not grow without one. It is sized
+/// to the most API pages one navigation section can reference — that list's own
+/// `@length(max: 1000)` — so no page this store accepts is one a product's navigation
+/// could not carry. Beyond it `CreateProductApiPage` answers the
+/// `LimitExceededException` it models.
+pub const MAX_API_PAGES_PER_PRODUCT: usize = 1_000;
+
+/// `IN_PROGRESS` — the page's content "is generated asynchronously"
+/// (`smithy_query(query="operation", operation="CreateProductApiPage")`), so a page is in
+/// this status "while it is generated" (`smithy_query(query="shape", shape="Status")`).
+pub const PAGE_STATUS_IN_PROGRESS: &str = "IN_PROGRESS";
+
+/// `AVAILABLE` — the status the same documentation gives a page whose content has been
+/// generated.
+pub const PAGE_STATUS_AVAILABLE: &str = "AVAILABLE";
+
+/// `ENABLED` / `DISABLED` — a `TryItState`, "whether readers can call the API from the
+/// page with Try-It" (`smithy_query(query="shape", shape="TryItState")`). `DISABLED` is
+/// the value a create that names none takes: "Defaults to `DISABLED`".
+pub const TRY_IT_STATE_ENABLED: &str = "ENABLED";
+pub const TRY_IT_STATE_DISABLED: &str = "DISABLED";
+
+/// How long after the create that starts it the page content the service generates falls
+/// due, i.e. how long a new API page stays [`PAGE_STATUS_IN_PROGRESS`].
+///
+/// `CreateProductApiPage` reports a page in the non-terminal `IN_PROGRESS` status ("the
+/// page content is generated asynchronously. Use `status` to track it"), so a caller
+/// polling straight after the call must be able to observe it. No AWS document fixes the
+/// span, so this is a CHOSEN value; it is never zero.
+pub const PAGE_CONTENT_GENERATION_MILLIS: i64 = 3_000;
+
+/// The `BadRequestException` message for a create that asks for Try-It on a page whose
+/// API is not called over HTTPS.
+///
+/// `tryItState` is documented "to enable it, the page's API URL must use HTTPS on a domain
+/// that supports Try-It" (`smithy_query(query="doc",
+/// shape="CreateProductApiPageRequest", member="tryItState")`), and this control plane
+/// states that requirement as ONE fixed sentence naming the member and what the page's URL
+/// must be — the URL itself is part of the request or of the Managed API it came from
+/// rather than of the sentence.
+pub const TRY_IT_REQUIRES_HTTPS_MESSAGE: &str =
+    "tryItState can only be ENABLED when the page's apiUrl uses HTTPS";
+
+/// The most characters an `ApiPageBody` carries: `@length(min: 1, max: 32768)`
+/// (`smithy_query(query="shape", shape="ApiPageBody")`), which generated content is held
+/// to as well.
+const API_PAGE_BODY_MAX: usize = 32_768;
 
 /// The `ResourceNotFoundException` message for a product page the store does not hold.
 ///
@@ -45,6 +101,17 @@ pub const PRODUCT_API_PAGE_NOT_FOUND_MESSAGE: &str = "ProductApiPage not found";
 /// drawn from a monotonic counter, so an id is unique for the life of the store.
 pub fn product_page_id(sequence: u64) -> String {
     format!("pg{sequence:08x}")
+}
+
+/// The `productApiPageId` for the `sequence`-th API page this store minted.
+///
+/// `ProductApiPageId` is `@length(min: 10, max: 30)` with pattern `^[a-z0-9]+$`
+/// (`smithy_query(query="shape", shape="ProductApiPageId")`), which this form satisfies,
+/// exactly as [`product_page_id`] satisfies the product page's: two lowercase letters and
+/// eight lowercase hex digits, drawn from a monotonic counter, so an id is unique for the
+/// life of the store.
+pub fn product_api_page_id(sequence: u64) -> String {
+    format!("ap{sequence:08x}")
 }
 
 /// The `productPageArn` of `product_page_id` under `product_id` in `region`.
@@ -250,6 +317,58 @@ impl ProductPage {
     }
 }
 
+/// The content overrides a `CreateProductApiPage` request carries, or `None` when it
+/// chose the content generated from the Managed API.
+///
+/// `ApiPageDisplayContent` is a union whose `none` alternative means "use the content
+/// generated from the Managed API" and whose `overrides` alternative means "replace the
+/// generated content with your own" (`smithy_query(query="shape",
+/// shape="ApiPageDisplayContent")`); a request that omits the member entirely chose
+/// nothing, which is the same default.
+fn display_content_overrides(
+    display_content: Option<&ApiPageDisplayContent>,
+) -> Option<&DisplayContentOverrides> {
+    match display_content {
+        Some(ApiPageDisplayContent::Overrides(overrides)) => Some(overrides),
+        Some(ApiPageDisplayContent::None(_)) | Option::None => Option::None,
+    }
+}
+
+/// The invoke URL a page documenting `managed_api` shows: the one the request overrode,
+/// or the URL read off the Managed API's own signature ([`ManagedApi::invoke_url`]).
+///
+/// Read by the create BEFORE the page is minted as well as by the page itself, because
+/// whether Try-It may be enabled is decided by this URL.
+pub fn page_api_url(
+    managed_api: &ManagedApi,
+    display_content: Option<&ApiPageDisplayContent>,
+) -> String {
+    display_content_overrides(display_content)
+        .and_then(|overrides| overrides.api_url.clone())
+        .unwrap_or_else(|| managed_api.invoke_url())
+}
+
+/// The Markdown body generated for a page documenting `managed_api`.
+///
+/// The page "documents a Managed API in a product" and its content "is generated"
+/// (`smithy_query(query="operation", operation="CreateProductApiPage")`), so the
+/// generated body is written from that Managed API's own signature: the request the API
+/// answers, the URL it is invoked at and the resource that serves it. Held to
+/// [`API_PAGE_BODY_MAX`], so generated content satisfies the member it is reported in.
+fn generated_page_body(managed_api: &ManagedApi) -> String {
+    let signature = &managed_api.api_signature;
+    format!(
+        "# {title}\n\n`{method} {url}`\n\nServed by `{resource_arn}`.\n",
+        title = managed_api.generated_operation_name(),
+        method = signature.method,
+        url = managed_api.invoke_url(),
+        resource_arn = signature.resource_arn,
+    )
+    .chars()
+    .take(API_PAGE_BODY_MAX)
+    .collect()
+}
+
 /// One product API page, as the store holds it.
 ///
 /// An API page is the documentation a product publishes for one of its Managed APIs
@@ -262,6 +381,10 @@ impl ProductPage {
 pub struct ProductApiPage {
     pub product_api_page_id: String,
     pub product_api_page_arn: String,
+    /// The `managedApiId` of the Managed API this page documents, the record its `apiId`
+    /// and its generated content are read from — so an update that asks for the generated
+    /// content again reads the same Managed API the create did.
+    pub managed_api_id: String,
     /// `apiId`: "the API the page documents", by the resource, method and path that
     /// identify it.
     pub api_id: ApiId,
@@ -279,10 +402,160 @@ pub struct ProductApiPage {
     /// `statusException`, the "failure detail attached to a ProductApiPage's status":
     /// carried only by a page whose content generation failed.
     pub status_exception: Option<ProductApiPageStatusException>,
+    /// The Markdown content this page publishes: the body the create overrode, or the
+    /// body generated from the Managed API when it overrode none. Reported only once the
+    /// content generation has fallen due, since the body is "absent while the page is
+    /// `IN_PROGRESS`" (`smithy_query(query="shape",
+    /// shape="ApiPageDisplayContentResponse", member="body")`).
+    pub body: Option<String>,
+    /// When the `IN_PROGRESS` -> `AVAILABLE` transition falls due. Stored, never slept
+    /// on: [`ProductApiPage::settle`] materialises it on the next call at or after this
+    /// instant.
+    pub generation_due_millis: i64,
     pub updated_at_millis: i64,
+    /// The tags this page carries: `CreateProductApiPage` supplies them and every read of
+    /// the page reports them, so the page record keeps a tag set of its own.
+    pub tags: BTreeMap<String, String>,
 }
 
 impl ProductApiPage {
+    /// A page as `CreateProductApiPage` mints it, documenting `managed_api`.
+    ///
+    /// "The page's API identifier is taken from the Managed API rather than supplied by
+    /// the caller" (`smithy_query(query="doc", shape="CreateProductApiPageRequest",
+    /// member="managedApiId")`), so `apiId` and the content defaults are READ from that
+    /// record; `displayContent` chooses between them and the caller's own — `none` to
+    /// "use the content generated from the Managed API", `overrides` to "replace the
+    /// generated content with your own" (`smithy_query(query="shape",
+    /// shape="ApiPageDisplayContent")`), member by member, since every member of
+    /// `DisplayContentOverrides` is optional. The content is "generated asynchronously",
+    /// so the page starts `IN_PROGRESS` and owes the transition [`settle`] materialises.
+    ///
+    /// [`settle`]: ProductApiPage::settle
+    pub fn new(
+        product_api_page_id: String,
+        product_api_page_arn: String,
+        managed_api: &ManagedApi,
+        display_content: Option<ApiPageDisplayContent>,
+        try_it_state: Option<String>,
+        tags: BTreeMap<String, String>,
+        now_millis: i64,
+    ) -> Self {
+        let overrides = display_content_overrides(display_content.as_ref());
+        Self {
+            product_api_page_id,
+            product_api_page_arn,
+            managed_api_id: managed_api.managed_api_id.clone(),
+            api_id: managed_api.api_id(),
+            operation_name: overrides
+                .and_then(|overrides| overrides.operation_name.clone())
+                .or_else(|| Some(managed_api.generated_operation_name())),
+            api_url: page_api_url(managed_api, display_content.as_ref()),
+            // "Defaults to `DISABLED`."
+            try_it_state: try_it_state.unwrap_or_else(|| TRY_IT_STATE_DISABLED.to_string()),
+            status: PAGE_STATUS_IN_PROGRESS.to_string(),
+            status_exception: None,
+            body: Some(
+                overrides
+                    .and_then(|overrides| overrides.body.clone())
+                    .unwrap_or_else(|| generated_page_body(managed_api)),
+            ),
+            generation_due_millis: now_millis + PAGE_CONTENT_GENERATION_MILLIS,
+            updated_at_millis: now_millis,
+            tags,
+        }
+    }
+
+    /// Materialise the transition the clock has already made due at `now_millis`.
+    ///
+    /// A page whose content generation came due is `AVAILABLE` from that instant onward
+    /// whether or not anybody called, so its `updatedAt` is the instant the transition
+    /// fell due, not the instant it was observed.
+    pub fn settle(&mut self, now_millis: i64) {
+        if self.status == PAGE_STATUS_IN_PROGRESS && self.generation_due_millis <= now_millis {
+            self.status = PAGE_STATUS_AVAILABLE.to_string();
+            self.updated_at_millis = self.generation_due_millis;
+        }
+    }
+
+    /// Apply the content an `UpdateProductApiPage` request supplied, and bump
+    /// `updatedAt`.
+    ///
+    /// "Only the fields supplied in the request are changed"
+    /// (`smithy_query(query="doc", shape="UpdateProductApiPage")`), and every member of
+    /// `DisplayContentOverrides` is optional, so a `displayContent` that carries
+    /// `overrides` replaces exactly the members it names; its `none` alternative asks for
+    /// "the content generated from the Managed API" again, which puts back the title, the
+    /// URL and the body read off `managed_api`. The page's `apiId` is not a field a
+    /// caller supplies at all — it is taken from the Managed API — so no update changes
+    /// it.
+    pub fn apply_update(
+        &mut self,
+        managed_api: Option<&ManagedApi>,
+        display_content: Option<ApiPageDisplayContent>,
+        try_it_state: Option<String>,
+        now_millis: i64,
+    ) {
+        match display_content {
+            Some(ApiPageDisplayContent::Overrides(overrides)) => {
+                if let Some(operation_name) = overrides.operation_name {
+                    self.operation_name = Some(operation_name);
+                }
+                if let Some(api_url) = overrides.api_url {
+                    self.api_url = api_url;
+                }
+                if let Some(body) = overrides.body {
+                    self.body = Some(body);
+                }
+            }
+            Some(ApiPageDisplayContent::None(_)) => {
+                if let Some(managed_api) = managed_api {
+                    self.operation_name = Some(managed_api.generated_operation_name());
+                    self.api_url = managed_api.invoke_url();
+                    self.body = Some(generated_page_body(managed_api));
+                }
+            }
+            Option::None => {}
+        }
+        if let Some(try_it_state) = try_it_state {
+            self.try_it_state = try_it_state;
+        }
+        self.updated_at_millis = now_millis;
+    }
+
+    /// Whether this page's API is called over HTTPS, which is what Try-It requires of it.
+    pub fn uses_https(&self) -> bool {
+        self.api_url.starts_with("https://")
+    }
+
+    /// `displayContent`, "the content shown on the page", as a read of this page reports
+    /// it: the title, the invoke URL and the body — the body only once the content has
+    /// been generated.
+    pub fn display_content(&self) -> ApiPageDisplayContentResponse {
+        ApiPageDisplayContentResponse {
+            operation_name: self.operation_name.clone(),
+            api_url: self.api_url.clone(),
+            body: self.published_body(),
+        }
+    }
+
+    /// The Markdown body a read reports, which is "absent while the page is
+    /// `IN_PROGRESS`" — and absent for a page whose generation ended `FAILED`, which
+    /// published no content at all.
+    pub fn published_body(&self) -> Option<String> {
+        if self.status == PAGE_STATUS_AVAILABLE {
+            self.body.clone()
+        } else {
+            Option::None
+        }
+    }
+
+    /// `tags` as a response reports them ([`super::reported_tags`]): the tag set this
+    /// page carries, the empty map included.
+    pub fn tags(&self) -> Option<HashMap<String, String>> {
+        super::reported_tags(&self.tags)
+    }
+
     /// This page as one `ListProductApiPages` item: every member of
     /// `ProductApiPageSummaryNoBody`, which is the page without its body.
     pub fn summary(&self) -> ProductApiPageSummaryNoBody {

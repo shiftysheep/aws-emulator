@@ -55,15 +55,65 @@ pub struct GatewayRefusal {
     /// a 403 it can otherwise read only as prose.
     pub(super) error_type: Option<&'static str>,
     /// What a VALIDATION of the request found, as the gateway response's
-    /// `$context.error.validationErrorString` reports it; empty for every refusal that is
-    /// not the outcome of validating the request against what the method declares.
-    pub(super) validation_detail: Cow<'static, str>,
+    /// `$context.error.validationErrorString` reports it; `None` for every refusal that is
+    /// not the outcome of validating the request against what the method declares, which
+    /// reports as the empty string.
+    ///
+    /// Owned where there is one rather than owned-or-borrowed, because every refusal carrying
+    /// a detail at all reads it off the validation it came from: there is no borrowed case,
+    /// and one refusal travels as the error of a call this plane could not perform
+    /// ([`super::UnservedIntegration`]), where the refusal's own size is that error's.
+    pub(super) validation_detail: Option<Box<str>>,
     /// The member API Gateway's own default body carries the sentence under. Every gateway
     /// response's own default template is `{"message":$context.error.messageString}`, so
     /// that is [`MESSAGE_MEMBER`] for all but the AUTHORIZATION refusal, which API Gateway
     /// answers with the IAM-shaped [`AUTHORIZATION_MESSAGE_MEMBER`] body.
     pub(super) message_member: &'static str,
+    /// Where API Gateway's own default body for this refusal ENDS: at the document it rendered,
+    /// or one line terminator past it ([`default_refusal_body`]).
+    ///
+    /// A property of the REFUSAL rather than of its response type, because two refusals of one
+    /// type do not end alike: a request the endpoint can place no route for and one whose
+    /// method needed a credential it did not carry are both answered through
+    /// [`MISSING_AUTHENTICATION_TOKEN_TYPE`], and only the second
+    /// ([`MISSING_AUTHENTICATION_CREDENTIAL`]) carries a terminator. It reaches the DEFAULT
+    /// body alone — a body an api's own `responseTemplates` rendered is sent exactly as the
+    /// template wrote it ([`refusal_rendering`]).
+    pub(super) document_ending: DocumentEnding,
 }
+
+/// Where a refusal's own default body ends, and so what the endpoint sends past the document it
+/// rendered.
+///
+/// A value of its own rather than the bytes themselves, so the set a refusal may state is the
+/// set recorded for this endpoint and nothing else can be appended to a body by declaring it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DocumentEnding {
+    /// Nothing at all: the body is the document and stops there, which is every class but the
+    /// one below.
+    AtTheDocument,
+    /// One line terminator past the document, which the credential refusal of the missing-token
+    /// class carries ([`MISSING_AUTHENTICATION_CREDENTIAL`]).
+    OneLineTerminator,
+}
+
+impl DocumentEnding {
+    /// The bytes this ending sends past the rendered document.
+    pub(super) fn terminator(self) -> &'static str {
+        match self {
+            Self::AtTheDocument => NO_DOCUMENT_TERMINATOR,
+            Self::OneLineTerminator => DOCUMENT_LINE_TERMINATOR,
+        }
+    }
+}
+
+/// What the endpoint sends past the rendered document of a refusal whose body ENDS AT that
+/// document: nothing at all.
+pub(super) const NO_DOCUMENT_TERMINATOR: &str = "";
+
+/// The single line terminator the default body of a credential refusal of the missing-token
+/// class carries past its document ([`MISSING_AUTHENTICATION_CREDENTIAL`]).
+pub(super) const DOCUMENT_LINE_TERMINATOR: &str = "\n";
 
 impl GatewayRefusal {
     /// The `GatewayResponseType` this refusal is answered through — the one a developer's
@@ -91,7 +141,7 @@ impl GatewayRefusal {
         if self.response_type == BAD_REQUEST_BODY_TYPE {
             return format!(
                 "Request body does not match model schema for content type {media_type}: {}",
-                self.validation_detail
+                self.validation_text()
             );
         }
         self.message_text().to_string()
@@ -117,6 +167,13 @@ impl GatewayRefusal {
     /// ([`GatewayRefusal::message`]).
     pub(super) fn message_text(&self) -> &str {
         self.message.as_deref().unwrap_or_default()
+    }
+
+    /// What a validation of the request found, as `$context.error.validationErrorString`
+    /// carries it: the finding for a refusal a validation produced, and the empty string for
+    /// every refusal that is not one ([`GatewayRefusal::validation_detail`]).
+    pub(super) fn validation_text(&self) -> &str {
+        self.validation_detail.as_deref().unwrap_or_default()
     }
 
     /// The same message as `$context.error.messageString` carries it — "the quoted value of
@@ -174,24 +231,47 @@ pub(super) const FORBIDDEN: GatewayRefusal = GatewayRefusal {
     response_type: "ACCESS_DENIED",
     message: Some(Cow::Borrowed("Forbidden")),
     error_type: Some(FORBIDDEN_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
-/// Nothing in the DEPLOYMENT matches the path and verb, or the method's authorization
-/// needs a credential the request did not carry: both are
-/// `{"message":"Missing Authentication Token"}` with `403`, which is what API Gateway
-/// answers for a route it cannot place and for an `AWS_IAM` method reached unsigned.
+/// Nothing in the DEPLOYMENT matches the path and verb: `403`
+/// `{"message":"Missing Authentication Token"}`, which is what API Gateway answers a request
+/// it can place no route for. The body ENDS AT that document — the endpoint appends no byte
+/// of its own to the refusal of an ADDRESS it cannot place.
 pub(super) const MISSING_AUTHENTICATION_TOKEN: GatewayRefusal = GatewayRefusal {
     response_type: MISSING_AUTHENTICATION_TOKEN_TYPE,
     message: Some(Cow::Borrowed("Missing Authentication Token")),
     error_type: Some("MissingAuthenticationTokenException"),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
+};
+
+/// The method's own authorization needs a CREDENTIAL the request did not carry — an `AWS_IAM`
+/// method reached with no SigV4 credential at all — which API Gateway answers through the same
+/// `403` `{"message":"Missing Authentication Token"}` gateway response as the unplaceable
+/// route above, so a developer's customization of that response type reaches both.
+///
+/// What differs is where the default body ENDS: the recorded answer to a credential refusal
+/// of this class carries a single line terminator past its document
+/// ([`DOCUMENT_LINE_TERMINATOR`]), while the refusal of an unplaceable route ends at the
+/// document. The two are told apart here, at the refusal, because nothing downstream can tell
+/// them apart: the response type, the status, the sentence and the exception class are one and
+/// the same.
+pub(super) const MISSING_AUTHENTICATION_CREDENTIAL: GatewayRefusal = GatewayRefusal {
+    response_type: MISSING_AUTHENTICATION_TOKEN_TYPE,
+    message: Some(Cow::Borrowed("Missing Authentication Token")),
+    error_type: Some("MissingAuthenticationTokenException"),
+    validation_detail: None,
+    message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::OneLineTerminator,
 };
 
 /// The gateway response type a request the endpoint could place no credential or no route for
-/// is answered through; see [`MISSING_AUTHENTICATION_TOKEN`].
+/// is answered through; see [`MISSING_AUTHENTICATION_TOKEN`] and
+/// [`MISSING_AUTHENTICATION_CREDENTIAL`].
 pub(super) const MISSING_AUTHENTICATION_TOKEN_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 
 /// The method requires an API key and the request presented none this API's records
@@ -200,8 +280,9 @@ pub(super) const INVALID_API_KEY: GatewayRefusal = GatewayRefusal {
     response_type: "INVALID_API_KEY",
     message: Some(Cow::Borrowed("Forbidden")),
     error_type: Some(FORBIDDEN_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// An authorizer's identity source is absent from the request, so the authorizer is not
@@ -211,8 +292,9 @@ pub(super) const UNAUTHORIZED: GatewayRefusal = GatewayRefusal {
     response_type: "UNAUTHORIZED",
     message: Some(Cow::Borrowed("Unauthorized")),
     error_type: Some(UNAUTHORIZED_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The exception class the endpoint reports a request that authenticated nobody in, which is
@@ -236,8 +318,9 @@ pub(super) const EXPIRED_IDENTITY_TOKEN: GatewayRefusal = GatewayRefusal {
     response_type: "UNAUTHORIZED",
     message: Some(Cow::Borrowed("The incoming token has expired")),
     error_type: Some(UNAUTHORIZED_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The method's configuration cannot serve the call: no integration on the deployed
@@ -251,8 +334,9 @@ pub(super) const API_CONFIGURATION_ERROR: GatewayRefusal = GatewayRefusal {
     response_type: API_CONFIGURATION_ERROR_TYPE,
     message: Some(Cow::Borrowed("Internal server error")),
     error_type: Some(INTERNAL_SERVER_ERROR_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The gateway response type a call the api's own configuration cannot serve is answered
@@ -278,8 +362,9 @@ pub(super) const UNASSUMABLE_INTEGRATION_ROLE: GatewayRefusal = GatewayRefusal {
     response_type: DEFAULT_5XX,
     message: Some(Cow::Borrowed("Internal server error")),
     error_type: Some(INTERNAL_SERVER_ERROR_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The integration's backend had not answered by the integration's own `timeoutInMillis`
@@ -302,8 +387,9 @@ pub(super) const INTEGRATION_TIMEOUT: GatewayRefusal = GatewayRefusal {
     response_type: INTEGRATION_TIMEOUT_TYPE,
     message: Some(Cow::Borrowed("Endpoint request timed out")),
     error_type: Some(INTERNAL_SERVER_ERROR_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The method is authorized by an `Authorizer` whose decision this emulator cannot
@@ -322,8 +408,9 @@ pub(super) const AUTHORIZER_CONFIGURATION_ERROR: GatewayRefusal = GatewayRefusal
     response_type: "AUTHORIZER_CONFIGURATION_ERROR",
     message: None,
     error_type: Some(AUTHORIZER_CONFIGURATION_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The method's `Authorizer` RAN and produced no decision: its function errored, did not
@@ -339,8 +426,9 @@ pub(super) const AUTHORIZER_FAILURE: GatewayRefusal = GatewayRefusal {
     response_type: "AUTHORIZER_FAILURE",
     message: None,
     error_type: Some(AUTHORIZER_CONFIGURATION_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The gateway response type a request whose content type the integration has no template
@@ -359,8 +447,9 @@ pub(super) const UNSUPPORTED_MEDIA_TYPE: GatewayRefusal = GatewayRefusal {
     response_type: UNSUPPORTED_MEDIA_TYPE_TYPE,
     message: Some(Cow::Borrowed("Unsupported Media Type")),
     error_type: Some(BAD_REQUEST_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The documented limit on the payload of one request to a REST API: API Gateway's
@@ -392,8 +481,9 @@ pub(super) fn request_too_large(limit: usize) -> GatewayRefusal {
             ::service_common::front_door::content_length_exceeded_message(limit),
         )),
         error_type: None,
-        validation_detail: Cow::Borrowed(""),
+        validation_detail: None,
         message_member: MESSAGE_MEMBER,
+        document_ending: DocumentEnding::AtTheDocument,
     }
 }
 
@@ -524,8 +614,9 @@ pub(super) fn oversized_headers(req: &RtRequest) -> Option<GatewayRefusal> {
             MAX_COMBINED_HEADER_BYTES,
         ))),
         error_type: None,
-        validation_detail: Cow::Borrowed(""),
+        validation_detail: None,
         message_member: MESSAGE_MEMBER,
+        document_ending: DocumentEnding::AtTheDocument,
     })
 }
 
@@ -552,8 +643,9 @@ pub(super) const REQUEST_URI_TOO_LONG: GatewayRefusal = GatewayRefusal {
     response_type: REQUEST_URI_TOO_LONG_TYPE,
     message: Some(Cow::Borrowed("Request URI too long")),
     error_type: Some("RequestURITooLongException"),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The status an EDGE refusal the model's `GatewayResponseType` names no value for is answered
@@ -611,8 +703,9 @@ pub(super) fn bad_request_body_stating(
         response_type: BAD_REQUEST_BODY_TYPE,
         message: Some(message),
         error_type: Some(BAD_REQUEST_EXCEPTION),
-        validation_detail: Cow::Owned(detail),
+        validation_detail: Some(detail.into_boxed_str()),
         message_member: MESSAGE_MEMBER,
+        document_ending: DocumentEnding::AtTheDocument,
     }
 }
 
@@ -635,8 +728,9 @@ pub(super) const BAD_REQUEST_PAYLOAD: GatewayRefusal = GatewayRefusal {
     response_type: BAD_REQUEST_BODY_TYPE,
     message: Some(Cow::Borrowed("Could not process payload")),
     error_type: Some(BAD_REQUEST_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The exception class the endpoint reports for every refusal of a request whose own content
@@ -654,8 +748,9 @@ pub(super) const THROTTLED: GatewayRefusal = GatewayRefusal {
     response_type: "THROTTLED",
     message: Some(Cow::Borrowed("Too Many Requests")),
     error_type: Some("TooManyRequestsException"),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The usage plan metering this request's API key admits no further request in the current
@@ -665,8 +760,9 @@ pub(super) const QUOTA_EXCEEDED: GatewayRefusal = GatewayRefusal {
     response_type: "QUOTA_EXCEEDED",
     message: Some(Cow::Borrowed("Limit Exceeded")),
     error_type: Some("LimitExceededException"),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The method's request validator declares `validateRequestParameters` and the request
@@ -685,8 +781,9 @@ pub(super) fn bad_request_parameters(missing: &[String]) -> GatewayRefusal {
             "Missing required request parameters: [{named}]"
         ))),
         error_type: Some(BAD_REQUEST_EXCEPTION),
-        validation_detail: Cow::Owned(format!("[{named}]")),
+        validation_detail: Some(format!("[{named}]").into_boxed_str()),
         message_member: MESSAGE_MEMBER,
+        document_ending: DocumentEnding::AtTheDocument,
     }
 }
 
@@ -711,8 +808,9 @@ pub(super) fn access_denied(message: String) -> GatewayRefusal {
         response_type: ACCESS_DENIED_TYPE,
         message: Some(Cow::Owned(message)),
         error_type: Some(ACCESS_DENIED_EXCEPTION),
-        validation_detail: Cow::Borrowed(""),
+        validation_detail: None,
         message_member: AUTHORIZATION_MESSAGE_MEMBER,
+        document_ending: DocumentEnding::AtTheDocument,
     }
 }
 
@@ -742,8 +840,9 @@ pub(super) const ACCESS_DENIED: GatewayRefusal = GatewayRefusal {
     response_type: ACCESS_DENIED_TYPE,
     message: Some(Cow::Borrowed("Access Denied")),
     error_type: Some(ACCESS_DENIED_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: AUTHORIZATION_MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The SigV4 credential an `AWS_IAM` method's caller presented does not authenticate: the
@@ -762,8 +861,9 @@ pub(super) fn invalid_signature(class: sigv4_authentication::Unauthenticated) ->
         response_type: "INVALID_SIGNATURE",
         error_type: Some(error_type),
         message: Some(class.message()),
-        validation_detail: Cow::Borrowed(""),
+        validation_detail: None,
         message_member: MESSAGE_MEMBER,
+        document_ending: DocumentEnding::AtTheDocument,
     }
 }
 
@@ -780,8 +880,9 @@ pub(super) const WAF_FILTERED: GatewayRefusal = GatewayRefusal {
     response_type: "WAF_FILTERED",
     message: Some(Cow::Borrowed("Forbidden")),
     error_type: Some(FORBIDDEN_EXCEPTION),
-    validation_detail: Cow::Borrowed(""),
+    validation_detail: None,
     message_member: MESSAGE_MEMBER,
+    document_ending: DocumentEnding::AtTheDocument,
 };
 
 /// The header API Gateway names the error shape of a refused request in, which is what an
@@ -838,7 +939,7 @@ pub(super) fn gateway_context(refusal: &GatewayRefusal) -> Vec<(String, String)>
     [
         (
             "context.error.validationErrorString",
-            escaped_detail(&refusal.validation_detail),
+            escaped_detail(refusal.validation_text()),
         ),
         ("context.error.messageString", refusal.quoted_message()),
         ("context.error.responseType", refusal.response_type.to_string()),
@@ -1178,12 +1279,13 @@ pub(crate) fn front_door_refusal() -> RenderedRefusal {
 /// what API Gateway sends: the bodies the service serializes itself carry a space after the
 /// separator ([`SERVICE_SERIALIZED_RESPONSE_TYPES`], written by [`serialized_envelope`]),
 /// while the ones its GATEWAY-RESPONSE template renders carry none, so a client comparing or
-/// hashing the payload sees the bytes the service sends. These bodies end AT THE DOCUMENT —
-/// the endpoint appends no byte of its own to what it rendered, for every response type alike —
-/// and so does a body an api's own `responseTemplates` renders ([`refusal_rendering`], which
-/// sends that rendering exactly as the template wrote it), which is what makes the
-/// `Content-Length` the answer announces, and the `$context.responseLength` the stage's own
-/// access log reports, that document's own byte count.
+/// hashing the payload sees the bytes the service sends. A body then ends where the REFUSAL
+/// states it ends ([`GatewayRefusal::document_ending`]): at its document for every class
+/// but the credential refusal of the missing-token one, which carries a single line terminator
+/// past it. A body an api's own `responseTemplates` renders is sent exactly as the template
+/// wrote it instead ([`refusal_rendering`]), with nothing appended to either — which is what
+/// makes the `Content-Length` the answer announces, and the `$context.responseLength` the
+/// stage's own access log reports, the byte count of what was sent.
 /// The member name is written as a JSON string and the sentence is quoted the way that
 /// serializer quotes one ([`serialized_sentence`]).
 pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
@@ -1192,16 +1294,30 @@ pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
     // readable as that type, so a JSON envelope under `text` would be a body no client could
     // parse by what the response says it is.
     if refusal.content_type() != JSON_CONTENT_TYPE {
-        return refusal.message_text().as_bytes().to_vec();
+        return terminated(refusal, refusal.message_text().as_bytes().to_vec());
     }
     if SERVICE_SERIALIZED_RESPONSE_TYPES.contains(&refusal.response_type) {
-        return serialized_envelope(refusal.message_member, refusal.message_text());
+        return terminated(
+            refusal,
+            serialized_envelope(refusal.message_member, refusal.message_text()),
+        );
     }
     let member = ::serde_json::Value::String(refusal.message_member.to_string()).to_string();
     // The message as the response type's own default template renders it, so a class the
     // gateway sets none for answers the JSON `null` that template produces.
     let message = refusal.quoted_message();
-    format!("{{{member}:{message}}}").into_bytes()
+    terminated(refusal, format!("{{{member}:{message}}}").into_bytes())
+}
+
+/// `document` followed by whatever this refusal's own default body carries past it
+/// ([`GatewayRefusal::document_ending`]) — nothing at all for every class that ends at its
+/// document.
+///
+/// One place, applied to each of the renderings above, so the ending a refusal states cannot
+/// depend on which rendering produced its document.
+fn terminated(refusal: &GatewayRefusal, mut document: Vec<u8>) -> Vec<u8> {
+    document.extend_from_slice(refusal.document_ending.terminator().as_bytes());
+    document
 }
 
 /// One sentence under one member, serialized the way API Gateway serializes a body it

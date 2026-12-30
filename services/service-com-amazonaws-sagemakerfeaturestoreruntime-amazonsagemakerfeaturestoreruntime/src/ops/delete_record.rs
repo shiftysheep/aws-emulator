@@ -211,15 +211,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // A value outside the `TargetStore` / `DeletionMode` enums would be read below
-        // as "not the OnlineStore" or "not a HardDelete" and silently change what the
-        // call does. The boundary validator refuses an undeclared enum value first;
-        // these are the handler's own guards, against the model's own value lists. Each
-        // is the crate's single statement of that rule
-        // ([`crate::state::undeclared_target_store`] — which every write of this data
-        // plane guards itself with — and [`crate::state::undeclared_deletion_mode`]), so
-        // no two of them word the refusal differently.
-        if let Some(message) = crate::state::undeclared_target_store(input.target_stores.as_ref()) {
+        // A `TargetStores` list no delete can act on — one carrying a value outside the
+        // `TargetStore` enum, or an empty one — and a value outside the `DeletionMode`
+        // enum would be read below as "not the OnlineStore" or "not a HardDelete" and
+        // silently change what the call does. The boundary validator refuses each first;
+        // these are the handler's own guards, against the model's own value lists and the
+        // minimum length the list is modelled with. Each is the crate's single statement
+        // of that rule ([`crate::state::target_stores_refusal`] — which every write of
+        // this data plane guards itself with — and
+        // [`crate::state::undeclared_deletion_mode`]), so no two of them word the refusal
+        // differently.
+        if let Some(message) = crate::state::target_stores_refusal(input.target_stores.as_ref()) {
             return Err(validation(message));
         }
         if let Some(message) =

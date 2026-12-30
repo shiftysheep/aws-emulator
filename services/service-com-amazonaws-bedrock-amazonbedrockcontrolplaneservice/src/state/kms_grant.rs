@@ -20,6 +20,21 @@
 //! holds on it, which is what a key owner audits, and re-keying or deleting the resource
 //! RETIRES the grant again, because an authorization outlives nothing it was taken for.
 //!
+//! That is not the WHOLE authorization this service holds on such a key. The constraints above
+//! confine a grant to one resource's cryptographic operations, and "encryption context grant
+//! constraints … apply only to cryptographic operations that support an encryption context"
+//! (`smithy_query(query="doc",shape="GrantConstraints",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`),
+//! while this service also performs key operations on its OWN behalf, carrying no encryption
+//! context and made on behalf of no resource: it READS the key to resolve the identifier a
+//! request named, and it RETIRES the grants it took. Those operations
+//! ([`SERVICE_GRANT_OPERATIONS`]) are therefore held in a SECOND grant to the same service
+//! principal with NO constraints, which is what a key owner reading `kms:ListGrants` sees
+//! beside the resource-scoped one, and which is retired with it. The modelled `CreateGrant`
+//! cannot express such a grant — a grantee SERVICE principal requires a `SourceArn` constraint
+//! — so it is issued through the service that owns keys
+//! ([`::service_com_amazonaws_kms_trentservice::state::issue_service_grant`]), which takes the
+//! same authorization decision for the same caller.
+//!
 //! The call is made ON THE CALLER'S BEHALF, so it arrives at KMS in a forward access session
 //! ([`::service_common::forward_access_sessions`]): KMS decides it for the principal whose own
 //! request this service is serving, with `kms:ViaService` answering this service's regional
@@ -84,16 +99,39 @@ pub const GUARDRAIL_ENCRYPTION_CONTEXT_KEY: &str = "aws:bedrock:guardrail-id";
 /// resource has no reason to carry.
 pub const GRANT_OPERATIONS: [&str; 2] = ["GenerateDataKey", "Decrypt"];
 
-/// What Amazon Bedrock answers a create whose key the CALLER's permissions do not reach.
+/// The KMS operations the SERVICE-LEVEL grant permits — the key operations this service
+/// performs on its OWN behalf rather than for one resource's contents.
+///
+/// Reading the key's metadata is how a `kmsKeyId` is resolved to the key it names
+/// ([`::service_common::kms_key::described_key`]) and retiring a grant is how an
+/// authorization is given back ([`retire`]); neither is performed on behalf of the resource
+/// and neither carries an encryption context, so neither can be held under the constraints
+/// that confine the resource's own grant ([`GRANT_OPERATIONS`]) — see [`take`].
+pub const SERVICE_GRANT_OPERATIONS: [&str; 2] = ["DescribeKey", "RetireGrant"];
+
+/// What Amazon Bedrock answers a GUARDRAIL create or update whose key the CALLER's
+/// permissions do not reach.
 ///
 /// The FIXED text of its error class: it names neither the key, nor the resource being
 /// written, nor the permission that was missing, so one sentence answers every way the
-/// authorities in force fail to reach the key.
+/// authorities in force fail to reach the key. RECORDED for the guardrail creates; another
+/// operation words the same class as its own API does
+/// ([`super::kms_key_permission::NO_KMS_KEY_PERMISSION`]), which is why the two sentences live
+/// side by side.
 pub const INSUFFICIENT_KMS_PERMISSIONS: &str =
     "You don't have sufficient permissions for this KMS key.";
 
 /// The error code KMS answers an operation no authority in force reaches for.
 const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+
+/// The error codes KMS answers about the key's own LIFECYCLE STATE: the state is not one the
+/// operation admits, and the key is disabled — the two answers
+/// `::service_common::kms_key::STATES_THAT_ADMIT_NO_USE` names as states that admit no use.
+const KEY_STATE_CODES: [&str; 2] = ["KMSInvalidStateException", "DisabledException"];
+
+/// The error codes KMS answers about the key IDENTITY a request named: KMS holds no such key,
+/// and the value names no key at all.
+const ABSENT_KEY_CODES: [&str; 2] = ["NotFoundException", "InvalidArnException"];
 
 /// One grant a Bedrock resource holds on the customer managed key its contents are encrypted
 /// under.
@@ -114,11 +152,10 @@ pub struct KeyGrant {
 /// Why a resource could not be encrypted under the key a request named: the error class AWS
 /// KMS answered under and the sentence it worded, relayed verbatim.
 ///
-/// Both travel together because the two callers of this module word their refusal differently
-/// from them: one states its OWN fixed sentence for a key the caller's permissions do not reach
-/// ([`INSUFFICIENT_KMS_PERMISSIONS`]) and leaves KMS's words for everything else, while another
-/// relays what KMS said whatever it said. WHICH class a refusal falls in is the asking
-/// operation's; the sentence is KMS's.
+/// Both travel together because what the ASKING operation answers is built from both: the class
+/// decides which of this service's own fixed sentences words the refusal
+/// ([`GrantRefusal::unauthorized`], [`GrantRefusal::stated_by_this_service`]), and KMS's
+/// sentence is what is left to say for a class this service words none of its own for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantRefusal {
     /// The error class KMS answered under (`AccessDeniedException`,
@@ -135,15 +172,43 @@ impl GrantRefusal {
     pub fn unauthorized(&self) -> bool {
         self.code == ACCESS_DENIED_CODE
     }
+
+    /// The sentence THIS service words the refusal with, for a request that is not an
+    /// authorization failure — the class of a key refusal decides the sentence, and the
+    /// sentence is this service's own.
+    ///
+    /// The key's own lifecycle state and the key IDENTITY a request named each have a fixed
+    /// sentence of this service's ([`super::INCOMPATIBLE_KMS_KEY_STATE`],
+    /// [`super::INVALID_KMS_KEY_ID`]). For an answer in any OTHER class this service words no
+    /// sentence of its own for, what KMS stated is the only account of what is wrong with the
+    /// key, so it is relayed.
+    #[must_use]
+    pub fn stated_by_this_service(&self) -> String {
+        if KEY_STATE_CODES.contains(&self.code.as_str()) {
+            return super::INCOMPATIBLE_KMS_KEY_STATE.to_string();
+        }
+        if ABSENT_KEY_CODES.contains(&self.code.as_str()) {
+            return super::INVALID_KMS_KEY_ID.to_string();
+        }
+        self.stated.clone()
+    }
 }
 
-/// Take the grant the resource `resource_arn` needs on the key `kms_key_id` names, for the
+/// Take the grants the resource `resource_arn` needs on the key `kms_key_id` names, for the
 /// caller of `ctx`.
 ///
+/// TWO grants, because an encryption-context constraint governs only the operations that carry
+/// an encryption context (see the module docs): the resource's own data-key operations
+/// ([`GRANT_OPERATIONS`]), confined to that one resource, and the key operations this service
+/// performs on its own behalf ([`SERVICE_GRANT_OPERATIONS`]) — reading the key's metadata and
+/// giving an authorization back — which are made by the service rather than on behalf of the
+/// resource and so are held with no constraints at all
+/// ([`::service_com_amazonaws_kms_trentservice::state::issue_service_grant`]).
+///
 /// `encryption_context` is the one entry the cryptographic operations for that resource carry,
-/// which the grant's `EncryptionContextSubset` constraint is written against, and `None` for a
-/// resource family this emulator records no encryption context for — such a grant is confined
-/// to its resource by `SourceArn` alone.
+/// which the first grant's `EncryptionContextSubset` constraint is written against, and `None`
+/// for a resource family this emulator records no encryption context for — such a grant is
+/// confined to its resource by `SourceArn` alone.
 ///
 /// An empty list for a request that names no key (the member is optional, and a resource
 /// created without one is encrypted under a key AWS manages, which is no key of this account to
@@ -219,16 +284,71 @@ pub async fn take<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             };
         }
     };
-    match created.grant_id {
-        Some(grant_id) if !grant_id.is_empty() => Ok(vec![KeyGrant { key_arn, grant_id }]),
+    let resource_grant = match created.grant_id {
+        Some(grant_id) if !grant_id.is_empty() => KeyGrant {
+            key_arn: key_arn.clone(),
+            grant_id,
+        },
         // A grant KMS reported without an id is one nothing can retire, so it is not recorded
-        // as one this resource holds.
+        // as one this resource holds — and neither is the service-level one beside it, since
+        // the authorization this resource needs on the key was not taken.
         _ => {
             ::tracing::warn!(
                 key_arn = ?key_arn,
                 "KMS reported no GrantId for the grant this resource needs on its key"
             );
-            Ok(Vec::new())
+            return Ok(Vec::new());
+        }
+    };
+    // The grant has been taken on the key, so the key admits this service's authorization: the
+    // SERVICE-LEVEL half is taken beside it, for the key operations this service performs
+    // itself. The session above is dropped with this function; the decision below is KMS's own,
+    // taken for the same caller.
+    let mut grants = vec![resource_grant];
+    grants.extend(service_grant(engine, ctx, key_region, &key_arn));
+    Ok(grants)
+}
+
+/// The SERVICE-LEVEL grant on `key_arn`: the one this service holds for the key operations it
+/// performs on its own behalf, with no constraints
+/// ([`::service_com_amazonaws_kms_trentservice::state::issue_service_grant`] says why the
+/// modelled `CreateGrant` cannot express it).
+///
+/// `None` when nothing could be minted — an emulator with no AWS KMS mounted beside this one,
+/// a key whose authorities do not reach this far, a key already holding every grant it can —
+/// which is logged and leaves the resource holding the authorization it did take: the same bar
+/// every cross-service decision of this service is held to (see the module docs).
+fn service_grant<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    key_region: &str,
+    key_arn: &str,
+) -> Option<KeyGrant> {
+    let state = ::service_com_amazonaws_kms_trentservice::state::service_state(engine)?;
+    // The principal the decision is about, resolved BEFORE the key store is locked: it reads
+    // the STS and IAM stores, which are never reached while another service's guard is held.
+    let caller = ::service_com_amazonaws_kms_trentservice::state::authorization::caller(engine, ctx);
+    let minted = ::service_com_amazonaws_kms_trentservice::state::issue_service_grant(
+        &mut state.lock(),
+        &caller,
+        key_region,
+        key_arn,
+        &via_service(key_region),
+        &SERVICE_GRANT_OPERATIONS,
+    );
+    match minted {
+        Ok(grant_id) => Some(KeyGrant {
+            key_arn: key_arn.to_string(),
+            grant_id,
+        }),
+        Err(stated) => {
+            ::tracing::warn!(
+                key_arn = ?key_arn,
+                stated = ?stated,
+                "AWS KMS issued no service-level grant on this key, so this service holds only \
+                 the resource's own"
+            );
+            None
         }
     }
 }

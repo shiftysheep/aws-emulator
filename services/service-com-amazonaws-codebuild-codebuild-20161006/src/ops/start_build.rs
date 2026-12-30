@@ -866,6 +866,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // longer held (`crate::state::build_events`), because the publication reaches another
         // service.
         crate::state::publish_build_state_changes(ctx.callback(), &state, &region).await;
+        // The build this call minted RUNS: its run is performed once its environment has been
+        // provisioned, by a task of this emulator's own, so a client that starts a build and
+        // reads it once — much later, or never — still reads the outcome the build came to
+        // (`crate::state::build_run::settle_due_builds_in_the_background`). Nothing of this
+        // answer waits for it.
+        crate::state::settle_due_builds_in_the_background(ctx, &self.engine, &state, &region);
 
         Ok(StartBuildOutput { build: Some(build) })
     }

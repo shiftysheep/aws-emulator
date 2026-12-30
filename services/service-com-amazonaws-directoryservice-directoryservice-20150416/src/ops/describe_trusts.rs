@@ -211,10 +211,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(::std::time::SystemTime::now());
 
-        // A `DirectoryId` narrows the listing to one directory's trusts, and an id naming
-        // no stored directory is reported rather than served as an empty page.
+        // A `DirectoryId` narrows the listing to one directory's trusts, and a value this
+        // account was NEVER issued is reported rather than served as an empty page. An id
+        // whose directory this account HELD and has since deleted is not such a value: the
+        // listing is served and reports that directory's trusts, which is none, because a
+        // trust does not outlive the directory that is party to it
+        // ([`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::resolves_directory_id`]).
         if let Some(directory_id) = input.directory_id.as_deref() {
-            if !store.directories.contains_key(directory_id) {
+            if !store.resolves_directory_id(directory_id) {
                 return Err(entity_does_not_exist(crate::state::no_such_directory(
                     directory_id,
                 )));

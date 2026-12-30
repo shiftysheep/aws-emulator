@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RenderUiTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RenderUiTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: renders the worker UI the request's template describes for the task it
+//! carries, and reports the content that render produced. This is the ONLY file to touch for
+//! this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RenderUiTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The template is a LIQUID template and the task is the values it substitutes, so the content
+//! answered with is what that template's own Liquid COMPUTES over the task — the rendering this
+//! service states once in [`crate::state::ui_template`], which this handler resolves the
+//! request's two references for and then drives:
+//!
+//! * WHICH template is rendered. A request carries the template inline (`UiTemplate`) or names
+//!   a stored worker UI (`HumanTaskUiArn`), and its own documentation forbids both at once
+//!   ("do not provide a HumanTaskUiArn if you use the UiTemplate parameter"). A stored worker
+//!   UI is one `CreateHumanTaskUi` registers, which this emulator does not serve yet, so an
+//!   ARN resolves to no worker UI this account holds and the modelled `ResourceNotFound` is
+//!   what such a request is answered with.
+//! * WHO the preview is performed as. `RoleArn` is "the Amazon Resource Name (ARN) that has
+//!   access to the S3 objects that are used by the template": the preview is performed as that
+//!   role, so a role this account's IAM answers SageMaker cannot assume previews nothing and
+//!   the output reports that in its `Errors` list, and the role's own access to each object
+//!   decides what the ADDRESS minted for it serves — a fetch of one is authorized as that role
+//!   by [`crate::service::task_object`], against the grant this render recorded for it.
+//!
+//! The one thing stored is that grant: minting the address a worker fetches an object at is
+//! what the template's filter does, so the record behind it is written here. Nothing else of
+//! this service's state changes, and the content answered with is read from the request alone.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +165,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RenderUiTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RenderUiTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RenderUiTemplate"))
+        let region = crate::state::request_region(ctx);
+        // A `HumanTaskUiArn` that is present but empty names no worker UI: the member's
+        // modelled length admits the empty string, so it is read as the absence it is.
+        let named_ui = input
+            .human_task_ui_arn
+            .as_deref()
+            .map(str::trim)
+            .filter(|arn| !arn.is_empty());
+        let template = match (input.ui_template.as_ref(), named_ui) {
+            // Both references at once is what the input's own documentation forbids.
+            (Some(_), Some(_)) => {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::BOTH_TEMPLATE_SOURCES,
+                ))
+            }
+            (Some(ui_template), None) => ui_template.content.clone(),
+            // A stored worker UI is `CreateHumanTaskUi`'s to register, and this emulator does
+            // not serve that operation yet (its own stub issue owns it), so this account holds
+            // no worker UI under any ARN: the modelled not-found is the honest answer, and
+            // never a template this handler invented for it.
+            (None, Some(arn)) => {
+                return Err(RenderUiTemplateErrorModeled::ResourceNotFound(
+                    ResourceNotFound {
+                        message: Some(crate::state::human_task_ui_does_not_exist(arn)),
+                    },
+                )
+                .into())
+            }
+            (None, None) => {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::NO_TEMPLATE_TO_RENDER,
+                ))
+            }
+        };
+        // The role is resolved by the render itself (`crate::state::ui_template`): the preview
+        // is performed AS it, so a role SageMaker cannot assume previews nothing and the
+        // output's own `Errors` list reports why.
+        let rendered = crate::state::render_worker_ui(
+            &*self.engine,
+            ctx,
+            &region,
+            &input.role_arn,
+            &template,
+            &input.task.input,
+        )
+        .await
+        .map_err(|refusal| match refusal {
+            crate::state::UiTemplateRefusal::Invalid(message) => {
+                crate::scaffolded::Scaffolded::validation(message)
+            }
+        })?;
+        Ok(RenderUiTemplateOutput {
+            rendered_content: rendered.content,
+            // Always reported, and EMPTY for a template that rendered: the member is how the
+            // answer says what went wrong rather than what the request mentioned.
+            errors: rendered
+                .errors
+                .into_iter()
+                .map(|failure| RenderingError {
+                    code: failure.code,
+                    message: failure.message,
+                })
+                .collect(),
+        })
     }
 }

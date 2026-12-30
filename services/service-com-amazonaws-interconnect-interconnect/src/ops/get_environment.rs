@@ -154,7 +154,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         // Environments are AWS-managed (the model binds no `CreateEnvironment`), so the
         // catalog is the fixed function `crate::state::environment_catalog` of that
-        // Region and nothing of this service's own store is read or written here.
+        // Region and nothing of this service's own store is read or written here. This
+        // handler therefore takes no lock on that store and settles none of the changes
+        // the clock owes it (`crate::state::settled_store` is where that happens, for
+        // every handler that does take one): a change the clock owes stays owed at the
+        // instant it fell due, and the next handler to reach a record applies it, so no
+        // answer of this service's own is read unsettled.
         let _ = &self.engine;
 
         // The id is resolved by the one judgement every operation whose SUBJECT is an

@@ -214,6 +214,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        let filter = input.filter.as_ref();
+        // Both category dimensions name CATEGORY IDS, and the ids are a published
+        // register this service holds ([`crate::state::SUPPORTED_CATEGORY_IDS`]),
+        // not free text: an entry naming no supported id names no category at all,
+        // so the request is refused naming those entries rather than answered with
+        // the empty selection such an entry would make.
+        for invalid in [
+            crate::state::check_category_ids(
+                crate::state::INCLUDE_CATEGORIES_MEMBER,
+                filter.and_then(|filter| filter.include_categories.as_deref()),
+            ),
+            crate::state::check_category_ids(
+                crate::state::EXCLUDE_CATEGORIES_MEMBER,
+                filter.and_then(|filter| filter.exclude_categories.as_deref()),
+            ),
+        ] {
+            if let Err(invalid) = invalid {
+                return Err(SearchNearbyErrorModeled::ValidationException(invalid).into());
+            }
+        }
+
         // The modeled `len 2..2` is refused at the boundary; this keeps an
         // in-process caller to the same contract instead of guessing a position,
         // and holds the pair to the WGS 84 range the member documents.
@@ -229,7 +250,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the nearest places, up to `MaxResults`.
         let mut candidates = state.nearby(query_position, input.query_radius);
 
-        let filter = input.filter.as_ref();
         // The view a result is ATTRIBUTED under is resolved before the records are
         // narrowed: it decides which country each record is in, so a filter on the
         // countries results must be in is read against it.

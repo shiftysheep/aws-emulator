@@ -1826,6 +1826,17 @@ pub(super) enum Provisioner {
     /// and its deletion until that service no longer holds it
     /// ([`eks_identity_provider_config`]).
     EksIdentityProviderConfig,
+    /// `AWS::EKS::Capability`: the managed capability `CreateCapability` creates ON a cluster
+    /// and `DeleteCapability` removes, whose software Amazon EKS runs for the cluster. That
+    /// create is asynchronous, so the resource's creation is held open until that service
+    /// reports the capability `ACTIVE` ([`eks_capabilities`]).
+    EksCapability,
+    /// `AWS::EKS::CertificateAuthority`: the successor cluster certificate authority
+    /// `CreateCertificateAuthority` appends and `DeleteCertificateAuthority` takes out of the
+    /// cluster's trust bundle. The append is asynchronous too, so the resource's creation is
+    /// held open until Amazon EKS has distributed the authority's trust to the cluster's
+    /// managed components (same module).
+    EksCertificateAuthority,
     /// `AWS::ApiGateway::DomainName`: a custom domain name of the REST control plane, which
     /// `CreateDomainName` creates under the name the template states and
     /// `DeleteDomainName` removes.
@@ -3535,8 +3546,10 @@ pub(in crate::state) mod ec2_in_place;
 /// Applying a CHANGED `AWS::EKS::Cluster` declaration to the cluster a stack already has:
 /// the calls that type's updatable properties take a new value through, and the tag
 /// reconciliation its `Tags` property is applied by — the in-place half of the cluster's own
-/// arms in [`network_and_delivery`].
-mod eks_cluster_in_place;
+/// arms in [`network_and_delivery`]. Visible to the rest of this service's state because the
+/// CREATE-ONLY half of that split lives here beside it
+/// ([`super::template::replacement_properties`] reads it).
+pub(in crate::state) mod eks_cluster_in_place;
 /// The Amazon EKS arms of the two types a stack declares ON a cluster — the add-on and the
 /// managed node group — beside the cluster's own arms in [`network_and_delivery`]: each is a
 /// child resource addressed by the cluster that holds it and its own name, which is a
@@ -3549,6 +3562,13 @@ mod eks_cluster_workloads;
 /// service's state because the type's own NAME lives here, beside the arm that provisions
 /// it.
 pub(in crate::state) mod eks_identity_provider_config;
+/// The Amazon EKS arms of the two types a stack declares on a cluster beside its add-ons and
+/// node groups: the managed CAPABILITY whose software that service runs for the cluster, and
+/// the successor CERTIFICATE AUTHORITY a stack appends to it. Visible to the rest of this
+/// service's state because both types' own names and create-only properties live here, beside
+/// the arms that provision them ([`super::template::replacement_properties`] reads which of
+/// them are create-only).
+pub(in crate::state) mod eks_capabilities;
 /// The Amazon S3 Tables arms: the table bucket a stack creates in that service, which is
 /// keyed by its own ARN rather than by a name, the namespace it holds and the TABLE inside
 /// that namespace. Visible to the rest of this service's state because the table type's own
@@ -3868,6 +3888,7 @@ use ec2_in_place::{
     update_ec2_vpc,
 };
 use eks_cluster_in_place::*;
+use eks_capabilities::*;
 use eks_cluster_workloads::*;
 use eks_identity_provider_config::*;
 use s3_table_buckets::*;

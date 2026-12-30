@@ -7,9 +7,10 @@
 //! names from persisted state and answers success whether or not a record was there —
 //! the action is idempotent, so a repeated delete, and a delete naming an endpoint this
 //! account holds no record of, both answer 200 and leave every other record alone —
-//! while a value that is not an ARN at all names no endpoint anywhere and is refused as
-//! bad input (HTTP 400 / `InvalidParameter`). The attribute read reports what the
-//! record holds and answers HTTP 404 / `NotFound` for an endpoint the account does not
+//! while a value that is not an ARN at all, or one whose relative portion is not an
+//! endpoint's `endpoint/<platform>/<application>/<id>`, names no endpoint anywhere and is
+//! refused as bad input (HTTP 400 / `InvalidParameter`). The attribute read reports what
+//! the record holds and answers HTTP 404 / `NotFound` for an endpoint the account does not
 //! hold, which is how a delete is observed from outside. A deleted endpoint's
 //! subscriptions stay where they are: unsubscribing them is a separate call the caller
 //! makes.
@@ -304,7 +305,7 @@ async fn a_held_endpoint_is_deleted_and_the_delete_is_idempotent() {
 }
 
 /// A delete naming an endpoint this account holds no record of is a success that
-/// removes nothing — whatever the ARN names.
+/// removes nothing, and one whose ARN is not an endpoint's at all is refused instead.
 #[tokio::test]
 async fn deleting_an_endpoint_the_account_does_not_hold_changes_nothing() {
     let sns = Sns::new();
@@ -312,7 +313,7 @@ async fn deleting_an_endpoint_the_account_does_not_hold_changes_nothing() {
     let kept = seed(&sns, &endpoints[0], 0);
     let topic = sns.topic("endpoint-delete-topic").await;
 
-    let mut cases: Vec<(String, String)> = PLATFORMS
+    let cases: Vec<(String, String)> = PLATFORMS
         .iter()
         .map(|platform| {
             (
@@ -326,23 +327,6 @@ async fn deleting_an_endpoint_the_account_does_not_hold_changes_nothing() {
             )
         })
         .collect();
-    cases.push((
-        "an ARN that names a topic rather than an endpoint".to_string(),
-        topic.clone(),
-    ));
-    cases.push((
-        "an ARN that names the platform application itself".to_string(),
-        platform_application_arn(
-            DEFAULT_REGION,
-            endpoints[0].platform,
-            endpoints[0].application,
-        ),
-    ));
-    cases.push((
-        "an ARN of another service entirely".to_string(),
-        "arn:aws:sqs:us-east-1:000000000000:endpoint-delete-queue".to_string(),
-    ));
-
     for (case, arn) in &cases {
         // The account holds no endpoint under this ARN before the delete, and the
         // delete is still served.
@@ -357,6 +341,78 @@ async fn deleting_an_endpoint_the_account_does_not_hold_changes_nothing() {
             held(&sns)
         );
     }
+
+    // An ARN whose RELATIVE PORTION is not an endpoint's is not the idempotent case: an
+    // endpoint is addressed by `endpoint/<platform>/<application>/<id>`, so a portion made
+    // of another number of segments — a topic's bare name, the `app/<platform>/<name>` of
+    // the application the endpoints belong to, another service's resource — names no
+    // endpoint in any account and the delete is refused as bad input, with both resources
+    // left where they are.
+    let mut malformed: Vec<(String, String)> = vec![
+        (
+            "an ARN that names a topic rather than an endpoint".to_string(),
+            topic.clone(),
+        ),
+        (
+            "an ARN that names the platform application itself".to_string(),
+            platform_application_arn(
+                DEFAULT_REGION,
+                endpoints[0].platform,
+                endpoints[0].application,
+            ),
+        ),
+        (
+            "an ARN of another service entirely".to_string(),
+            "arn:aws:sqs:us-east-1:000000000000:endpoint-delete-queue".to_string(),
+        ),
+    ];
+    malformed.push((
+        "an endpoint ARN carrying one segment too many".to_string(),
+        format!(
+            "{}/extra",
+            platform_endpoint_arn(
+                DEFAULT_REGION,
+                endpoints[0].platform,
+                endpoints[0].application,
+                endpoints[0].id,
+            )
+        ),
+    ));
+    for (case, arn) in &malformed {
+        let answer = sns.call("DeleteEndpoint", &[("EndpointArn", arn)]).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: expected 400, got {} / {}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.code(),
+            "InvalidParameter",
+            "case {case:?}: expected the InvalidParameter code, got {}",
+            answer.body
+        );
+        assert_eq!(
+            answer.element("Message").as_deref(),
+            Some(
+                "Invalid parameter: EndpointArn Reason: Wrong number of slashes in relative \
+                 portion of the ARN."
+            ),
+            "case {case:?}: expected the ARN-shape sentence, got {}",
+            answer.body
+        );
+        assert_eq!(
+            held(&sns),
+            vec![kept.clone()],
+            "case {case:?}: the held endpoint must survive a refused delete, got {:?}",
+            held(&sns)
+        );
+    }
+    let still_there = sns.call("GetTopicAttributes", &[("TopicArn", &topic)]).await;
+    assert_eq!(
+        still_there.status, 200,
+        "the topic a refused delete named must survive it, got {} / {}",
+        still_there.status, still_there.body
+    );
 
     // An `EndpointArn` of ANOTHER REGION is not an endpoint this endpoint of the service
     // can reach at all: both the delete and the read are refused as bad input rather than

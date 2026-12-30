@@ -56,14 +56,19 @@ fn secret_arn(name: &str) -> String {
 }
 
 /// Assert `reply` is the absence rule 1 calls for: the status and class the model
-/// gives the shape, the one sentence as the WHOLE message, `member` in
-/// `invalidParameter`, and neither the member name nor any part of the request in
-/// the text.
-fn assert_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
+/// gives the shape, the one sentence as the message — behind the `Invalid parameter
+/// <member>: ` framing where the surface that answered has one — `member` in
+/// `invalidParameter`, and no part of the request in the text.
+fn assert_absent(reply: &Reply, case: &str, member: &str, reference: &str, framed: bool) {
+    let expected = if framed {
+        format!("Invalid parameter {member}: {ABSENT_SENTENCE}")
+    } else {
+        ABSENT_SENTENCE.to_string()
+    };
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
-        (404, "NotFoundException", ABSENT_SENTENCE),
-        "case {case:?}: expected 404 NotFoundException {ABSENT_SENTENCE:?}, got {} {}",
+        (404, "NotFoundException", expected.as_str()),
+        "case {case:?}: expected 404 NotFoundException {expected:?}, got {} {}",
         reply.status,
         reply.body
     );
@@ -73,7 +78,7 @@ fn assert_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
         "case {case:?}: expected the member at fault in the attribution, got {}",
         reply.body
     );
-    for leaked in [member, reference, REGION, ACCOUNT] {
+    for leaked in [reference, REGION, ACCOUNT] {
         assert!(
             !reply.error_message().contains(leaked),
             "case {case:?}: the sentence is fixed, so {leaked:?} must not reach it, got {:?}",
@@ -83,9 +88,10 @@ fn assert_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
 }
 
 /// RULE 1: every family of this service reports a reference it resolves nothing
-/// for in that one sentence, naming its own member in the attribution alone.
+/// for in that one sentence, naming its own member in the attribution — and, on the
+/// REPLICATION plane, in the message's own framing as well.
 #[tokio::test]
-async fn every_family_states_the_absence_sentence_whole() {
+async fn every_family_states_the_absence_sentence() {
     let emulator = Emulator::new();
 
     let cluster = never_minted("cluster");
@@ -103,16 +109,18 @@ async fn every_family_states_the_absence_sentence_whole() {
          3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
     );
 
-    // `(case, method, URI, the member at fault, the reference)` — one row per
+    // `(case, method, URI, the member at fault, the reference, whether the surface frames
+    // the member in the message)` — one row per
     // family, including the two the issue that drove this rule did not cite (the
     // cluster-operation reader and the replicator DELETE).
-    let rows: Vec<(&str, &str, String, &str, &str)> = vec![
+    let rows: Vec<(&str, &str, String, &str, &str, bool)> = vec![
         (
             "DescribeCluster",
             "GET",
             format!("/v1/clusters/{}", pct(&cluster)),
             "clusterArn",
             cluster.as_str(),
+            false,
         ),
         (
             "DescribeClusterOperation",
@@ -120,6 +128,7 @@ async fn every_family_states_the_absence_sentence_whole() {
             format!("/v1/operations/{}", pct(&operation)),
             "clusterOperationArn",
             operation.as_str(),
+            false,
         ),
         (
             "DescribeVpcConnection",
@@ -127,6 +136,7 @@ async fn every_family_states_the_absence_sentence_whole() {
             format!("/v1/vpc-connection/{}", pct(&connection)),
             "vpcConnectionArn",
             connection.as_str(),
+            false,
         ),
         (
             "DescribeReplicator",
@@ -134,6 +144,7 @@ async fn every_family_states_the_absence_sentence_whole() {
             format!("/replication/v1/replicators/{}", pct(&replicator)),
             "replicatorArn",
             replicator.as_str(),
+            true,
         ),
         (
             "DeleteReplicator",
@@ -141,12 +152,13 @@ async fn every_family_states_the_absence_sentence_whole() {
             format!("/replication/v1/replicators/{}", pct(&replicator)),
             "replicatorArn",
             replicator.as_str(),
+            true,
         ),
     ];
 
-    for (case, method, uri, member, reference) in &rows {
+    for (case, method, uri, member, reference, framed) in &rows {
         let reply = emulator.call(method, uri, None).await;
-        assert_absent(&reply, case, member, reference);
+        assert_absent(&reply, case, member, reference, *framed);
     }
 }
 
@@ -207,7 +219,7 @@ async fn the_addressed_cluster_answers_before_the_body_is_read() {
                     Some(json!({ "secretArnList": batch })),
                 )
                 .await;
-            assert_absent(&reply, &case, "clusterArn", &absent);
+            assert_absent(&reply, &case, "clusterArn", &absent, false);
 
             // The control, which is what makes the row above the ORDER rather than
             // a blanket 404: the identical body against the cluster this endpoint

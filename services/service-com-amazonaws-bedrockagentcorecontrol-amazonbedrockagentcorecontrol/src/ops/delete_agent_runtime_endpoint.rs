@@ -178,28 +178,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoints, before this delete looks for one.
         store.expire_deleted_agent_runtimes(::std::time::SystemTime::now());
 
-        // The endpoint this request addresses, as the two path labels that name it: a
-        // token one accepted delete used is a replay only of the very endpoint that
-        // delete took away.
-        let addressed_endpoint = format!("{}/{}", input.agent_runtime_id, input.endpoint_name);
-
-        // A request repeating a `clientToken` one of this operation's accepted deletes
-        // already used is that delete again, so it is answered with what the first call
-        // reported rather than performing a second deletion: "If this token matches a
-        // previous request, the service ignores the request, but doesn't return an
-        // error." The record is consulted BEFORE the store, because the endpoint this
-        // delete took away is exactly what no later lookup can find.
-        if let Some(replayed) = store
-            .accepted_deletes
-            .agent_runtime_endpoints
-            .replayed(
-                Self::NAME,
-                input.client_token.as_deref(),
-                &addressed_endpoint,
-            )
-        {
-            return Ok(replayed);
-        }
+        // The endpoint this delete REMOVES is gone when the call returns, and this family
+        // keeps no record of what an accepted delete reported: a repeat of it — whatever
+        // `clientToken` it carries — addresses an endpoint the runtime no longer holds and
+        // is answered with the modelled 404, which is the family's own recorded contract and
+        // is why no `clientToken` of this operation is remembered. (The browser-profile
+        // family, whose delete leaves its record in place for the span the clock owes its
+        // removal, answers a replay with what its first call reported instead; each family
+        // answers a repeat as its own recordings show.)
 
         // A removal is a CHANGE to the runtime that holds the endpoint, so the runtime is
         // what this call resolves first: with no runtime of that id there is nothing to
@@ -237,15 +223,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             agent_runtime_id: Some(input.agent_runtime_id.clone()),
             endpoint_name: Some(removed.endpoint_name),
         };
-        // What this accepted delete reported, kept against the token the request
-        // carried, so a replay of it is answered with these very values once the
-        // endpoint itself is gone.
-        store.accepted_deletes.agent_runtime_endpoints.remember(
-            Self::NAME,
-            input.client_token,
-            &addressed_endpoint,
-            output.clone(),
-        );
 
         Ok(output)
     }

@@ -292,6 +292,13 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // generated name is: a generated name is already inside the character set, since
         // letters, digits and the hyphen are all admitted, but may be longer than the bound.
         "AWS::Lambda::Permission" => rules(100, Characters::AsGenerated),
+        // The same service's `AddLayerVersionPermission.StatementId`: that same `StatementId`,
+        // `@length(min: 1, max: 100)` with pattern `^([a-zA-Z0-9-_]+)$` (that same model). The
+        // statement a layer version's grant declares is added under THIS resource's generated
+        // identifier too — the type publishes no statement id of its own
+        // ([`crate::state::provisioning::lambda_resource_grants`]) — so that identifier is held
+        // to the same bound.
+        "AWS::Lambda::LayerVersionPermission" => rules(100, Characters::AsGenerated),
         // The same service's `PublishLayerVersion.LayerName`: `LayerName`,
         // `@length(min: 1, max: 140)`, whose bare-name branch is `[a-zA-Z0-9-_]+` (that same
         // model) — the layer a version is published under is the generated name wherever the

@@ -1093,28 +1093,18 @@ async fn a_replayed_client_token_deletes_the_batch_once() {
         read.body["exampleCount"]
     );
 
-    // The SAME token against another dataset is a different request too: a replay answers
-    // only for the dataset the token's own batch was deleted from, so this one is served
-    // fresh — and the ids it carries belong to no example of the dataset it names.
-    let case = "a replayed token against another dataset";
+    // The SAME token against another dataset is ANOTHER request under one token, which is
+    // the modelled conflict rather than a delete served fresh.
+    let case = "the same token against another dataset";
     let elsewhere = emulator
         .settled_dataset(case, "other_replayed_deletes", SCHEMA_TYPES[1], 2)
         .await;
     let crossed = emulator.delete_examples(&elsewhere, &body).await;
     assert_eq!(
-        crossed.status, 404,
-        "case {case:?}: expected HTTP 404, got {} and body {}",
+        crossed.status, 400,
+        "case {case:?}: expected HTTP 400 for a token already served for another request, \
+         got {} and body {}",
         crossed.status, crossed.body
-    );
-    assert_eq!(
-        crossed.text("message"),
-        format!(
-            "The specified example does not exist in DRAFT: {}. Please verify the exampleIds \
-             and try again.",
-            minted[0]
-        ),
-        "case {case:?}: the refusal names the id the named dataset holds nothing under, got {:?}",
-        crossed.text("message")
     );
     let read = emulator.get_dataset(&elsewhere).await;
     assert_eq!(

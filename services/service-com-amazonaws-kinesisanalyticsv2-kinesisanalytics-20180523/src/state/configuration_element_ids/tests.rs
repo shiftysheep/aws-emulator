@@ -560,10 +560,11 @@ async fn an_update_naming_an_unknown_option_id_is_refused_and_writes_nothing() {
         assert_eq!(
             error_message(&refused),
             format!(
-                "CloudWatch logging option '{option_id}' does not exist for application {name}."
+                "The CloudWatchLoggingOptionId '{option_id}' that you would like to update \
+                 doesn't exist, please choose correct CloudWatchLoggingOptionId to update."
             ),
-            "case {option_id:?}: expected the refusal to name the option and the application, \
-             got {refused}"
+            "case {option_id:?}: expected the refusal to name the member and the id it \
+             resolved nothing for, got {refused}"
         );
         assert_eq!(
             describe_application(&router, option_id, name).await,
@@ -571,4 +572,112 @@ async fn an_update_naming_an_unknown_option_id_is_refused_and_writes_nothing() {
             "case {option_id:?}: a refused update writes nothing"
         );
     }
+}
+
+/// The `UpdateApplication` entry that addresses an element of the configuration by an id,
+/// for every KIND of element one can be addressed by: the entry resolves no element, so the
+/// update is refused on the member the id travelled in, with the id the request carried
+/// quoted and nothing else variable — the application's own name is not part of the
+/// sentence.
+#[tokio::test]
+async fn an_update_naming_an_unknown_element_id_is_refused_on_the_member_it_travelled_in() {
+    // The ids each row is refused on span the `Id` space the model admits (len 1..50,
+    // `^[a-zA-Z0-9_.-]+$`): the minted form naming an index past the elements any row
+    // attaches and a version no row has reached, the top of the `ApplicationVersionId` range,
+    // an id of another form altogether, and the longest id the model admits.
+    let longest = "9".repeat(50);
+    let unknown_ids = ["1.9", "3.1", "999999999.1", "not-an-element-id", longest.as_str()];
+    for kind in element_kinds() {
+        let router = router();
+        create_on(&router, kind.name, kind.runtime, &kind.configuration).await;
+        let before = describe_application(&router, kind.name, kind.name).await;
+        let held = ids(&before, kind.id_member);
+        for unknown in unknown_ids {
+            let case = format!("{} addressed by {unknown:?}", kind.id_member);
+            assert!(
+                !held.contains(&unknown.to_string()),
+                "case {case}: the ids a row names are not this application's own"
+            );
+            let (status, refused) = call(
+                &router,
+                "UpdateApplication",
+                &update_addressing(kind.name, kind.id_member, unknown),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                (400, "InvalidArgumentException"),
+                "case {case}: expected 400 InvalidArgumentException, got {status} {refused}"
+            );
+            assert_eq!(
+                error_message(&refused),
+                format!(
+                    "The {member} '{unknown}' that you would like to update doesn't exist, \
+                     please choose correct {member} to update.",
+                    member = kind.id_member,
+                ),
+                "case {case}: expected the refusal to name the member and the id it resolved \
+                 nothing for, got {refused}"
+            );
+            assert_eq!(
+                describe_application(&router, &case, kind.name).await,
+                before,
+                "case {case}: a refused update writes nothing"
+            );
+        }
+    }
+}
+
+/// An `UpdateApplication` body whose one entry addresses an element of the kind `id_member`
+/// names by `id`, carrying beside it the one value that entry would change.
+fn update_addressing(name: &str, id_member: &str, id: &str) -> Value {
+    let mut body = json!({
+        "ApplicationName": name,
+        "CurrentApplicationVersionId": INITIAL_VERSION_ID,
+    });
+    match id_member {
+        "CloudWatchLoggingOptionId" => {
+            body["CloudWatchLoggingOptionUpdates"] = json!([{
+                "CloudWatchLoggingOptionId": id,
+                "LogStreamARNUpdate": stream(name, "nowhere"),
+            }]);
+        }
+        "InputId" => {
+            body["ApplicationConfigurationUpdate"] = json!({
+                "SqlApplicationConfigurationUpdate": {
+                    "InputUpdates": [{
+                        "InputId": id,
+                        "InputParallelismUpdate": {"CountUpdate": 2},
+                    }]
+                }
+            });
+        }
+        "OutputId" => {
+            body["ApplicationConfigurationUpdate"] = json!({
+                "SqlApplicationConfigurationUpdate": {
+                    "OutputUpdates": [{"OutputId": id, "NameUpdate": "RENAMED"}]
+                }
+            });
+        }
+        "ReferenceId" => {
+            body["ApplicationConfigurationUpdate"] = json!({
+                "SqlApplicationConfigurationUpdate": {
+                    "ReferenceDataSourceUpdates": [{
+                        "ReferenceId": id,
+                        "TableNameUpdate": "RENAMED",
+                    }]
+                }
+            });
+        }
+        "VpcConfigurationId" => {
+            body["ApplicationConfigurationUpdate"] = json!({
+                "VpcConfigurationUpdates": [{
+                    "VpcConfigurationId": id,
+                    "SecurityGroupIdUpdates": ["sg-99998888"],
+                }]
+            });
+        }
+        other => panic!("the table names no element kind carrying {other:?}"),
+    }
+    body
 }

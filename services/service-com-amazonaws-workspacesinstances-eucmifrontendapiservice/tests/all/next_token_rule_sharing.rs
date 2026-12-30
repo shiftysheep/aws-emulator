@@ -9,7 +9,8 @@
 //! > a `NextToken` this service did not issue is a property of the TOKEN, not of the
 //! > list it was presented to: every paginated operation of the service refuses it with
 //! > the same HTTP status, the same modelled error code, the same `Reason`, the same
-//! > `FieldList` naming the `NextToken` member and the same `Message`.
+//! > `FieldList` naming the `NextToken` member and the same `Message` — one the service
+//! > states for the whole class, interpolating nothing from the request.
 //!
 //! The rows differ along what that rule generalises over: the operation the token is
 //! presented to (every list of the service that MINTS tokens — `ListWorkspaceInstances`
@@ -42,9 +43,17 @@ const PAGINATED: &[(&str, &str)] = &[
     ("ListInstanceTypes", "InstanceTypes"),
 ];
 
-/// The `ValidationExceptionReason` a single bad member is reported with, as the
-/// modelled enum value (`smithy_query(query="shape",shape="ValidationExceptionReason")`).
-const FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
+/// The `ValidationExceptionReason` a token this service did not issue is reported with.
+///
+/// NOT a value the modelled `ValidationExceptionReason` enum lists
+/// (`smithy_query(query="shape",shape="ValidationExceptionReason")`): the reason this
+/// class of refusal carries is recorded wire behaviour, mirrored by
+/// `state::VALIDATION_REASON_INVALID_REQUEST`.
+const INVALID_REQUEST: &str = "INVALID_REQUEST";
+
+/// The sentence that refusal states, fixed for the whole class: it interpolates nothing
+/// from the request, notably not the `@sensitive` token.
+const INVALID_TOKEN_MESSAGE: &str = "The provided NextToken is invalid";
 
 /// What a refusal of a token this service did not issue says, as a client reads it.
 /// Compared whole, so no two lists can answer the same bad token differently in any of
@@ -181,7 +190,7 @@ async fn every_paginated_list_refuses_a_token_this_service_did_not_issue_the_sam
                     (
                         400,
                         "ValidationException",
-                        FIELD_VALIDATION_FAILED,
+                        INVALID_REQUEST,
                         &vec!["NextToken".to_string()]
                     ),
                     "case {case:?} on {operation}: expected the modelled validation refusal \
@@ -203,9 +212,10 @@ async fn every_paginated_list_refuses_a_token_this_service_did_not_issue_the_sam
                  {first_operation} does, got {payload} against {first_payload}"
             );
         }
-        assert!(
-            first.message.contains("NextToken"),
-            "case {case:?}: expected the wording to name the member it faults, got {:?}",
+        assert_eq!(
+            first.message, INVALID_TOKEN_MESSAGE,
+            "case {case:?}: expected the sentence the service states for a token it did not \
+             issue, got {:?}",
             first.message
         );
     }

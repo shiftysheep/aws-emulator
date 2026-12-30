@@ -48,8 +48,10 @@
 //! and a client polling a running build walks its phases with it. The one bound on that wait
 //! is this emulator's own ceiling ([`MAX_BUILD_EXECUTION_MILLIS`]): past it the record the
 //! run already produced is what every reader sees, so no caller sits out the hours a build's
-//! commands may state. Nothing else is bounded: not the window the build reports, not the
-//! capacity that window consumes, and not the wait a build is given in the queue.
+//! commands may state. The window the build REPORTS is not bounded, and neither is the wait a
+//! build is given in the queue; the capacity a run takes while it is being performed is
+//! ([`MAX_RUNS_IN_FLIGHT`]), because a run is work this process is doing rather than a span it
+//! is reporting.
 //!
 //! That wait runs from the instant the build BECAME DUE, not from the instant a reader
 //! happened to look: a build nothing rations was owed its machine, and therefore its run and
@@ -120,17 +122,20 @@ pub const MAX_BUILD_EXECUTION_MILLIS: i64 = 10_000;
 /// so no request this service accepts carries less.
 pub const MIN_QUEUED_TIMEOUT_MINUTES: i32 = 5;
 
-/// How many builds ONE pass over the queue admits onto a machine at once.
+/// How many of this account's builds this emulator performs the run of AT ONCE.
 ///
-/// This emulator's own ceiling, not an AWS quota. Every run a pass CLAIMS is handed to a task
-/// of its own and performed there ([`super::build_run::settle_due_builds`]), so the number
-/// claimed in one pass is the number of builds whose commands, uploads and log deliveries are
-/// in flight at the same instant — and the builds a client has started are a list only the
-/// client bounds. A build this pass does not admit is one the clock still OWES a run: it stays
-/// unclaimed and in its `QUEUED` phase, exactly as a build waiting for capacity is, and the
-/// next pass admits it — so the ceiling delays a run and wedges none. Far above the builds a
-/// realistic client has in flight at one instant.
-const MAX_ADMITTED_PER_PASS: usize = 32;
+/// This emulator's own capacity, not an AWS quota: it is the on-demand capacity the service
+/// rations here, beside the reserved capacity a fleet rations ([`place_on_fleet`]). Every run
+/// a pass CLAIMS is handed to a task of its own and performed there
+/// ([`super::build_run::settle_due_builds`]), so what this bounds is how many builds' commands,
+/// uploads and log deliveries this process has in flight at one instant — the builds a client
+/// has started are a list only the client bounds, and several calls claim runs at once, so the
+/// bound is on the runs IN FLIGHT across the store rather than on what one pass takes. A build
+/// this emulator has no capacity for stays in its `QUEUED` phase waiting for some, exactly as a
+/// build waiting for a machine of its fleet does — and like that build it is ended if the wait
+/// it was given runs out while it is still waiting. Far above the builds a realistic client has
+/// in flight at one instant.
+pub(super) const MAX_RUNS_IN_FLIGHT: usize = 32;
 
 /// How long a build whose wait in the queue is `minutes` is held before that wait runs out.
 ///
@@ -264,6 +269,19 @@ fn occupancy_end_millis(stored: &StoredBuild) -> Option<i64> {
 /// overlapping.
 fn occupies_machine(stored: &StoredBuild, now_millis: i64) -> bool {
     stored.on_fleet_machine && occupancy_end_millis(stored).is_none_or(|end| end > now_millis)
+}
+
+/// Whether the run of `stored` is being PERFORMED right now: its run was claimed out of the
+/// store and nothing has recorded what that run answered yet
+/// ([`ComAmazonawsCodebuildCodebuild20161006State::record_build_run`]).
+///
+/// That is the work this process has in flight for a build, which is what the capacity it
+/// rations is counted in ([`MAX_RUNS_IN_FLIGHT`]). A build whose run HAS been recorded is no
+/// longer being performed, whether it is running out the window its own commands stated
+/// ([`StoredBuild::executing`]) or has already reached its outcome, and a build whose claim was
+/// given back is waiting for capacity again rather than using any.
+fn is_performing(stored: &StoredBuild) -> bool {
+    stored.run_claimed && !stored.build.build_complete && stored.executing.is_none()
 }
 
 /// The compute fleet `build` runs on, as the ARN its own environment names — `None` for a
@@ -485,6 +503,20 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
         self.builds.get(id)
     }
 
+    /// Whether the clock still OWES this store a run: a build that has not reached its outcome
+    /// and that no run is being performed for.
+    ///
+    /// What a pass performed outside any request asks before it makes another
+    /// ([`build_run::settle_due_builds_in_the_background`]): a store where every build has
+    /// settled, or is already being performed, has nothing for such a pass to admit. A build
+    /// waiting for capacity it has not been given yet IS owed one, which is why the question is
+    /// about the claim rather than about the due instant.
+    pub fn owes_a_run(&self) -> bool {
+        self.builds
+            .values()
+            .any(|stored| !stored.build.build_complete && !stored.run_claimed)
+    }
+
     /// What the clock owes this store's builds at `now_millis`: materialise where every
     /// running build now stands, admit the builds a machine is free for, and end the ones
     /// whose queue window ran out.
@@ -540,6 +572,12 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
             }
         }
 
+        // The runs this process is PERFORMING: a build whose run was claimed and has not been
+        // recorded yet, whichever call claimed it ([`MAX_RUNS_IN_FLIGHT`]). Counted across the
+        // store rather than per pass, because what the capacity bounds is the work in flight
+        // and several calls claim runs at once.
+        let mut in_flight = builds.values().filter(|stored| is_performing(stored)).count();
+
         // The builds waiting for capacity, oldest first: a queue is served in the order
         // the builds joined it, so the build that has waited longest is placed first.
         let mut waiting: Vec<(i64, String)> = builds
@@ -557,29 +595,35 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
             let Some(stored) = builds.get(&id) else {
                 continue;
             };
-            // What one pass admits is bounded ([`MAX_ADMITTED_PER_PASS`]): a build past the
-            // ceiling is left unclaimed and still waiting for a machine, which is a run the
-            // clock goes on owing it, so the next pass admits it. Checked before the
-            // placement below, because placing a build is what TAKES a machine of its fleet.
-            if due.runs.len() >= MAX_ADMITTED_PER_PASS {
-                continue;
-            }
             let fleet_arn = build_fleet_arn(&stored.build).map(str::to_string);
-            let placement = place_on_fleet(fleets, &mut taken, fleet_arn.as_deref());
+            // Where this build can be placed: on a machine of its own fleet, on the on-demand
+            // capacity this emulator rations ([`MAX_RUNS_IN_FLIGHT`]), or nowhere yet. A build
+            // this process has no capacity to perform the run of is HELD exactly as one whose
+            // fleet is full: it stays in its `QUEUED` phase, which is a run the clock goes on
+            // owing it, so a later pass places it. Decided before the fleet placement below,
+            // because placing a build is what TAKES a machine of its fleet.
+            let placement = if in_flight >= MAX_RUNS_IN_FLIGHT {
+                Placement::Held
+            } else {
+                place_on_fleet(fleets, &mut taken, fleet_arn.as_deref())
+            };
             let Some(stored) = builds.get_mut(&id) else {
                 continue;
             };
             let project_name = build_project_name(&id, &stored.build);
             if placement == Placement::Held {
-                // No machine of the fleet took this build and the fleet asked for its
-                // overflow builds to wait, so the build is still in its `QUEUED` phase —
-                // until the wait it was given runs out.
+                // Nothing took this build — every machine of its fleet is taken and the fleet
+                // asked for its overflow builds to wait, or this emulator is already performing
+                // as many runs as it performs at once — so the build is still in its `QUEUED`
+                // phase, until the wait it was given runs out.
                 if now_millis >= stored.queue_deadline_millis() {
                     due.completed.push(stored.end_in_queue(&project_name));
                 }
                 continue;
             }
             stored.run_claimed = true;
+            // One more run this process is performing, which is one fewer it has capacity for.
+            in_flight += 1;
             // Which capacity took it: a machine of its own fleet is one fewer that fleet has
             // free until this build's window closes, and an on-demand placement takes none.
             stored.on_fleet_machine = placement == Placement::FleetMachine;
@@ -714,7 +758,8 @@ enum Placement {
     /// takes no machine of any fleet.
     OnDemand,
     /// Every machine of its fleet is taken and the fleet asked for its overflow builds to
-    /// wait for one ([`FLEET_OVERFLOW_QUEUE`]), so the build stays in the queue.
+    /// wait for one ([`FLEET_OVERFLOW_QUEUE`]), or this emulator is already performing as many
+    /// runs as it performs at once ([`MAX_RUNS_IN_FLIGHT`]), so the build stays in the queue.
     Held,
 }
 

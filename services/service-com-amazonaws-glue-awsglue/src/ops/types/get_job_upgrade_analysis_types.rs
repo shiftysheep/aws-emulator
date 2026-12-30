@@ -11,24 +11,22 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
+// `GetJobUpgradeAnalysisOutput` is declared from this crate's OVERLAY model instead
+// (`crate::service::types_local::recorded_job_upgrade_analysis_shapes`, re-exported below): the
+// recorded read answers the analysis's own timestamps, the release the job is running, where
+// its results are written and the four configuration blocks it runs under, none of which the
+// snapshot's response shape declares — and the derive admits only members the model it is given
+// declares. See `smithy-model/LOCAL-ADDITIONS.md`.
+pub use crate::service::types_local::recorded_job_upgrade_analysis_shapes::{
+    GetJobUpgradeAnalysisOutput, UpgradeAnalysisEncryptionSettings,
+    UpgradeAnalysisLogConfiguration, UpgradeAnalysisRunConfiguration,
+    UpgradeAnalysisValidationConfigurations, GET_JOB_UPGRADE_ANALYSIS_OUTPUT_SCHEMA,
+};
+
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#GetJobUpgradeAnalysisRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct GetJobUpgradeAnalysisInput {
     pub analysis_id: String,
     pub job_name: String,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetJobUpgradeAnalysisResponse")]
-#[derive(Debug, Clone, Default)]
-pub struct GetJobUpgradeAnalysisOutput {
-    pub job_name: String,
-    pub analysis_id: String,
-    pub status: String,
-    pub source_version: Option<String>,
-    pub target_version: String,
-    pub analysis_type: Option<String>,
-    pub auto_upgrade_evaluation_summary: Option<String>,
-    pub error_message: Option<String>,
-    pub auto_upgrade_eligibility_summary: Option<String>,
 }
 

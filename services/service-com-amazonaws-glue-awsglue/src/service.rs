@@ -135,9 +135,9 @@ pub mod quoted_values;
 
 /// The DETAIL MEMBER the front end serving this service's business-metadata surface
 /// carries beside the body it answered with: a refusal of an asset, an asset type, a business
-/// glossary, a glossary term, a metadata form type or an attachment states its sentence in the
-/// modelled `Message` and under the lowercase `message` that front end adds — the member an SDK
-/// reads an error's text out of first, so it holds the sentence itself and nothing wrapping it.
+/// glossary, a glossary term, a metadata form type or an attachment states its SENTENCE to a
+/// client under the lowercase `message` that front end adds — the member an SDK reads an
+/// error's text out of first — whichever form the catalog behind it wrote in the modelled one.
 ///
 /// It sits in front of the operations that surface serves
 /// ([`metadata_front_door::FRONT_DOOR_OPERATIONS`], read in [`Service::override_operation`]
@@ -153,6 +153,15 @@ pub mod metadata_front_door;
 /// It sits in front of EVERY operation (read first in [`Service::override_operation`]), because
 /// what it answers is a property of the protocol rather than of any one operation.
 pub mod unreadable_values;
+
+/// This service's AUTHORIZATION stage for a request that addresses a machine learning
+/// TRANSFORM: whether IAM lets the caller perform the action it asks for on that transform,
+/// decided before the request's own input is judged and before anything is looked up.
+///
+/// It WRAPS the layer [`Service::override_operation`] picked for the request, because the
+/// decision belongs in front of every layer that answers a request's own input — which is what
+/// orders it before the boundary walk.
+pub mod ml_transform_authorization;
 
 /// What every presigned DOWNLOAD this service hands an address out for has in common: how a
 /// request is read as one of those addresses, and how the bytes at one are answered. Shared by
@@ -245,11 +254,16 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// Each wrapper is composed inside [`ServedOperation::header`], so the refusal it words
     /// names the request it answered exactly as every other response of this service does,
     /// and names it with the id its own sentence may state.
+    /// Each entry is additionally wrapped in [`ml_transform_authorization::Authorized`], the
+    /// stage that decides whether IAM lets the caller act on the transform its request
+    /// addresses: that decision belongs in FRONT of the input validation these wrappers word,
+    /// so it wraps them rather than sitting beside them.
     input_refusals: HashMap<&'static str, Box<dyn ErasedOperation>>,
     /// Serves every OTHER modelled operation exactly as the generated routing table would,
-    /// and names the request its response answers. Held, not built per request:
+    /// and names the request its response answers — to a caller IAM lets act on the transform
+    /// its request addresses ([`ml_transform_authorization`]). Held, not built per request:
     /// `override_operation` hands back a borrow of it.
-    request_id: ServedTableOperation,
+    request_id: ml_transform_authorization::Authorized<Eng>,
     /// Serves a download of the presigned address this service hands out for a session's
     /// system log. Claimed through [`Service::override_operation`], which hands it the
     /// requests it claims (see [`session_system_logs`]).
@@ -266,12 +280,16 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// request, and composed inside the shared request-id report exactly as the wrappers
     /// above are; it is zero-sized, so this is a marker rather than a second set of
     /// operations.
-    declared_patterns: ServedOperation<declared_patterns::DeclaredPatterns<Eng>>,
+    /// Wrapped in the authorization stage above it for the reason
+    /// [`Self::input_refusals`]'s entries are.
+    declared_patterns: ml_transform_authorization::Authorized<Eng>,
     /// Answers a request one of whose constraint clauses would otherwise carry the framework's
     /// own elision of the value it was sent ([`quoted_values`]). Held, not built per request, and
     /// composed inside the shared request-id report exactly as the wrappers above are; it is
     /// zero-sized, so this is a marker rather than a second set of operations.
-    quoted_values: ServedOperation<quoted_values::QuotedValues<Eng>>,
+    /// Wrapped in the authorization stage above it for the reason
+    /// [`Self::input_refusals`]'s entries are.
+    quoted_values: ml_transform_authorization::Authorized<Eng>,
     /// Serves the operations this service answers in the REST/JSON MEDIA TYPE
     /// ([`REST_JSON_MEDIA_TYPE_OPERATIONS`]) exactly as the generated routing table would,
     /// and reports the request id on the answer the same way [`Self::request_id`] does —
@@ -281,8 +299,8 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// Serves the operations of the BUSINESS-METADATA surface
     /// ([`metadata_front_door::FRONT_DOOR_OPERATIONS`]) exactly as the generated routing table
     /// would, and reports the request id on the answer the same way [`Self::request_id`] does —
-    /// with the refusal's sentence additionally reported in the member that surface's front end
-    /// carries it in ([`with_stated_front_door_sentence`]), which no handler can state because
+    /// with the stated sentence additionally carried in the member that surface's front end
+    /// carries it in ([`with_stated_front_door_answer`]), which no handler can state because
     /// it is handed no response. Held for the same reason.
     metadata_front_door: ServedTableOperation,
 }
@@ -298,12 +316,28 @@ impl EmulatedService<::engine::InMemoryEngine> {
                     &engine,
                 ))),
             ),
-            input_refusals: glue_input_validation_table::<::engine::InMemoryEngine>(),
-            declared_patterns: ServedOperation::header(declared_patterns::DeclaredPatterns::new()),
-            quoted_values: ServedOperation::header(quoted_values::QuotedValues::new()),
-            request_id: ServedTableOperation::header(),
+            input_refusals: authorized_input_refusals(
+                &engine,
+                glue_input_validation_table::<::engine::InMemoryEngine>(),
+            ),
+            declared_patterns: ml_transform_authorization::Authorized::new(
+                Arc::clone(&engine),
+                Box::new(ServedOperation::header(declared_patterns::DeclaredPatterns::<
+                    ::engine::InMemoryEngine,
+                >::new())),
+            ),
+            quoted_values: ml_transform_authorization::Authorized::new(
+                Arc::clone(&engine),
+                Box::new(ServedOperation::header(quoted_values::QuotedValues::<
+                    ::engine::InMemoryEngine,
+                >::new())),
+            ),
+            request_id: ml_transform_authorization::Authorized::new(
+                Arc::clone(&engine),
+                Box::new(ServedTableOperation::header()),
+            ),
             rest_json_media_type: ServedTableOperation::new(with_stated_rest_json_media_type),
-            metadata_front_door: ServedTableOperation::new(with_stated_front_door_sentence),
+            metadata_front_door: ServedTableOperation::new(with_stated_front_door_answer),
             session_system_logs: session_system_logs::SessionSystemLogsRoute::new(Arc::clone(
                 &engine,
             )),
@@ -423,12 +457,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if quoted_values::refuses::<Eng>(key, self.entry.protocol(), req) {
             return Some(&self.quoted_values as &dyn ErasedOperation);
         }
-        // The operations served by the front end that reports the refusal's SENTENCE in its
-        // own member ([`metadata_front_door`]): the same service, through the same generated
-        // routing table, with the one member of the body that front end adds stated here
-        // rather than in the handler, which is handed no response to state it on. Read AFTER
-        // the layers above, so a refusal one of THEM answers — the front end's own, rendered
-        // before the request was passed on — keeps its own words.
+        // The operations served by the front end that carries the catalog's stated SENTENCE
+        // in its own member ([`metadata_front_door`]): the same service, through the same
+        // generated routing table, with the one member of the body that front end adds stated
+        // here rather than in the handler, which is handed no response to state it on. Read
+        // AFTER the layers above, so a refusal one of THEM answers — the front end's own,
+        // rendered before the request was passed on — keeps its own words.
         if metadata_front_door::serves(key) {
             return self
                 .entry
@@ -560,13 +594,13 @@ fn with_stated_rest_json_media_type(
 
 /// A response of one of [`metadata_front_door::FRONT_DOOR_OPERATIONS`] as this service sends
 /// it: the request id reported exactly as on every other response of this service
-/// (`service_common::query_error_envelope::with_stated_request_id_header`), and the refusal's
-/// sentence reported in the member the front end serving that surface carries it in
+/// (`service_common::query_error_envelope::with_stated_request_id_header`), and the sentence
+/// the catalog stated carried in the member the front end serving that surface carries it in
 /// ([`metadata_front_door::as_the_front_door_carries_it`]).
 ///
 /// Nothing else about the response changes: the status, the headers and every other byte of
 /// the body stay as the renderer wrote them, and a success is answered untouched.
-fn with_stated_front_door_sentence(
+fn with_stated_front_door_answer(
     resp: aws_smithy_runtime_api::http::Response,
     request_id: &str,
 ) -> aws_smithy_runtime_api::http::Response {
@@ -2135,6 +2169,28 @@ fn register_input_validation<Op: Operation>(
     );
 }
 
+/// The same table with every entry served only to a caller IAM lets act on the machine
+/// learning transform its request addresses ([`ml_transform_authorization`]).
+///
+/// Wrapped here rather than inside [`register_input_validation`] so that building the table
+/// stays one line per operation: the stage is a property of the REQUEST (which resource it
+/// addresses) and not of any one operation's input validation, and it has to sit in FRONT of
+/// that validation, which is what wrapping each entry from outside gives.
+fn authorized_input_refusals<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+    table: HashMap<&'static str, Box<dyn ErasedOperation>>,
+) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
+    table
+        .into_iter()
+        .map(|(operation, wrapper)| {
+            let authorized: Box<dyn ErasedOperation> = Box::new(
+                ml_transform_authorization::Authorized::new(Arc::clone(engine), wrapper),
+            );
+            (operation, authorized)
+        })
+        .collect()
+}
+
 /// One wrapped operation behind a trait object.
 ///
 /// The request-id report is generic over WHAT it wraps, so composing it around each
@@ -2421,9 +2477,10 @@ fn stated_response(
 ///
 /// `operation` is handed over rather than read off a type parameter, so the one body here is
 /// shared by every wrapped operation instead of compiled once per operation: nothing in it
-/// depends on the operation's own types.
+/// depends on the operation's own types. It is the operation's own name, which the layers that
+/// hold one as the request's routing key pass straight through.
 fn serialized_refusal(
-    operation: &'static str,
+    operation: &str,
     protocol: &dyn ServerHttpProtocol,
     error: &dyn ::aws_smithy_schema::serde::SerializableStruct,
     error_schema: &::aws_smithy_schema::Schema,

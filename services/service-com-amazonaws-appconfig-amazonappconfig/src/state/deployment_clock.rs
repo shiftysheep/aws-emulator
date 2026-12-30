@@ -53,9 +53,9 @@ const MAX_IDLE_SHIFT: u32 = 5;
 
 /// How many wake-ups that find NOTHING to do one clock takes before it stands down.
 ///
-/// A backstop, not a schedule: a deployment can be waiting out a final bake time that keeps
-/// the minutes the caller declared (`super::bake_duration`), which no action point and no
-/// transition falls due inside. A clock that is still performing work is not spent — every
+/// A backstop, not a schedule: a deployment can be waiting out a rollout window that keeps
+/// the minutes the caller declared (`super::rollout_window`), whose growth intervals can be
+/// far apart. A clock that is still performing work is not spent — every
 /// wake-up that performs any resets the count — so a deployment whose ticks are being
 /// invoked is carried to its terminal state rather than abandoned part way through.
 const MAX_IDLE_WAKE_UPS: usize = 1_024;

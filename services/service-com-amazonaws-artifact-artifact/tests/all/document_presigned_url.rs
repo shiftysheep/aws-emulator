@@ -60,9 +60,11 @@ const SIGNED_HEADERS: &str = "host";
 /// The terminator every SigV4 credential scope ends with.
 const SCOPE_TERMINATOR: &str = "aws4_request";
 
-/// The signing name the scope of an address this emulator serves must name: this service's
-/// own, because this emulator is what serves the document.
-const SIGNING_NAME: &str = "artifact";
+/// The signing name the scope of a presigned object address names: the OBJECT STORE's, because
+/// a presigned address states the service the request it authorises is signed for and these
+/// documents are "Presigned S3 url[s]"
+/// (`smithy_query(query="operation",operation="GetReport")`).
+const SIGNING_NAME: &str = "s3";
 
 /// The longest window a query-string authorization may state: "the maximum value is 604800
 /// seconds (seven days)" (the same reference, `X-Amz-Expires`).
@@ -420,7 +422,7 @@ async fn every_announced_document_url_is_a_query_presigned_address_that_serves_i
         assert_eq!(
             fields.get(3).copied(),
             Some(SIGNING_NAME),
-            "case {case:?}: the scope must name the service that serves the document, got \
+            "case {case:?}: the scope must name the service that serves the object, got \
              {scope:?}"
         );
         assert!(

@@ -77,8 +77,14 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # The batch translation suite mounts Amazon S3 beside this service on ONE
 # engine: a job reads the documents a test uploaded and writes the translations
-# the test reads back.
+# the test reads back, and the terminology-location cases fetch the announced
+# location of a stored terminology file from it.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Which language a translated text is written in is read by Amazon Comprehend's
+# own identification engine, mounted beside this service on ONE engine, rather
+# than asserted as one written-out rendering
+# (tests/all/terminology_lifecycle.rs).
+service-com-amazonaws-comprehend-comprehend-20171127 = { workspace = true }
 # `tokio::time::sleep` is how a test waits out the phase the clock owes a
 # submitted job before it reaches its terminal status.
 tokio = { workspace = true, features = ["time"] }

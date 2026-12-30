@@ -103,6 +103,12 @@ fn is_a_system_schema(wire: EngineWire, database_name: &str) -> bool {
         // database of their own, and the relations this server rebuilds for them are left out
         // of the list a statement is checked over by the caller.
         EngineWire::Postgres => false,
+        // A SQL Server session's own catalog is likewise a schema of views inside each
+        // database rather than a database of its own; what IS a database of its own is the
+        // server's system databases, which every session may read.
+        EngineWire::Tds => super::wire_session::SQLSERVER_SYSTEM_DATABASES
+            .iter()
+            .any(|system| database_name.eq_ignore_ascii_case(system)),
     }
 }
 
@@ -142,6 +148,11 @@ fn privilege_held(
         EngineWire::Postgres => {
             super::pg_grants::relation_privilege_held(database, facts, privilege, relation)
         }
+        // This server keeps no catalog of SQL Server permissions yet: no statement of that
+        // dialect grants one, so a session other than the resource's master user holds no
+        // privilege on a relation and its statement is refused below rather than served on a
+        // permission nothing recorded.
+        EngineWire::Tds => false,
     }
 }
 
@@ -161,6 +172,16 @@ fn refusal(facts: &SessionFacts, privilege: &str, relation: &str) -> EngineError
         EngineWire::Postgres => EngineError::new(
             EngineErrorKind::InsufficientPrivilege,
             format!("permission denied for table {relation}"),
+        ),
+        // SQL Server names the permission, the object and where it looked for it (error 229).
+        EngineWire::Tds => EngineError::new(
+            EngineErrorKind::InsufficientPrivilege,
+            format!(
+                "The {privilege} permission was denied on the object '{relation}', database \
+                 '{}', schema '{}'.",
+                facts.database,
+                super::wire_session::SQLSERVER_DEFAULT_SCHEMA
+            ),
         ),
     }
 }

@@ -14,7 +14,6 @@
 //! of at most `maxResults` entries that resume exactly where the previous page ended.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -24,10 +23,6 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol:
 
 /// The region the tests sign for.
 const REGION: &str = "us-east-1";
-
-/// The span `src/state.rs` gives a browser profile's clock-owed removal, plus slack, so a
-/// test can wait the clock out.
-const PAST_REMOVAL: Duration = Duration::from_millis(3_300);
 
 /// The published bounds of `maxResults` (`MaxResults`, range 1..100, from `smithy_query
 /// operation=ListBrowserProfiles`).
@@ -540,9 +535,9 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
     );
 }
 
-/// A profile whose deletion has been accepted is still listed, in the status the deletion
-/// put it in, until the removal the clock owes comes due; from then on the listing reports
-/// it no more — the same rule `GetBrowserProfile` reads it by.
+/// A profile whose deletion has been accepted is gone: the delete reports the terminal
+/// `DELETED`, and from that instant the listing reports it no more — the same rule
+/// `GetBrowserProfile` reads it by.
 #[tokio::test]
 async fn a_deleted_profile_leaves_the_listing_when_the_clock_removes_it() {
     let router = router();
@@ -553,39 +548,20 @@ async fn a_deleted_profile_leaves_the_listing_when_the_clock_removes_it() {
     let (status, deleted) = delete_profile(&router, &doomed).await;
     assert_eq!(
         (status, text(&deleted, "status").as_str()),
-        (200, "DELETING"),
-        "case \"the accepted deletion\": expected HTTP 200 and DELETING, got {status} ({deleted})"
+        (200, "DELETED"),
+        "case \"the accepted deletion\": expected HTTP 200 and DELETED, got {status} ({deleted})"
     );
-
-    let (status, listed) = list_profiles(&router, None, None, None).await;
-    assert_eq!(
-        status, 200,
-        "case \"during the deletion\": expected HTTP 200, got {status} ({listed})"
-    );
-    let under_way = summaries(&listed)
-        .into_iter()
-        .find(|summary| text(summary, "profileId") == doomed)
-        .unwrap_or_else(|| panic!("case \"during the deletion\": {doomed} is missing from {listed}"));
-    assert_eq!(
-        text(&under_way, "status"),
-        "DELETING",
-        "case \"during the deletion\": the listing reports the status the deletion put the \
-         profile in, got {}",
-        text(&under_way, "status")
-    );
-
-    tokio::time::sleep(PAST_REMOVAL).await;
 
     let (status, listed) = list_profiles(&router, None, None, None).await;
     assert_eq!(
         (status, listed_ids(&listed)),
         (200, vec![kept.clone()]),
-        "case \"past the removal\": expected only {kept} to remain, got {listed}"
+        "case \"after the deletion\": expected only {kept} to remain, got {listed}"
     );
     let (status, fetched) = get_profile(&router, &doomed).await;
     assert_eq!(
         status, 404,
-        "case \"past the removal\": the removed profile is the modelled 404, got {status} \
+        "case \"after the deletion\": the removed profile is the modelled 404, got {status} \
          ({fetched})"
     );
 }

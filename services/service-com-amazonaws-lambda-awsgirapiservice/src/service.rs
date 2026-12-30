@@ -1069,53 +1069,26 @@ where
         // INVOCATION names that invocation (see [`request_id_header`]): the whole run is
         // served inside that scope, so the operation can state the invocation it started at
         // the moment it mints it.
-        Box::pin(request_id_header::naming_its_request(Box::pin(async move {
-            // A request whose BODY is past the quota published for this operation is
-            // refused on its size alone, before it is read as an input at all: that is
-            // what makes the refusal a 413 about the request rather than a 400 about what
-            // the request would have stored (see [`request_quota`]).
-            if let Some(refusal) = request_quota::refusing_body(O::NAME, req) {
-                return fault_class::with_fault_class(O::NAME, refusal);
-            }
-            // A value bound into the request URI that cannot be CONVERTED to the modelled
-            // type of its member never becomes a value at all, so it fails in the protocol's
-            // deserializer rather than against a constraint this model declares: it is
-            // answered in the framework's own error envelope, ahead of the constraint walk
-            // below, because a request that never became an input has no constraint
-            // violations for that walk to state (see [`uri_value_coercion`]).
-            if let Some(unconvertible) = uri_value_coercion::refusal_for(O::INPUT_SCHEMA, req.uri())
-            {
-                return uri_value_coercion::serialization_exception(&unconvertible);
-            }
-            // The definition is read, used and dropped inside this statement:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
-            // below would make this future non-`Send`.
-            let refused = stated_refusal::<O>(svc.definition().protocol(), req);
-            if let Some((violations, stated)) = refused {
-                // An OPAQUE refusal is answered as the message alone: the body AWS
-                // records for it carries no other member, so it does not name the
-                // class of its fault either (see [`opaque_members`]).
-                let names_no_fault_class = opaque_members::names_no_fault_class(&violations);
-                let response = svc
-                    .definition()
-                    .refusal_response(ProtocolError::Invalid(violations), Some(stated), req);
-                return if names_no_fault_class {
-                    response
-                } else {
-                    fault_class::with_fault_class(O::NAME, response)
-                };
-            }
-            // A policy read also states whether the policy it reports grants public
-            // access (see [`public_access`]); every other answer passes through.
-            let answered = public_access::with_public_access_allowed(
+        //
+        // What this shim does is take off the operation's own types the three things only they
+        // can answer — its NAME, its INPUT SCHEMA and the reading of a refusal of its own input
+        // ([`stated_refusal`], handed over as a function to call rather than called here, so the
+        // order and the laziness below are exactly what they were) — and hand them to the one
+        // body beside it as plain data. That body names no operation type, so a binary linking
+        // every service of this workspace carries one copy of it rather than one per operation
+        // served through this layer, which is what keeps this layer's compiled size a count of
+        // the services it wraps rather than of their operations.
+        Box::pin(request_id_header::naming_its_request(Box::pin(
+            served_per_operation(
                 O::NAME,
-                self.operation.run(svc, req, ctx).await,
-            );
-            // An INVOCATION's response body is the document the function produced, which
-            // is announced as the JSON it is (see [`invoke_media_type`]).
-            let answered = invoke_media_type::announced(O::NAME, answered);
-            fault_class::with_fault_class(O::NAME, answered)
-        })))
+                O::INPUT_SCHEMA,
+                stated_refusal::<O>,
+                &self.operation,
+                svc,
+                req,
+                ctx,
+            ),
+        )))
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not change
@@ -1123,6 +1096,73 @@ where
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
     }
+}
+
+/// How the layer above reads a refusal of ONE operation's own input: the one thing it hands
+/// over as code rather than as data, because reading an input needs that operation's own type
+/// ([`stated_refusal`]).
+type StatedRefusal = fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<(Vec<Violation>, Refused)>;
+
+/// What every modelled operation of this service is served through, with nothing of the
+/// operation's own types in it: `name` and `input_schema` are the operation's, `refusal` reads
+/// a refusal of its input, and `operation` is the dispatch behind this layer.
+///
+/// One copy of this body serves every operation of this service (see [`StatedPerOperation`]).
+/// The order is the layer's own and is unchanged: a request past the published body quota is
+/// refused on its size before its input is read at all, a value that could not be converted to
+/// its modelled type is answered in the framework's own envelope before the constraint walk, and
+/// only then is the input walked for the constraints it breaks.
+async fn served_per_operation<'r>(
+    name: &'static str,
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    refusal: StatedRefusal,
+    operation: &'r dyn ErasedOperation,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+) -> RtResponse {
+    // A request whose BODY is past the quota published for this operation is
+    // refused on its size alone, before it is read as an input at all: that is
+    // what makes the refusal a 413 about the request rather than a 400 about what
+    // the request would have stored (see [`request_quota`]).
+    if let Some(refused) = request_quota::refusing_body(name, req) {
+        return fault_class::with_fault_class(name, refused);
+    }
+    // A value bound into the request URI that cannot be CONVERTED to the modelled
+    // type of its member never becomes a value at all, so it fails in the protocol's
+    // deserializer rather than against a constraint this model declares: it is
+    // answered in the framework's own error envelope, ahead of the constraint walk
+    // below, because a request that never became an input has no constraint
+    // violations for that walk to state (see [`uri_value_coercion`]).
+    if let Some(unconvertible) = uri_value_coercion::refusal_for(input_schema, req.uri()) {
+        return uri_value_coercion::serialization_exception(&unconvertible);
+    }
+    // The definition is read, used and dropped inside this statement:
+    // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
+    // below would make this future non-`Send`.
+    let refused = refusal(svc.definition().protocol(), req);
+    if let Some((violations, stated)) = refused {
+        // An OPAQUE refusal is answered as the message alone: the body AWS
+        // records for it carries no other member, so it does not name the
+        // class of its fault either (see [`opaque_members`]).
+        let names_no_fault_class = opaque_members::names_no_fault_class(&violations);
+        let response = svc
+            .definition()
+            .refusal_response(ProtocolError::Invalid(violations), Some(stated), req);
+        return if names_no_fault_class {
+            response
+        } else {
+            fault_class::with_fault_class(name, response)
+        };
+    }
+    // A policy read also states whether the policy it reports grants public
+    // access (see [`public_access`]); every other answer passes through.
+    let answered =
+        public_access::with_public_access_allowed(name, operation.run(svc, req, ctx).await);
+    // An INVOCATION's response body is the document the function produced, which
+    // is announced as the JSON it is (see [`invoke_media_type`]).
+    let answered = invoke_media_type::announced(name, answered);
+    fault_class::with_fault_class(name, answered)
 }
 
 /// Serves a deployment package or a layer archive from the bytes [`crate::state`] holds.

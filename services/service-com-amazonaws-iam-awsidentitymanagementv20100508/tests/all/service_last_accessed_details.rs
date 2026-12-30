@@ -1235,10 +1235,7 @@ async fn an_arn_or_job_id_naming_nothing_is_refused() {
         );
         assert_eq!(
             element(&body, "Message"),
-            format!(
-                "ARN {arn} is not valid: Arn must be the ARN of an IAM user, group, role or \
-                 managed policy"
-            ),
+            format!("Invalid Entity Arn: {arn} is not supported."),
             "case {what:?}: expected the refusal to name the value it was given"
         );
     }

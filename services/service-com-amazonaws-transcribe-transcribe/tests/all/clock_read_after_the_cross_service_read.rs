@@ -28,9 +28,21 @@
 //! instants), which family of named resource carries that state (a custom vocabulary's
 //! `VocabularyState`, a custom language model's `ModelStatus`) and which member path
 //! names it (the job's own settings and the per-language `LanguageIdSettings` entry).
+//!
+//! NOTHING here turns on how fast this host runs. The one span these tests need to pass
+//! is the store's own answering delay ([`MEDIA_HOP`]), which the fixture itself holds the
+//! read open for and which is longer than every transition span this crate stamps, so a
+//! transition falling due inside it is a fact of the fixture rather than a race. Every
+//! other premise — a resource still being processed, a family sitting at its ceiling, a
+//! job still being worked on — is HELD on the records themselves, where the instant it is
+//! due at is stored (`crate::transcription_jobs`'s `hold_jobs_in_flight` and its
+//! siblings), and every wait for a transition to be reported looks again until it is
+//! (that module's `Waiting`). That a start really awaited the slow read is read off the
+//! store, as the number of slow reads it answered, rather than timed.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_transcribe_transcribe::state;
@@ -38,14 +50,20 @@ use smithy_server_runtime::{ErasedServiceDefinition, MultiServiceRouter, Service
 
 use crate::media_object_resolution::{
     call, given_object, given_output_buckets, BUCKET, MEDIA_BYTES, MEDICAL_OUTPUT_BUCKET,
-    PAST_THE_TRANSITION, SCRIBE_OUTPUT_BUCKET, STAGED_KEYS,
+    SCRIBE_OUTPUT_BUCKET, STAGED_KEYS,
 };
-use crate::transcription_jobs::Reply;
+use crate::transcription_jobs::{
+    hold_jobs_in_flight, hold_language_model_training, hold_pending_vocabulary_builds,
+    jobs_in_flight, release_held_job_completions, Reply, Waiting,
+};
 
 /// How long this suite's object store takes to answer the one read a job start awaits.
 ///
-/// Waited out with `std::thread::sleep`: the workspace enables tokio's `macros`, `rt`
-/// and `rt-multi-thread` features only, so `tokio::time::sleep` is not available here.
+/// The store's own answering delay, not a wait for anything: it is what holds a start's
+/// cross-service read open across a transition span, which is the premise of the whole
+/// suite. Held open with `std::thread::sleep`, since the workspace enables tokio's
+/// `macros`, `rt` and `rt-multi-thread` features only, so `tokio::time::sleep` is not
+/// available here.
 const MEDIA_HOP: Duration = Duration::from_millis(800);
 
 // Longer than every transition span this crate stamps, so a transition that falls due
@@ -80,6 +98,12 @@ const COMPLETED: &str = "COMPLETED";
 /// transition span.
 struct SlowObjectStore {
     inner: service_com_amazonaws_s3_amazons3::EmulatedService<engine::InMemoryEngine>,
+    /// How many of those slow reads this store has answered, counted where the delay is.
+    ///
+    /// What makes "this start awaited the slow read" a fact a test can READ rather than
+    /// time: a start that resolved its media against this store leaves this count one
+    /// higher, on a host of any speed.
+    slow_reads: Arc<AtomicUsize>,
 }
 
 impl Service for SlowObjectStore {
@@ -105,37 +129,122 @@ impl Service for SlowObjectStore {
             .split_once('/')
             .is_some_and(|(_, key)| !key.is_empty());
         if parts.method == http::Method::HEAD && addresses_an_object {
+            self.slow_reads.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(MEDIA_HOP);
         }
         true
     }
 }
 
-/// One emulator: transcribe and the slow object store above on a single shared engine
-/// behind the production router.
-fn emulator() -> Arc<MultiServiceRouter> {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_transcribe_transcribe::EmulatedService::new(Arc::clone(&engine)),
-    );
-    router.register_service(SlowObjectStore {
-        inner: service_com_amazonaws_s3_amazons3::EmulatedService::new(engine),
-    });
-    Arc::new(router)
+/// One emulator of this suite, with everything a test needs to HOLD a premise instead of
+/// racing it: the router every call goes through, the engine both services are mounted on
+/// — which is where the instant a clock-owed transition falls due is stored — and the
+/// count of slow media reads the store above has answered.
+struct Mounted {
+    router: Arc<MultiServiceRouter>,
+    engine: Arc<engine::InMemoryEngine>,
+    slow_reads: Arc<AtomicUsize>,
 }
 
-/// The same emulator with the media every row below names already stored, which is the
-/// upload a caller performs before a start names the location, and with the buckets those
-/// rows direct their output into created.
-async fn emulator_with_staged_media() -> Arc<MultiServiceRouter> {
-    let emulator = emulator();
-    for key in STAGED_KEYS {
-        given_object(&emulator, BUCKET, key, MEDIA_BYTES).await;
+impl Mounted {
+    /// One emulator: transcribe and the slow object store above on a single shared engine
+    /// behind the production router.
+    fn new() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let slow_reads = Arc::new(AtomicUsize::new(0));
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(
+            service_com_amazonaws_transcribe_transcribe::EmulatedService::new(Arc::clone(&engine)),
+        );
+        router.register_service(SlowObjectStore {
+            inner: service_com_amazonaws_s3_amazons3::EmulatedService::new(Arc::clone(&engine)),
+            slow_reads: Arc::clone(&slow_reads),
+        });
+        Self {
+            router: Arc::new(router),
+            engine,
+            slow_reads,
+        }
     }
-    given_output_buckets(&emulator).await;
-    emulator
+
+    /// The same emulator with the media every row below names already stored, which is
+    /// the upload a caller performs before a start names the location, and with the
+    /// buckets those rows direct their output into created.
+    async fn with_staged_media() -> Self {
+        let mounted = Self::new();
+        for key in STAGED_KEYS {
+            given_object(&mounted.router, BUCKET, key, MEDIA_BYTES).await;
+        }
+        given_output_buckets(&mounted.router).await;
+        mounted
+    }
+
+    /// How many slow media reads this emulator's store has answered so far.
+    fn slow_reads(&self) -> usize {
+        self.slow_reads.load(Ordering::SeqCst)
+    }
+}
+
+/// Assert that the start made since the store had answered `before` slow reads awaited
+/// one of them.
+///
+/// The premise every row of this suite rests on, taken from the store's own count rather
+/// than from the clock: a start that resolved its media against this store cannot have
+/// been answered before that read was, so the count says the start awaited it whatever
+/// speed this host runs at — where a measured elapsed span would only say how fast the
+/// host is.
+fn awaited_the_media_read(case: &str, mounted: &Mounted, before: usize) {
+    let answered = mounted.slow_reads();
+    assert_eq!(
+        answered,
+        before + 1,
+        "case {case:?}: the start must have awaited the one slow media read this store \
+         holds open; the store had answered {before} of them before it and {answered} after"
+    );
+}
+
+/// How far below the instant it was stamped at a reported instant is still allowed to
+/// fall: the millisecond resolution these members carry (`smithy_query(query="doc",
+/// shape="TranscriptionJob", member="CreationTime")`), plus room for the adjustments the
+/// wall clock the service stamps from is subject to while the read below is held open.
+///
+/// It is nowhere near the [`MEDIA_HOP`] a start that read its clock before the media read
+/// would fall short by, so it costs that start no detection — it only keeps the bound off
+/// the resolution's own edge.
+const REPORTED_SLACK: Duration = Duration::from_millis(50);
+
+/// `instant` as the epoch seconds this service's projections report an instant as.
+fn epoch_seconds(instant: SystemTime) -> f64 {
+    instant
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("an instant after the epoch")
+        .as_secs_f64()
+}
+
+/// Assert that every instant the started `job` reports was stamped after the slow media
+/// read the start awaited, for a start made no earlier than `requested_at`.
+///
+/// This is the rule itself, in the form a caller can see: the clock the record's instants
+/// — and so the instants its transitions fall due at — come from was read at the STORE,
+/// after that read, and not at the older instant the request arrived at. A one-sided
+/// bound on a value the SERVICE stamps, measured from an instant taken before the request
+/// was made: a slower host only pushes the stamped value further past the bound, so this
+/// holds on a host of any speed, while a start that read its clock before the media read
+/// fails it by the whole [`MEDIA_HOP`].
+fn stamped_after_the_media_read(case: &str, job: &Value, requested_at: SystemTime) {
+    let earliest = epoch_seconds(requested_at + MEDIA_HOP) - REPORTED_SLACK.as_secs_f64();
+    for member in ["CreationTime", "StartTime"] {
+        let reported = job[member].as_f64().unwrap_or_else(|| {
+            panic!("case {case:?}: expected a {member} on the started job, got {job:?}")
+        });
+        assert!(
+            reported >= earliest,
+            "case {case:?}: {member} must be stamped from the clock read at the store, after \
+             the media read the start awaited — so no earlier than {earliest} epoch seconds \
+             — got {reported}"
+        );
+    }
 }
 
 /// A media location the object store above HOLDS, so a start naming it waits out
@@ -160,13 +269,12 @@ enum Reference {
 }
 
 impl Reference {
-    /// Create the resource of this family named `name`, and answer the state its own
-    /// family's reader reports for it right afterwards.
-    async fn created(&self, emulator: &MultiServiceRouter, name: &str, case: &str) -> String {
+    /// Create the resource of this family named `name`.
+    async fn create(&self, mounted: &Mounted, name: &str, case: &str) {
         match self {
             Self::Vocabulary => {
                 call(
-                    emulator,
+                    &mounted.router,
                     "CreateVocabulary",
                     json!({
                         "VocabularyName": name,
@@ -176,8 +284,6 @@ impl Reference {
                 )
                 .await
                 .ok(case);
-                let read = call(emulator, "GetVocabulary", json!({"VocabularyName": name})).await;
-                read.member(case, "VocabularyState")
             }
             Self::LanguageModel => {
                 // "Here's an example URI path: s3://DOC-EXAMPLE-BUCKET/\
@@ -187,14 +293,14 @@ impl Reference {
                 // any — a listing, which this store answers at full speed.
                 let prefix = format!("training/{name}/");
                 given_object(
-                    emulator,
+                    &mounted.router,
                     BUCKET,
                     &format!("{prefix}corpus.txt"),
                     MEDIA_BYTES,
                 )
                 .await;
                 call(
-                    emulator,
+                    &mounted.router,
                     "CreateLanguageModel",
                     json!({
                         "ModelName": name,
@@ -208,7 +314,46 @@ impl Reference {
                 )
                 .await
                 .ok(case);
-                let read = call(emulator, "DescribeLanguageModel", json!({"ModelName": name})).await;
+            }
+        }
+    }
+
+    /// Hold the processing of every resource of this family this emulator has not
+    /// finished yet out of reach.
+    ///
+    /// The processing a create starts is due at an instant stored on the record
+    /// (`state::VOCABULARY_TRANSITION_DELAY`, `state::MODEL_TRANSITION_DELAY`), so a
+    /// premise that the resource is still being processed is held by moving that instant
+    /// (`crate::transcription_jobs`'s `hold_pending_vocabulary_builds` and
+    /// `hold_language_model_training`) rather than by the host reaching the next call
+    /// inside that span. WHICH state the processing settles in was decided when the
+    /// create read its terms, so holding it decides nothing.
+    fn hold_processing(&self, mounted: &Mounted) {
+        match self {
+            Self::Vocabulary => hold_pending_vocabulary_builds(&mounted.engine),
+            Self::LanguageModel => hold_language_model_training(&mounted.engine),
+        }
+    }
+
+    /// The value of that processing member this family's own reader reports for `name`.
+    async fn state_of(&self, mounted: &Mounted, name: &str, case: &str) -> String {
+        match self {
+            Self::Vocabulary => {
+                let read = call(
+                    &mounted.router,
+                    "GetVocabulary",
+                    json!({"VocabularyName": name}),
+                )
+                .await;
+                read.member(case, "VocabularyState")
+            }
+            Self::LanguageModel => {
+                let read = call(
+                    &mounted.router,
+                    "DescribeLanguageModel",
+                    json!({"ModelName": name}),
+                )
+                .await;
                 read.ok(case)["LanguageModel"]["ModelStatus"]
                     .as_str()
                     .unwrap_or_else(|| {
@@ -477,6 +622,34 @@ impl Family {
         let reply = call(emulator, self.get, json!({self.name_member: name})).await;
         !reply.ok(&case)[self.job_member]["CompletionTime"].is_null()
     }
+
+    /// Poll this family's own reader until the job named `name` has left the status the
+    /// service works on it in, and answer the status it settled in.
+    ///
+    /// Waits for the CONDITION — the transition having been materialised — through the
+    /// harness's one poll-until loop (`crate::transcription_jobs`'s `Waiting`), so a
+    /// loaded host only makes this look more times instead of failing, and a host that
+    /// finds it on the first look pays nothing.
+    async fn settled_status(
+        &self,
+        emulator: &MultiServiceRouter,
+        name: &str,
+        case: &str,
+    ) -> String {
+        let waiting = Waiting::start();
+        loop {
+            let status = self.status_of(emulator, name).await;
+            if status != IN_PROGRESS {
+                return status;
+            }
+            assert!(
+                waiting.look_again(),
+                "case {case:?}: {} never reported the transition the clock owed {name:?}, \
+                 which is due",
+                self.get
+            );
+        }
+    }
 }
 
 /// A resource whose clock-owed transition fell due WHILE the start was awaiting the
@@ -485,20 +658,26 @@ impl Family {
 /// request arrived.
 ///
 /// The fast counter-case through the same member path is the control: the same start,
-/// made at as good as the same moment but resolving a media location no object store is
-/// asked about, is judged while the resource is still being built and is refused.
+/// resolving a media location no object store is asked about, is judged while the
+/// resource is still being built and is refused. That control's premise is HELD on the
+/// resource's own record ([`Reference::hold_processing`]) rather than raced, so it meets
+/// a resource that really is still being processed however loaded this host is; the
+/// served case leaves its own resource unheld, since what makes that one usable is the
+/// transition its span owes it falling due inside the longer [`MEDIA_HOP`].
 #[tokio::test]
 async fn a_reference_whose_transition_fell_due_during_the_media_read_is_applied() {
     for (row, named) in named_references().into_iter().enumerate() {
         // A fresh emulator per row, so a resource one row built cannot be what makes
         // the next row's start succeed.
-        let emulator = emulator_with_staged_media().await;
+        let mounted = Mounted::with_staged_media().await;
         let case = named.case;
-        let reference = format!("reference-{row}");
 
-        // The row starts from a resource the clock still owes its transition, read back
-        // through that family's own reader rather than assumed.
-        let unfinished = named.reference.created(&emulator, &reference, case).await;
+        // The control starts from a resource the clock still owes its transition, read
+        // back through that family's own reader rather than assumed.
+        let held = format!("held-reference-{row}");
+        named.reference.create(&mounted, &held, case).await;
+        named.reference.hold_processing(&mounted);
+        let unfinished = named.reference.state_of(&mounted, &held, case).await;
         assert_eq!(
             unfinished,
             named.reference.unfinished(),
@@ -511,14 +690,14 @@ async fn a_reference_whose_transition_fell_due_during_the_media_read_is_applied(
         // start is judged while that processing is still running and is refused.
         let refused_job = format!("fast-{row}");
         let refused = call(
-            &emulator,
+            &mounted.router,
             named.start,
-            (named.request)(&refused_job, &reference, FAST_MEDIA),
+            (named.request)(&refused_job, &held, FAST_MEDIA),
         )
         .await;
         refused.refused(case, 400, "BadRequestException");
         call(
-            &emulator,
+            &mounted.router,
             named.read,
             json!({named.name_member: &refused_job}),
         )
@@ -526,25 +705,23 @@ async fn a_reference_whose_transition_fell_due_during_the_media_read_is_applied(
         .refused(case, 400, "BadRequestException");
 
         // The same start, differing only in that its media is an object this suite's
-        // store answers for slowly: the resource's transition falls due during that
-        // read, so by the time the record is stored the resource is usable and the
-        // start is served.
+        // store answers for slowly and that the resource it applies is one nothing
+        // holds: that resource's transition is due one span of its own family — shorter
+        // than [`MEDIA_HOP`] — after its create, so it falls due during the read, and by
+        // the time the record is stored the resource is usable and the start is served.
+        let reference = format!("reference-{row}");
+        named.reference.create(&mounted, &reference, case).await;
         let job = format!("slow-{row}");
-        let started_at = Instant::now();
+        let reads_before = mounted.slow_reads();
         let served = call(
-            &emulator,
+            &mounted.router,
             named.start,
             (named.request)(&job, &reference, &staged_media(row)),
         )
         .await;
-        let waited = started_at.elapsed();
-        assert!(
-            waited >= MEDIA_HOP,
-            "case {case:?}: the start must have awaited the slow media read ({MEDIA_HOP:?}), \
-             got {waited:?}"
-        );
+        awaited_the_media_read(case, &mounted, reads_before);
         served.ok(case);
-        call(&emulator, named.read, json!({named.name_member: &job}))
+        call(&mounted.router, named.read, json!({named.name_member: &job}))
             .await
             .ok(case);
     }
@@ -558,50 +735,61 @@ async fn a_reference_whose_transition_fell_due_during_the_media_read_is_applied(
 #[tokio::test]
 async fn a_job_stored_after_a_slow_media_read_still_owes_its_transitions() {
     for (row, family) in families().into_iter().enumerate() {
-        let emulator = emulator_with_staged_media().await;
+        let mounted = Mounted::with_staged_media().await;
         let case = family.case;
         let job = format!("slow-media-{row}");
 
-        let started_at = Instant::now();
-        let started = family.start_job(&emulator, &job, &staged_media(row)).await;
-        let waited = started_at.elapsed();
-        assert!(
-            waited >= MEDIA_HOP,
-            "case {case:?}: the start must have awaited the slow media read ({MEDIA_HOP:?}), \
-             got {waited:?}"
-        );
-        let answered = started.ok(case)[family.job_member][family.status_member].clone();
+        // Taken BEFORE the request, so the instants the service stamps on the record can
+        // be bounded from it: the store is reached only once the media read has been
+        // answered, so a record stamped at the store carries instants at least one
+        // [`MEDIA_HOP`] past this one.
+        let requested_at = SystemTime::now();
+        let reads_before = mounted.slow_reads();
+        let started = family
+            .start_job(&mounted.router, &job, &staged_media(row))
+            .await;
+        awaited_the_media_read(case, &mounted, reads_before);
+
+        let answered = started.ok(case)[family.job_member].clone();
         assert_eq!(
-            answered,
+            answered[family.status_member],
             json!(IN_PROGRESS),
             "case {case:?}: the start must answer the status the job is in, got {answered:?}"
         );
+        // The rule itself: the record's instants — and so the instants its transitions
+        // fall due at — come from the clock read at the store, after the media read, and
+        // not from the older one the request arrived at. Everything they decide is
+        // therefore still ahead of the caller that reads the record straight back.
+        stamped_after_the_media_read(case, &answered, requested_at);
 
-        // Read straight back: the completion is still ahead of this caller, because it
-        // was stamped from the instant the record was stored and not from the older one
-        // the request arrived at.
-        let status = family.status_of(&emulator, &job).await;
+        // Read straight back, with the premise that read rests on — a job the service is
+        // still working on — held on the record itself, where the instant its completion
+        // falls due is stored, so what the read meets is the state a fast host meets
+        // rather than whatever this host got through the call in.
+        hold_jobs_in_flight(&mounted.engine);
+        let status = family.status_of(&mounted.router, &job).await;
         assert_eq!(
             status, IN_PROGRESS,
             "case {case:?}: a job read back straight after the start must still be \
              processing, got {status:?}"
         );
         assert!(
-            !family.has_completion_time(&emulator, &job).await,
+            !family.has_completion_time(&mounted.router, &job).await,
             "case {case:?}: a job that has not completed reports no CompletionTime"
         );
 
-        // Nothing sleeps inside the service: the transition is due at an instant stored
-        // on the record, so the test simply waits past it.
-        std::thread::sleep(PAST_THE_TRANSITION);
-        let settled = family.status_of(&emulator, &job).await;
+        // Nothing sleeps inside the service and nothing sleeps for the span here: the
+        // transition is due at an instant stored on the record, so the test makes it due
+        // and looks again until a read reports the transition the clock then owed.
+        release_held_job_completions(&mounted.engine);
+        let settled = family.settled_status(&mounted.router, &job, case).await;
         assert_eq!(
             settled, COMPLETED,
             "case {case:?}: the job must read back {COMPLETED} once its span elapsed, got \
              {settled:?}"
         );
         assert!(
-            family.has_completion_time(&emulator, &job).await,
+            family.has_completion_time(&mounted.router, &job).await,
             "case {case:?}: a completed job reports when it completed"
         );
     }
@@ -613,47 +801,58 @@ async fn a_job_stored_after_a_slow_media_read_still_owes_its_transitions() {
 /// the jobs holding every slot is served rather than refused the quota error.
 ///
 /// The control is the same start through a media location no object store is asked
-/// about: judged while those jobs are all still in flight, it IS refused — asserted only
-/// when the fill and that start together ran inside one processing span, since past it
-/// the slots have been released and there is nothing left to refuse.
+/// about, against a family whose ceiling is HELD full: judged while those jobs are all
+/// still in flight, it IS refused. The served case leaves its own fill unheld, because
+/// what frees those slots is each fill job's completion falling due one
+/// `state::JOB_TRANSITION_DELAY` after it was started — inside the longer [`MEDIA_HOP`]
+/// the start then spends awaiting its media, whatever speed this host runs at.
 #[tokio::test]
 async fn a_slot_released_during_the_media_read_is_free() {
     for (row, family) in families().into_iter().enumerate() {
-        let emulator = emulator_with_staged_media().await;
         let case = family.case;
 
-        // Every slot of this family taken by a job the service is working on. The fill
-        // names an `http(s)` media location, so no fill start waits for the store and
-        // the whole ceiling is taken inside one processing span.
-        let filling_began = Instant::now();
+        // The control, on an emulator of its own: every slot of this family taken by a
+        // job held in flight as it is started, so the start below is judged against a
+        // family that really is at its ceiling rather than against however much of a
+        // fill this host got through inside one processing span. The fill names an
+        // `http(s)` media location, so no fill start waits for the store, and the loop
+        // runs until the SERVICE counts the ceiling's worth of jobs in flight.
+        let mounted = Mounted::with_staged_media().await;
+        let mut index = 0;
+        while jobs_in_flight(&mounted.engine) < family.ceiling {
+            family
+                .start_job(&mounted.router, &format!("fill-{index}"), FAST_MEDIA)
+                .await
+                .ok_status(&format!("{case}: job {index} of the ceiling"), 200);
+            hold_jobs_in_flight(&mounted.engine);
+            index += 1;
+        }
+        family
+            .start_job(&mounted.router, "ceiling-probe-fast", FAST_MEDIA)
+            .await
+            .refused(case, 400, "LimitExceededException");
+
+        // The same start whose media the store answers for slowly, on a fresh emulator
+        // whose fill nothing holds: every slot the fill took falls free during that
+        // read, so the job is admitted and processing.
+        let mounted = Mounted::with_staged_media().await;
         for index in 0..family.ceiling {
             family
-                .start_job(&emulator, &format!("fill-{index}"), FAST_MEDIA)
+                .start_job(&mounted.router, &format!("fill-{index}"), FAST_MEDIA)
                 .await
                 .ok_status(&format!("{case}: job {index} of the ceiling"), 200);
         }
 
-        // The control: this start is judged while the fill is still in flight.
-        let refused = family
-            .start_job(&emulator, "ceiling-probe-fast", FAST_MEDIA)
-            .await;
-        if filling_began.elapsed() < state::JOB_TRANSITION_DELAY {
-            refused.refused(case, 400, "LimitExceededException");
-        }
-
-        // The same start whose media the store answers for slowly: every slot the fill
-        // took falls free during that read, so the job is admitted and processing.
         let job = "ceiling-probe-slow";
-        let started_at = Instant::now();
-        let served = family.start_job(&emulator, job, &staged_media(row)).await;
-        let waited = started_at.elapsed();
-        assert!(
-            waited >= MEDIA_HOP,
-            "case {case:?}: the start must have awaited the slow media read ({MEDIA_HOP:?}), \
-             got {waited:?}"
-        );
+        let reads_before = mounted.slow_reads();
+        let served = family.start_job(&mounted.router, job, &staged_media(row)).await;
+        awaited_the_media_read(case, &mounted, reads_before);
         served.ok(case);
-        let status = family.status_of(&emulator, job).await;
+        // The admitted job's own completion is held while it is read, for the same
+        // reason the read above holds one: what this asserts is the status the start
+        // stored, not how much of its span this host spent reaching the read.
+        hold_jobs_in_flight(&mounted.engine);
+        let status = family.status_of(&mounted.router, job).await;
         assert_eq!(
             status, IN_PROGRESS,
             "case {case:?}: the admitted job must be processing, not waiting, got {status:?}"

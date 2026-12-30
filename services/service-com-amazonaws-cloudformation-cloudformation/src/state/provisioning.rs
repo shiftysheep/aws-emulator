@@ -411,6 +411,12 @@ pub(in crate::state) mod efs_resources;
 /// NAMES and the names of the attributes each publishes live here, beside the arms that
 /// provision them.
 pub(in crate::state) mod s3files_resources;
+/// The two `AWS::IdentityStore::*` types a stack declares — the IAM Identity Center
+/// identity-store group and the membership that puts a member in one: created in the identity
+/// store itself ([`identitystore_resources`]). Visible to the rest of this service's state for
+/// the reason [`s3files_resources`] is: the types' own NAMES and the name of the attribute each
+/// publishes live here, beside the arms that provision them.
+pub(in crate::state) mod identitystore_resources;
 /// The `AWS::S3::AccessPoint` arms: the access point Amazon S3 Control makes on a bucket.
 pub(in crate::state) mod s3_access_point;
 /// The WIRE both Amazon S3 Control provisioners write on — that service's signing name, its path
@@ -483,11 +489,20 @@ pub(in crate::state) mod lambda_function;
 /// ([`lambda_layer_version`]).
 pub(super) mod lambda_layer_version;
 mod lambda_permission;
+/// The two `AWS::Lambda::*` types whose resource is a POLICY DOCUMENT AWS Lambda holds about
+/// another resource — one statement of a layer version's policy, and the whole resource-based
+/// policy of the resource a declaration names. Visible to the rest of this service's state
+/// because the types' own names and the properties neither takes a new value for live here,
+/// beside the arms that provision them ([`lambda_resource_grants`]).
+pub(in crate::state) mod lambda_resource_grants;
 /// The member catalogue every `AWS::Lambda::*` arm reads its declaration through, so a
 /// quoted number or boolean reaches AWS Lambda as the type that service models it as
 /// ([`lambda_scalars`]).
 mod lambda_scalars;
 use lambda_scalars::lambda_declaration;
+/// `AWS::Lambda::Url`: the function URL a stack declares, created in AWS Lambda itself.
+/// Visible for the reason [`lambda_event_source_mapping`] is ([`lambda_url`]).
+pub(in crate::state) mod lambda_url;
 /// `AWS::Lambda::Version`: the function version a stack declares, published in AWS Lambda
 /// itself. Visible for the reason [`lambda_event_source_mapping`] is ([`lambda_version`]).
 pub(super) mod lambda_version;
@@ -1743,6 +1758,7 @@ pub async fn advance_stabilisations_in(
                             region,
                             &barrier.resource_type,
                             &barrier.physical_resource_id,
+                            declared.as_ref(),
                         ))
                         .await
                         .ok(),
@@ -2181,6 +2197,7 @@ async fn merge_published_attributes(
         region,
         &resource.resource_type,
         &resource.physical_resource_id,
+        Some(&resource.properties),
     ))
     .await
     else {

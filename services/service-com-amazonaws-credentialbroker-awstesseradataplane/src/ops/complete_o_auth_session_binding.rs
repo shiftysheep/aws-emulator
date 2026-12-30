@@ -89,7 +89,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::{CachedToken, SessionState, TokenCacheKey};
+use crate::state::SessionState;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -203,46 +203,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(provider_not_found(&provider_arn));
         };
-        let sequence = store.next_sequence();
-        let expires_at = crate::state::instant_after(now, provider.cached_token_lifetime());
-        let access_token = crate::state::mint_access_token(
-            &provider,
-            &crate::state::TokenGrant {
-                grant_type: CONSENT_GRANT,
-                subject: &input.session_uri,
-                scopes: &scopes,
-                audiences: &audiences,
-                resources: &resources,
-            },
-            now,
-            expires_at,
-            sequence,
-        );
-
-        let Some(session) = store.session_mut(&input.session_uri) else {
+        // Obtained through the store's one mint-expiry-and-hold sequence, so the token this
+        // binding vends cannot differ from the one a token request for the same session would
+        // mint: it expires after the provider's own cached lifetime, it carries the claims of
+        // the consent grant, and it is held both on the session — which the consent it carries
+        // makes COMPLETED — and, for the StartOAuthSession shortcut the model documents ("when
+        // a valid token is already available, this returns it directly and no consent is
+        // needed"), under what it was obtained for. A later token request naming THIS session
+        // is answered from the session itself, so one provider's two consents never resolve to
+        // one token.
+        //
+        // Whom the obtained token represents is the end user who consented, whom this emulator
+        // has only the session itself to name.
+        if store
+            .obtain_token(
+                &provider,
+                &crate::state::TokenGrant {
+                    grant_type: CONSENT_GRANT,
+                    subject: &input.session_uri,
+                    scopes: &scopes,
+                    audiences: &audiences,
+                    resources: &resources,
+                },
+                now,
+                Some(&input.session_uri),
+            )
+            .is_none()
+        {
             // Looked up under the same key a moment ago, under one lock, so this is an
             // emulator-side fault rather than anything the caller can fix.
             return Err(internal_server_error(
                 "the consent session being bound is no longer in the store",
             ));
-        };
-        session.state = SessionState::Completed;
-        session.access_token = Some(access_token.clone());
-        session.expires_at = Some(expires_at);
-        // Held for the StartOAuthSession shortcut the model documents ("when a valid token is
-        // already available, this returns it directly and no consent is needed"), under what
-        // it was obtained for. A later token request naming THIS session is answered from the
-        // session itself, so one provider's two consents never resolve to one token.
-        store.cache_token(
-            TokenCacheKey::new(&provider_arn, CONSENT_GRANT, &scopes, &audiences, &resources),
-            CachedToken {
-                access_token,
-                expires_at,
-                // Whom the obtained token represents: the end user who consented, whom this
-                // emulator has only the session itself to name.
-                subject: input.session_uri.clone(),
-            },
-        );
+        }
 
         let Some(bound) = store.session(&input.session_uri) else {
             return Err(internal_server_error(

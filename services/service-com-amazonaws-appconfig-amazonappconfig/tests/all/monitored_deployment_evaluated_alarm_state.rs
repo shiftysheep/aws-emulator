@@ -35,9 +35,9 @@
 //! bound of five), and which of several monitors is the breached one.
 //!
 //! Every wait here is on the CONDITION a transition makes true, re-read until it holds; the
-//! declared window keeps the minutes the caller asked for (`state::bake_duration`), so a row that
+//! window ends at an instant of its own (`state::bake_duration`), so a row that
 //! has to get PAST it drives the clock that completion is owed by
-//! (`appconfig_workflow::bring_the_schedule_forward`) instead of waiting those minutes out. No
+//! (`appconfig_workflow::bring_the_schedule_forward`) rather than racing it. No
 //! assertion is about how long anything took.
 
 use std::time::{Duration, Instant};
@@ -223,8 +223,9 @@ async fn a_monitored_deployment_settles_on_the_state_cloudwatch_evaluated() {
         )
         .await;
 
-        // A deployment nothing condemns has to get PAST the window the caller declared, and that
-        // window keeps its declared minutes, so the row drives the clock its end is owed by. A
+        // A deployment nothing condemns has to get PAST the window AppConfig monitors it over,
+        // and that window ends at an instant of its own, so the row drives the clock its end is
+        // owed by. A
         // deployment a monitor condemns is owed its rollback from INSIDE the window, so that row
         // waits for the condition instead.
         if row.settles_deployment_on == DEPLOYMENT_COMPLETE {

@@ -12,11 +12,15 @@
 //! markup a document carries its text in — is written back exactly where it
 //! stood.
 //!
-//! Nothing is synthesised to look translated. A word neither the terminology nor
-//! the lexicon holds has no rendering, so it is carried through as it was
-//! written, the way a translator leaves a name or a term it has none for; the
-//! answer therefore carries only words the lexicons account for and the words
-//! the request wrote that nothing could render.
+//! Nothing is synthesised to look translated: every word the answer carries is
+//! a word the terminology or one of the lexicons states. The lexicons are indexed
+//! by headword, and a word of the text written in another form of a headword — an
+//! inflection, or one of the words English DERIVES from a headword
+//! ([`super::derivation`]) — reaches that headword's entry, so the answer is in
+//! the target language throughout rather than part target language and part
+//! source. What no entry accounts for in any form is a name, a code or a figure,
+//! which the service does not translate either and which therefore stands exactly
+//! where it was written.
 //!
 //! `TranslateText`, `TranslateDocument` and the batch data plane all answer from
 //! [`Transform::render`], so one text is answered the same way whether it
@@ -496,6 +500,86 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {:?}",
                 rendered.text
             );
+        }
+    }
+
+    /// RULE: every word of a text that the lexicons account for — the headwords
+    /// they list and the words English derives from those headwords — is written
+    /// in the target language, so the text served carries no word of the source
+    /// language the service can render.
+    ///
+    /// The rows span what the rule generalises over: the pair, the kind of affix
+    /// the text's words are derived with, and where in the text the derived word
+    /// stands. Each row states the whole answer, and each is also checked to
+    /// carry none of its own source words.
+    #[test]
+    fn a_text_whose_words_are_derived_is_answered_in_the_target_language() {
+        let rows: &[(&str, &str, &str, &str, &str)] = &[
+            (
+                "a material adjective, into German",
+                "en",
+                "de",
+                "the old wooden bridge",
+                "der alt Holz Brücke",
+            ),
+            (
+                "the same phrase into Spanish",
+                "en",
+                "es",
+                "the old wooden bridge",
+                "el viejo madera puente",
+            ),
+            (
+                "the same phrase into French",
+                "en",
+                "fr",
+                "the old wooden bridge",
+                "le vieux bois pont",
+            ),
+            (
+                "an adverb and a superlative",
+                "en",
+                "de",
+                "the oldest bridge stands quietly",
+                "der alt Brücke steht ruhig",
+            ),
+            (
+                "a privative suffix mid-sentence",
+                "en",
+                "de",
+                "a waterless river",
+                "ein ohne Wasser Fluss",
+            ),
+            (
+                "a negating prefix at the front",
+                "en",
+                "es",
+                "unhappy friends drink",
+                "no feliz amigo beber",
+            ),
+        ];
+
+        for (case, source, target, text, expected) in rows {
+            let transform = Transform::new(&[]);
+            let rendered = transform.render(text, &dictionary(source, target), false, 20_000);
+            assert_eq!(
+                rendered.text, *expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                rendered.text
+            );
+            let answered: Vec<String> = rendered
+                .text
+                .to_lowercase()
+                .split_whitespace()
+                .map(ToString::to_string)
+                .collect();
+            for word in text.split_whitespace() {
+                assert!(
+                    !answered.iter().any(|written| *written == word.to_lowercase()),
+                    "case {case:?}: the source word {word:?} is still in {:?}",
+                    rendered.text
+                );
+            }
         }
     }
 

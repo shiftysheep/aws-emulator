@@ -12,23 +12,27 @@
 //! smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so ONE code and ONE status
 //! cover two conditions and the MESSAGE is the whole of what tells them apart. These routes read
 //! the NAMESPACE the submitted value CLAIMS within the mint a public key's own identifier is
-//! issued from — a namespace letter over a body of the issued width — and nothing else: a value
+//! issued from — a namespace letter over a body of the issued width — and, for a value that claims
+//! none of it, the RECORD this account holds under it: a value
 //! claiming a namespace this kind does not own was written as an identifier issued for another kind
-//! of that mint and is the identifier the route reports it cannot READ, while a value that claims
-//! none of it is carried through to the KEY STORE. An identifier CloudFront issued for a kind of
+//! of that mint and is the identifier the route reports it cannot READ, and so is a value this
+//! account really HOLDS another kind's record under. An identifier CloudFront issued for a kind of
 //! the service's OTHER mint — the 8-4-4-4-12 lowercase hex its key groups, its policy kinds and its
-//! key value stores are keyed by — claims no namespace of the letter mint, so it NAMES that kind's
-//! record and no public key: the lookup MISSES and the key is reported ABSENT, under the sentence
-//! this service states for that condition.
+//! key value stores are keyed by — claims no namespace of the letter mint, so what says a public key
+//! was never issued it is that it NAMES that kind's record: an identifier this service issued names
+//! exactly one resource, whichever mint minted it. A value of that form no record of this account
+//! answers to names nothing and is carried through to the KEY STORE, where the key is reported
+//! ABSENT.
 //!
 //! The rows span what the rule generalises over — WHICH resource kind of that other mint the
 //! submitted identifier was really issued for. Each is created through its OWN API in this run, so
 //! every row carries a working identifier of another kind rather than a value written to look like
 //! one: a key group, a cache policy, an origin request policy, a response headers policy and a key
 //! value store. Beside them stand both controls of the boundary: a value written as a public key's
-//! OWN identifier that was never minted, which the key store answers for in the same sentence, and
+//! OWN identifier that was never minted, which the key store answers for as the key that is absent,
+//! and
 //! a value written under another kind's namespace LETTER of the mint a public key is issued from,
-//! which is the identifier these routes report they cannot read.
+//! which is the identifier these routes report they cannot read on its form alone.
 //!
 //! Every row is driven through all four operations addressed by a public key `Id`, the sentences
 //! are fixed text so no row may see its value echoed back, and afterwards every record this
@@ -122,13 +126,14 @@ fn assert_refusal(answer: &Answer, case: &str, expected: &str, id: &str) {
 }
 
 /// RULE: an identifier CloudFront issued for a kind of this service's UUID mint names that kind's
-/// record and no public key, so every operation addressed by a public key `Id` resolves it against
-/// the key store and reports the key that is ABSENT — whichever kind of that mint it was issued
-/// for, and whether or not this account still holds the record — while a value claiming another
+/// record and no public key, so every operation addressed by a public key `Id` reports the
+/// identifier it cannot READ for one this account really holds such a record under — whichever kind
+/// of that mint it was issued for — while a value of that form no record answers to is the key
+/// store's to answer for, and a value claiming another
 /// kind's namespace of the mint a public key IS issued from is the identifier the route reports it
-/// cannot READ.
+/// cannot READ on its form alone.
 #[tokio::test]
-async fn an_identifier_of_another_kind_is_the_key_store_to_answer_for() {
+async fn an_identifier_of_another_kind_is_not_an_identifier_a_public_key_route_can_read() {
     let router = emulator();
 
     // The one key the account holds: the positive control, and the record every refusal below must
@@ -311,27 +316,27 @@ async fn an_identifier_of_another_kind_is_the_key_store_to_answer_for() {
         (
             "a key group id this account really holds".to_string(),
             group_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a cache policy id this account really holds".to_string(),
             cache_policy_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "an origin request policy id this account really holds".to_string(),
             origin_request_policy_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a response headers policy id this account really holds".to_string(),
             headers_policy_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a key value store id this account really holds".to_string(),
             store_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a UUID of that same mint's form nobody was ever issued".to_string(),

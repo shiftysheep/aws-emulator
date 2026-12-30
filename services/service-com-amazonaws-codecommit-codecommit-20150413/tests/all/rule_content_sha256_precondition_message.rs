@@ -20,6 +20,12 @@
 //! other hex case. Every row must answer the same sentence, and must leave the stored
 //! template exactly as it was.
 //!
+//! A second table walks a template through a CHAIN of revisions, each applied with the
+//! signature of the content it replaces: a digest that was current one, two or more
+//! revisions ago is a precondition on the content stored NOW, so it is refused with that
+//! same sentence quoting it back — the case a tool retrying a conditional update or
+//! reconciling several revisions of one template lands in.
+//!
 //! The sibling suite `approval_rule_template_content_update.rs` owns which ERROR this
 //! precondition raises and that a matching signature applies; this one owns the TEXT,
 //! and re-checks the applying case so the refusals here are not a precondition that
@@ -220,6 +226,111 @@ async fn a_signature_that_is_not_the_stored_one_is_refused_with_the_class_s_sent
             assert_eq!(
                 content, stored,
                 "case {case:?}: a refused update must leave the stored content, got {content:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_digest_from_an_earlier_revision_is_refused_with_the_class_s_sentence() {
+    let router = emulator();
+    // Any valid replacement: the refusals below never reach the content, because the
+    // precondition is decided before it is stored.
+    let attempted = document(3, &[]);
+
+    for (index, (document_case, first)) in stored_documents().into_iter().enumerate() {
+        let name = format!("revised-{index}");
+        ok(
+            &router,
+            "CreateApprovalRuleTemplate",
+            &json!({
+                "approvalRuleTemplateName": name,
+                "approvalRuleTemplateContent": first,
+            }),
+        )
+        .await;
+
+        // The template is walked through a chain of revisions, each applied with the
+        // signature of the content it replaces. Every digest the chain leaves behind WAS
+        // the stored content's signature and is no longer, so it fails the same
+        // comparison as a digest that was never stored — rows differing along how many
+        // revisions ago the caller's digest was current.
+        let mut stored = first;
+        let mut superseded: Vec<String> = Vec::new();
+        for (step, replacement) in [
+            document(7, &["arn:aws:iam::111122223333:user/first-revision"]),
+            document(8, &["arn:aws:iam::111122223333:user/second-revision"]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let current = content_sha256(&stored);
+            ok(
+                &router,
+                "UpdateApprovalRuleTemplateContent",
+                &json!({
+                    "approvalRuleTemplateName": name,
+                    "newRuleContent": replacement,
+                    "existingRuleContentSha256": current,
+                }),
+            )
+            .await;
+            superseded.push(current);
+            stored = replacement;
+            let stored_digest = content_sha256(&stored);
+
+            for (older, supplied) in superseded.iter().enumerate() {
+                let behind = superseded.len() - older;
+                let case =
+                    format!("{document_case} / revision {step} / {behind} revision(s) behind");
+                let (code, message) = error_with_message(
+                    &router,
+                    "UpdateApprovalRuleTemplateContent",
+                    &json!({
+                        "approvalRuleTemplateName": name,
+                        "newRuleContent": attempted,
+                        "existingRuleContentSha256": supplied,
+                    }),
+                    CLIENT_ERROR_STATUS,
+                )
+                .await;
+                assert_eq!(
+                    code, EXPECTED_CODE,
+                    "case {case:?}: expected {EXPECTED_CODE}, got {code:?}"
+                );
+                assert_eq!(
+                    message,
+                    expected_message(supplied),
+                    "case {case:?}: expected the class's sentence, got {message:?}"
+                );
+                // The signature the store holds now is not disclosed: the sentence names
+                // the read that reports it and quotes back only what the caller sent.
+                assert!(
+                    !message.contains(&stored_digest),
+                    "case {case:?}: the refusal must not disclose the stored signature, got \
+                     {message:?}"
+                );
+            }
+
+            // The chain is where the applied update left it, and the read the sentence
+            // names reports the signature a retry would carry.
+            let fetched = ok(
+                &router,
+                "GetApprovalRuleTemplate",
+                &json!({ "approvalRuleTemplateName": name }),
+            )
+            .await;
+            let content = string_at(&fetched, "/approvalRuleTemplate/approvalRuleTemplateContent");
+            assert_eq!(
+                content, stored,
+                "case {document_case:?} revision {step}: the stored content must be the revision \
+                 applied, got {content:?}"
+            );
+            let reported = string_at(&fetched, "/approvalRuleTemplate/ruleContentSha256");
+            assert_eq!(
+                reported, stored_digest,
+                "case {document_case:?} revision {step}: GetApprovalRuleTemplate must report the \
+                 digest of the stored content, got {reported:?}"
             );
         }
     }

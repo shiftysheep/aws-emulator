@@ -17,7 +17,6 @@ hand-written schema and no hand-written serializer. The same mechanism is used b
 (`smithy-model/local-additions.json` + `src/ops/types/image_types.rs`) and, for
 an enumerated type's value set, by
 `services/service-com-amazonaws-iot-awsiotservice`.
-
 ## `UICustomizationType.CSSUrl`
 
 - **What AWS does**: every answer that renders a classic hosted UI customization
@@ -71,6 +70,33 @@ an enumerated type's value set, by
   are readable in are one group. A job that has not been started has logged
   nothing and reports none. The member targets the snapshot's own open
   `StringType`, because nothing publishes a value set for it.
+
+## `RestorationDescriptionType.TriggerTimestamp`
+
+- **What AWS does**: every listed point-in-time recovery of a user pool reports the
+  END of the period of changes it reverts, beside the recovery point it reverts
+  them to. `ListPointInTimeRecoveries` answers each `Restorations` entry with
+  `TriggerTimestamp`, which the detailed shape documents as "the end of the period
+  of changes that the recovery reverts ... the recovery reverts changes to user
+  data that occurred between `RestoreTimestamp` and `TriggerTimestamp`"
+  (`RestorationType.TriggerTimestamp`). Without it a client reading the listing
+  knows one end of that window and not the other, so it cannot say what a recovery
+  covers.
+- **What the snapshot declares**: `RestorationDescriptionType` with `RestoreId`,
+  `RestoreStatus` and `RestoreTimestamp`, and no member for the end of the period.
+- **Where it is declared**: `src/ops/types/restoration_description_wire.rs`,
+  generated from `local-additions.json`, which restates the shape with that member
+  beside the three the snapshot declares, each against the snapshot's own target
+  (`RestoreIdType`, `RestoreStatusType` and the `DateType` the two other date
+  members target, all restated here with the snapshot's own constraints and value
+  set). `src/ops/types/list_point_in_time_recoveries_types.rs` — rendered from the
+  snapshot — therefore declares the listing's input and output but not this shape,
+  and `types/mod.rs` re-exports the local declaration like any other, so
+  `RestorationDescriptionType` resolves unchanged wherever it is named.
+- **What the member carries**: the instant the recovery was INITIATED, stored on
+  the recovery record (`crate::state::Restoration::trigger_timestamp`) and rendered
+  by the same reader that renders the rest of the summary, so the window a listing
+  reports and the window a describe of that recovery reports are one window.
 
 ## `ExplicitAuthFlowsType.ALLOW_CLIENT_TOKEN_AUTH`
 
@@ -131,7 +157,7 @@ an enumerated type's value set, by
 
 Only the shapes those member lists target, and only as much of each as codegen
 reads: the strings, integers, lists and enumerated types with the constraint and
-default traits the snapshot spells for them, and the timestamp the two date
+default traits the snapshot spells for them, and the timestamp the date
 members target. A structure reached only as a NESTED member
 (`TokenValidityUnitsType`, `AnalyticsConfigurationType`,
 `RefreshTokenRotationType`) is declared as the structure it is with no member of
@@ -142,6 +168,8 @@ Rust type, generated from the snapshot in `src/ops/types/shared_types.rs`.
 `tests/all/hosted_ui_css_locator.rs`, `tests/all/hosted_ui_asset_domain.rs` and
 `tests/all/hosted_ui_asset_endpoint.rs` pin the CSS locator on the wire;
 `tests/all/user_import_job_report.rs` pins the import job's log group on the wire;
+`tests/all/point_in_time_recovery.rs` pins the listed recovery's
+`TriggerTimestamp` on the wire;
 `tests/all/explicit_auth_flows.rs` pins the admitted flow set and the exclusivity
 rule, `tests/all/oauth_grant_value_set.rs` pins the admitted OAuth grant set and
 the set an app-client refusal states, and `tests/all/stated_enum_value_set_order.rs` pins the set a refusal

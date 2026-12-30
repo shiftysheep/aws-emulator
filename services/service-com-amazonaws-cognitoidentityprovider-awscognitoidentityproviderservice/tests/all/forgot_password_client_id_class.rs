@@ -25,6 +25,10 @@
 //! nothing: an app client nothing minted, a single word character, the plus sign the class
 //! names, and a username the client's own pool holds no user for.
 //!
+//! The lookup's refusal is also held to disclosing NEITHER `@sensitive` half of the pair
+//! (`smithy_query(query="shape",shape="ClientIdType,UsernameType")`), which is what separates
+//! it from the constraint report a malformed request earns.
+//!
 //! The harness is the one `error_wire.rs` builds for this service, reached through the test
 //! crate root rather than copied.
 
@@ -103,6 +107,69 @@ async fn assert_refused(
         "case {case:?}: expected {ERRORTYPE} {expected_header:?}, got {:?}",
         answered.errortype
     );
+}
+
+/// RULE: a `ClientId` the advertised class admits is DECIDED by the app-client lookup, so the
+/// refusal is the pair lookup's own — HTTP 400, `ResourceNotFoundException` in the body's
+/// `__type` and in the `x-amzn-errortype` header, and the one fixed sentence — and it discloses
+/// neither `@sensitive` half of the pair: the whole answer quotes no submitted client id and no
+/// submitted username, which a constraint report of a malformed request would.
+///
+/// Rows differ along what the rule generalises over: the COUNT and POSITION of the hyphen that
+/// takes a value outside the modelled class, the FORM of the value (an issued-looking client id,
+/// a pool id a caller mistook for one, a word with a trailing hyphen) and the form of the
+/// username asked about (a plain name, an email alias, a non-ASCII name).
+#[tokio::test]
+async fn a_hyphenated_client_id_is_answered_by_the_lookup_and_quotes_neither_half() {
+    let router = router();
+
+    // (case, the `ClientId` submitted, the `Username` asked about). Every value here is long
+    // enough that finding it in an answer means it was echoed rather than spelled by prose.
+    let rows: Vec<(&str, String, &str)> = vec![
+        (
+            "an issued-looking client id with one hyphen, for a plain username",
+            "1h57kf5cpq17m0-EXAMPLE".to_string(),
+            "alice",
+        ),
+        (
+            "a client id of several hyphens, for an email alias",
+            "not-a-client-id".to_string(),
+            "alice@example.test",
+        ),
+        (
+            "a pool id a caller mistook for an app client, for a non-ASCII username",
+            "us-west-2_a1b2c3d4e".to_string(),
+            "ユーザー-不在",
+        ),
+        (
+            "a client id ending in a hyphen",
+            "trailinghyphen-".to_string(),
+            "alice",
+        ),
+        (
+            "a hyphen at the member's declared maximum width",
+            format!("-{}", "c".repeat(127)),
+            "alice",
+        ),
+    ];
+
+    for (case, client_id, username) in &rows {
+        let body = json!({ "ClientId": client_id, "Username": username });
+        assert_refused(&router, case, &body, NOT_FOUND, PAIR_NOT_FOUND).await;
+
+        // Nothing of the pair reaches the caller: not through the body, and not through the
+        // header an SDK resolves the exception type from.
+        let answered = call(&router, "ForgotPassword", &body).await;
+        let payload = answered.payload;
+        let errortype = answered.errortype.unwrap_or_default();
+        let disclosed = format!("{payload} {errortype}");
+        for submitted in [client_id.as_str(), username] {
+            assert!(
+                !disclosed.contains(submitted),
+                "case {case:?}: the answer must quote no {submitted:?}, got {disclosed:?}"
+            );
+        }
+    }
 }
 
 /// RULE: a `ClientId` outside the ADVERTISED class is refused as an invalid parameter before

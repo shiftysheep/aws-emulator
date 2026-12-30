@@ -29,10 +29,7 @@
 //!
 //! What the neighbours pin and this one does not repeat:
 //! [`super::lambda_handler_publish_reaches_every_topic_subscriber`] drives the BYTES of the
-//! published body through one module-scope client and on to two subscribers,
-//! [`super::lambda_handler_fans_out_to_sns_sqs_and_eventbridge`] drives one body to three
-//! destination services and the refusal each answers an ungranted role with (Amazon SNS's is
-//! `AuthorizationError`, HTTP 403), and
+//! published body through one module-scope client and on to two subscribers, and
 //! [`super::lambda_python_runtime_bundles_the_aws_sdk`] drives the runtimes the SDK is on the
 //! import path of. What only this suite reaches is WHERE the handler's client comes from and how
 //! its package was uploaded — the two things a handler author chooses freely and the rule must

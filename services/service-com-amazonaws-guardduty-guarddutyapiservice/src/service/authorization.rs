@@ -513,42 +513,12 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // IAM's decision, taken before the operation reads or writes anything: the
-            // action is this operation's own name under this service's prefix, and the
-            // resource is the one the REQUEST names. A refused request never reaches the
-            // delegate, so it mints nothing, moves no status and reports nothing.
-            let resource = judged_resource(ctx, Op::NAME, req);
-            if let Err(denial) = authorize(&*self.engine, ctx, Op::NAME, &resource) {
-                // The protocol is read, used and dropped inside this one statement:
-                // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
-                // await below would make this future non-`Send`.
-                return refusal_response(svc.definition().protocol(), &denial);
-            }
-            // Then the detector the REQUEST LINE addresses, which decides the refusal of a
-            // member the body does not carry (`super::detector_scope`): the boundary
-            // refuses that absence before any handler runs, and the service's answer is
-            // about the detector it was addressed to. It is reconsidered AFTER the
-            // decision above, so a caller IAM refuses still learns nothing about which
-            // detectors exist.
-            let served = match svc.definition().routing_table().get(Op::NAME) {
-                // The modelled walk — deserialize, validate, handle, serialize — runs
-                // behind the delegate exactly as it did before, so nothing of how this
-                // service refuses a bad request changes.
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable in practice: this wrapper is only reachable under the key the
-                // generated table registered. Answer the framework's own no-such-operation
-                // response rather than inventing one.
-                None => return svc.definition().routing_error_response(req),
-            };
-            super::detector_scope::reconsidered(
-                &*self.engine,
-                ctx,
-                req,
-                svc.definition().protocol(),
-                served,
-            )
-        })
+        // The operation TYPE names the action and resolves the delegate, and nothing
+        // else of it is used — so the work is done by the one body below, which is
+        // generic over the engine alone. Compiled ONCE for every operation this gate
+        // stands in front of rather than once per operation, which is what keeps the
+        // gate off the link budget of every binary that links this service.
+        gated_run(Op::NAME, &*self.engine, svc, req, ctx)
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
@@ -557,6 +527,48 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
         // operation this wrapper stands in front of.
         None
     }
+}
+
+/// Serve the operation `operation` names behind IAM's decision about the action it
+/// names — the whole of [`Gated`]'s behaviour, in ONE body shared by every operation
+/// it stands in front of.
+fn gated_run<'r, Eng: Send + Sync + 'static>(
+    operation: &'static str,
+    engine: &'r Eng,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+) -> BoxFuture<'r, RtResponse> {
+    Box::pin(async move {
+        // IAM's decision, taken before the operation reads or writes anything: the
+        // action is this operation's own name under this service's prefix, and the
+        // resource is the one the REQUEST names. A refused request never reaches the
+        // delegate, so it mints nothing, moves no status and reports nothing.
+        let resource = judged_resource(ctx, operation, req);
+        if let Err(denial) = authorize(engine, ctx, operation, &resource) {
+            // The protocol is read, used and dropped inside this one statement:
+            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
+            // await below would make this future non-`Send`.
+            return refusal_response(svc.definition().protocol(), &denial);
+        }
+        // Then the detector the REQUEST LINE addresses, which decides the refusal of a
+        // member the body does not carry (`super::detector_scope`): the boundary
+        // refuses that absence before any handler runs, and the service's answer is
+        // about the detector it was addressed to. It is reconsidered AFTER the
+        // decision above, so a caller IAM refuses still learns nothing about which
+        // detectors exist.
+        let served = match svc.definition().routing_table().get(operation) {
+            // The modelled walk — deserialize, validate, handle, serialize — runs
+            // behind the delegate exactly as it did before, so nothing of how this
+            // service refuses a bad request changes.
+            Some(operation) => operation.run(svc, req, ctx).await,
+            // Unreachable in practice: this wrapper is only reachable under the key the
+            // generated table registered. Answer the framework's own no-such-operation
+            // response rather than inventing one.
+            None => return svc.definition().routing_error_response(req),
+        };
+        super::detector_scope::reconsidered(engine, ctx, req, svc.definition().protocol(), served)
+    })
 }
 
 /// The principal a request speaks for, and everything the decision is made from.

@@ -13,6 +13,12 @@ engine = { workspace = true }
 # boundary constraint refusal, and the renaming of the member an error body carries its
 # text in.
 service-common = { path = "../common" }
+# The caller a request's access key id speaks for, which the IAM decision ahead of every
+# handler is taken about: the session STS minted that key for, else the IAM user that owns it.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The identity-based policy documents in force on that caller, and the permissions boundary
+# that caps them, read through the IAM service's own accessors.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # AWS Multi-Party Approval's approval-team registry: an `MpaTeamArn` names a team MPA's
 # own `CreateApprovalTeam` mints and nothing else, so `AssociateMpaTeam` resolves the
 # team in that store through the shared engine rather than keeping a second registry

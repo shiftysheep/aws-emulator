@@ -1031,7 +1031,8 @@ async fn a_read_of_a_connector_nothing_holds_is_the_modelled_not_found() {
 
 /// RULE: `clientToken` is idempotent per manager — a replayed create answers with the
 /// connector that token first produced, a different token produces a second connector, and
-/// a token presented to ANOTHER manager has produced nothing there.
+/// the same token presented to ANOTHER manager is another request under one token, which is
+/// refused.
 #[tokio::test]
 async fn a_replayed_client_token_answers_with_the_connector_it_first_created() {
     let emulator = Emulator::new();
@@ -1074,41 +1075,13 @@ async fn a_replayed_client_token_answers_with_the_connector_it_first_created() {
         second.body
     );
 
-    // The same token on another manager has produced nothing there, so that create is
-    // served as a fresh one — on that manager.
+    // The same token on another manager is ANOTHER request under one token, which is
+    // refused rather than served there.
     let elsewhere = emulator.create_connector(&second_manager, &body).await;
     assert_eq!(
-        (
-            elsewhere.status,
-            text(&elsewhere.body, "paymentManagerId"),
-            text(&elsewhere.body, "paymentConnectorId")
-                == text(&first.body, "paymentConnectorId")
-        ),
-        (202, second_manager.clone(), false),
-        "a token presented to another manager creates a connector there, got {} ({})",
-        elsewhere.status,
-        elsewhere.body
-    );
-    let read = emulator
-        .get_connector(
-            &second_manager,
-            &text(&elsewhere.body, "paymentConnectorId"),
-        )
-        .await;
-    assert_eq!(
-        read.status, 200,
-        "the connector created on the second manager reads back there, got {} ({})",
-        read.status, read.body
-    );
-    // And it is not a connector of the FIRST manager: a connector is addressed only
-    // through the manager it was created on.
-    let crossed = emulator
-        .get_connector(&first_manager, &text(&elsewhere.body, "paymentConnectorId"))
-        .await;
-    assert_eq!(
-        crossed.status, 404,
-        "a connector of one manager is not readable through another, got {} ({})",
-        crossed.status, crossed.body
+        elsewhere.status, 409,
+        "a token presented to another manager is refused, got {} ({})",
+        elsewhere.status, elsewhere.body
     );
 }
 

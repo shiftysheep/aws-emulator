@@ -20,8 +20,10 @@
 //! update sizes in workers reports no `MaxCapacity` of its own.
 //!
 //! An id this account holds no transform under is this operation's `EntityNotFoundException`
-//! rather than a silently created transform. Its `AccessDeniedException` is not reachable:
-//! this emulator authorizes no caller against a transform.
+//! rather than a silently created transform. Its `AccessDeniedException` is answered in front
+//! of this handler, by the stage that decides whether IAM lets the caller act on the transform
+//! the request addresses ([`crate::service::ml_transform_authorization`]) — so a caller the
+//! policies do not cover never reaches the lookup below.
 //!
 //! ## Shape of an operation
 //!

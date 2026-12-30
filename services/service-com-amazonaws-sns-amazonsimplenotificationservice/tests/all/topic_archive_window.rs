@@ -168,8 +168,8 @@ async fn an_archiving_topic_reports_where_its_replayable_window_starts() {
     // A topic with no archive policy reports no window; one given a policy afterwards
     // reports one; one whose policy is removed reports none again. Each form a write
     // STOPS the archiving with is one row: the empty value every policy-valued attribute
-    // is removed by, the empty document SNS documents as the policy that sets no retention
-    // period, and a document that states members but no retention period at all.
+    // is removed by, and the empty document SNS documents as the policy that sets no
+    // retention period.
     let topic = sns.topic("archive-lifecycle.fifo").await;
     let held = attributes(&sns, &topic).await;
     assert_eq!(
@@ -179,14 +179,7 @@ async fn an_archiving_topic_reports_where_its_replayable_window_starts() {
     );
 
     // (case, the value that stops the archiving)
-    let stopping: &[(&str, &str)] = &[
-        ("an empty value", ""),
-        ("an empty policy document", "{}"),
-        (
-            "a document stating no retention period",
-            r#"{"OtherMember":"1"}"#,
-        ),
-    ];
+    let stopping: &[(&str, &str)] = &[("an empty value", ""), ("an empty policy document", "{}")];
     let mut previous_window: Option<f64> = None;
     for (case, stop) in stopping {
         let (status, body) =
@@ -231,6 +224,17 @@ async fn an_archiving_topic_reports_where_its_replayable_window_starts() {
             "case {case:?}: a topic that archives nothing has no window, got {held:?}"
         );
     }
+
+    // A document stating a field the policy does not define is no such instruction: the
+    // reader refuses it, so the archiving it would have stopped is still in force
+    // (`written_policy_document_limits` spans that rule).
+    let (status, body) =
+        set_topic_attribute(&sns, &topic, "ArchivePolicy", r#"{"OtherMember":"1"}"#).await;
+    assert_eq!(
+        status, 400,
+        "a document stating a field the policy does not define must be refused, got \
+         {status} / {body}"
+    );
 }
 
 /// A `ReplayPolicy` names a window of the TOPIC's message archive, so it is accepted on a

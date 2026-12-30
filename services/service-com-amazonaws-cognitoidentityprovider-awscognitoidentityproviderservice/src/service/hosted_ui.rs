@@ -352,8 +352,6 @@ fn resolved_pool(
         return state.domain(domain).map(|stored| stored.user_pool_id.clone());
     }
     let by_host = super::oauth2::domains_of_host(host)
-        .into_iter()
-        .flatten()
         .find_map(|named| state.domain_addressed_as(named))
         .map(|stored| stored.user_pool_id.clone());
     by_host.or_else(|| {

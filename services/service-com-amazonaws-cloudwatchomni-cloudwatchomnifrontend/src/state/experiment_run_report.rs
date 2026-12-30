@@ -481,8 +481,9 @@ pub fn resolve_control_run(
 /// `CaseWriteResult$status` is "derived from its scores and the run's rule, if the run has
 /// one", and each value the model declares states when it holds: a case the target did not
 /// answer keeps the execution outcome it was reported with, a case that "ran but could not be
-/// scored" is NOT_SCORED, a case scored under a rule's case criteria PASSED or FAILED by them,
-/// and a case scored with no criteria to judge it is COMPLETED.
+/// scored" is NOT_SCORED — which is a case SCORING failed for, an evaluator that errored or a
+/// criterion with no result to judge it against — a case judged by a rule's case criteria is
+/// PASSED or FAILED by them, and a case the run has no criterion to judge is COMPLETED.
 pub fn derived_case_status(
     rule: Option<&ExperimentRule>,
     result: &ExperimentCaseResult,
@@ -518,16 +519,22 @@ fn scored_case_status(
         .flatten()
         .filter(|scoring| is_scored(scoring))
         .collect();
+    // "The case ran but could not be scored. The status reason gives the cause": a case that
+    // ran is NOT_SCORED where SCORING was attempted and did not answer for it — an evaluator
+    // that reported an error, and below a criterion of the rule no result can be judged
+    // against. A case nothing scored and nothing failed to score is judged by the rule like
+    // any other.
     if scored.is_empty() {
-        return (
-            CASE_STATUS_NOT_SCORED.to_string(),
-            first_scoring_error(result),
-        );
+        if let Some(code) = first_scoring_error(result) {
+            return (CASE_STATUS_NOT_SCORED.to_string(), Some(code));
+        }
     }
     let criteria: &[CaseCriterion] = rule
         .and_then(|rule| rule.case_criteria.as_deref())
         .unwrap_or_default();
     if criteria.is_empty() {
+        // "The case ran and was scored, and the run has no rule to pass or fail it against":
+        // with no criterion to judge it by, a case that ran reached its end.
         return (CASE_STATUS_COMPLETED.to_string(), None);
     }
     for criterion in criteria {

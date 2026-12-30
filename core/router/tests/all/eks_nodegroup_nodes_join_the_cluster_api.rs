@@ -226,10 +226,7 @@ fn scale_group(
 
 #[test]
 fn a_node_groups_nodes_are_the_instances_its_group_holds_whenever_it_came_to_hold_them() {
-    std::thread::Builder::new()
-        .name("eks-nodegroup-nodes-rejoin".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-nodegroup-nodes-rejoin", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -389,18 +386,12 @@ fn a_node_groups_nodes_are_the_instances_its_group_holds_whenever_it_came_to_hol
                     unchanged.text
                 );
             }
-        })
-        .expect("spawn the eks nodegroup-nodes-rejoin thread")
-        .join()
-        .expect("the eks nodegroup-nodes-rejoin thread");
+    });
 }
 
 #[test]
 fn an_active_node_groups_instances_are_ready_nodes_and_block_the_clusters_delete() {
-    std::thread::Builder::new()
-        .name("eks-nodegroup-nodes".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-nodegroup-nodes", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -682,8 +673,5 @@ fn an_active_node_groups_instances_are_ready_nodes_and_block_the_clusters_delete
                 "the accepted delete must report the cluster DELETING, got {}",
                 accepted.text
             );
-        })
-        .expect("spawn the eks nodegroup-nodes thread")
-        .join()
-        .expect("the eks nodegroup-nodes thread");
+    });
 }

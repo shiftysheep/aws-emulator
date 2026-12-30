@@ -82,6 +82,31 @@ const SHAPES_DECLARING_A_LIST_OF_SCALARS: &[&Schema] = &[
     &crate::ops::types::PolicyParameter::SCHEMA,
 ];
 
+/// The `@pattern` the model declares for a POLICY DOCUMENT (`policyDocumentType`,
+/// `smithy_query(query="shape", shape="policyDocumentType")`), which every list of policy
+/// documents this model declares carries on its elements (`SimulationPolicyListType`'s member
+/// targets it).
+const POLICY_DOCUMENT_PATTERN: &str = r"^[\u0009\u000A\u000D\u0020-\u00FF]+$";
+
+/// The expression AWS publishes for the ELEMENT of a list of policy documents, which states
+/// the printable range in two parts and leaves the C1 control block out of it. It is the
+/// expression a recorded refusal of such a list quotes, where a policy document supplied as a
+/// member of the input ITSELF publishes the class the model declares — two shapes of one
+/// model, published differently — so the reading is local to the element set.
+const PUBLISHED_POLICY_DOCUMENT_ELEMENT_PATTERN: &str =
+    r"[\u0009\u000A\u000D\u0020-\u007E\u00A1-\u00FF]+";
+
+/// Whether `declared` is the constraint set of a POLICY DOCUMENT element.
+///
+/// Decided by the element shape's own `@pattern`, so it answers for every list of policy
+/// documents this model declares — the policies a simulation is given, the boundary policies
+/// beside them, the organization policies nested under one — rather than for one member.
+fn states_a_policy_document(declared: &[ViolationKind]) -> bool {
+    declared.iter().any(|kind| {
+        matches!(kind, ViolationKind::Pattern(pattern) if pattern == POLICY_DOCUMENT_PATTERN)
+    })
+}
+
 /// The clause IAM states for `violation` when it is about a SCALAR ELEMENT of one of this
 /// model's lists, and `None` for every other violation — a member of the input itself, a
 /// member reached inside a structure element, a map entry, or a list this model declares no
@@ -96,12 +121,17 @@ pub(super) fn stated_clause(violation: &Violation) -> Option<String> {
             SHAPES_DECLARING_A_LIST_OF_SCALARS,
             member,
         )?;
+    let policy_documents = states_a_policy_document(&declared);
     let mut requirements: Vec<String> = declared.into_iter().map(stated_requirement).collect();
     // ...and the requirement the list itself carries for each of its elements: none of this
-    // model's lists is declared `@sparse`, so an element may not be null.
-    requirements.push(::service_common::validation_message::requirement(
-        ViolationKind::MissingRequiredMember,
-    ));
+    // model's lists is declared `@sparse`, so an element may not be null. A recorded refusal
+    // of a list of POLICY DOCUMENTS states its set without that requirement, so the set of
+    // such a list is the element shape's declared constraints and nothing beside them.
+    if !policy_documents {
+        requirements.push(::service_common::validation_message::requirement(
+            ViolationKind::MissingRequiredMember,
+        ));
+    }
     Some(::service_common::validation_message::collection_clause(
         collection,
         None,
@@ -117,7 +147,12 @@ fn stated_requirement(kind: ViolationKind) -> String {
     let stated = match kind {
         // The CHECK ran the model's pattern as written; only the rendering quotes the
         // expression this service publishes for the shape
-        // ([`super::refusal_clauses::quoted_pattern`], which owns that one reading).
+        // ([`super::refusal_clauses::quoted_pattern`], which owns that one reading), except
+        // for the element of a list of POLICY DOCUMENTS, whose expression AWS publishes with
+        // the printable range split in two ([`PUBLISHED_POLICY_DOCUMENT_ELEMENT_PATTERN`]).
+        ViolationKind::Pattern(pattern) if pattern == POLICY_DOCUMENT_PATTERN => {
+            ViolationKind::Pattern(PUBLISHED_POLICY_DOCUMENT_ELEMENT_PATTERN.to_string())
+        }
         ViolationKind::Pattern(pattern) => {
             ViolationKind::Pattern(super::refusal_clauses::quoted_pattern(&pattern))
         }

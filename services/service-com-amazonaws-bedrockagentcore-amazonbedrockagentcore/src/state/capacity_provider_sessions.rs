@@ -376,4 +376,137 @@ mod tests {
             "a provider running no session of that id"
         );
     }
+
+    /// One session record of this plane, in the status `status`, for the provider and session
+    /// id a target addresses.
+    fn record_in(
+        session: &CapacityProviderSessionTarget<'_>,
+        status: &'static str,
+        instance_id: &str,
+    ) -> CapacityProviderSessionRecord {
+        let at = SystemTime::now();
+        CapacityProviderSessionRecord {
+            capacity_provider_id: session.capacity_provider_id.to_string(),
+            capacity_provider_arn: format!(
+                "arn:aws:bedrock-agentcore:{}:000000000000:capacity-provider/{}",
+                session.region, session.capacity_provider_id
+            ),
+            session_id: session.runtime_session_id.to_string(),
+            agent_runtime_id: session.agent_runtime_id.to_string(),
+            instance_id: instance_id.to_string(),
+            private_dns_name: format!("ip-10-0-0-7.{}.compute.internal", session.region),
+            status,
+            started_at: at,
+            written_at: at,
+        }
+    }
+
+    /// RULE: a session has compute of its own only while it is running, so the host a later
+    /// invocation of one session is given back is the host of its ACTIVE session and nothing
+    /// else — a session in any other status the model admits reports no host, which is what
+    /// makes the first invocation of a session the one that launches its instance and keeps a
+    /// deprovisioned session from being handed an instance that has been terminated.
+    #[test]
+    fn only_a_running_session_is_handed_the_host_it_already_has() {
+        // Every status `CapacityProviderSessionStatus` admits (source:
+        // `crate::ops::types::CAPACITY_PROVIDER_SESSION_STATUS_VALUES`), including the two this
+        // module writes, so a status added to the shape is tested here too.
+        for status in crate::ops::types::CAPACITY_PROVIDER_SESSION_STATUS_VALUES {
+            let session = CapacityProviderSessionTarget {
+                region: "us-east-1",
+                capacity_provider_id: "hosted-0a1b2c3d4e",
+                agent_runtime_id: "runtime-1a2b3c4d5e",
+                runtime_session_id: "session-in-status",
+            };
+            let mut store = ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::default();
+            let held = record_in(&session, status, "i-0123456789abcdef0");
+            let host = held.private_dns_name.clone();
+            store.insert_capacity_provider_session(held);
+
+            let expected = (*status == CAPACITY_PROVIDER_SESSION_STATUS_ACTIVE).then_some(host);
+            let answered = live_session_host(&store, &session);
+            assert_eq!(
+                answered, expected,
+                "case {status:?}: expected {expected:?} as the host a session in that status is \
+                 handed, got {answered:?}"
+            );
+            let live = store
+                .capacity_provider_session(
+                    session.capacity_provider_id,
+                    session.runtime_session_id,
+                )
+                .is_some_and(CapacityProviderSessionRecord::is_live);
+            assert_eq!(
+                live,
+                expected.is_some(),
+                "case {status:?}: expected the session to be live={}, got live={live}",
+                expected.is_some()
+            );
+        }
+    }
+
+    /// RULE: one session is one record of this plane, so however often a session is written it
+    /// holds exactly one instance — the last one launched for it — and two sessions of one
+    /// provider stay two records.
+    #[test]
+    fn a_session_holds_exactly_one_instance_however_often_it_is_written() {
+        let mut store = ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::default();
+        let session = CapacityProviderSessionTarget {
+            region: "eu-west-1",
+            capacity_provider_id: "hosted-5f6a7b8c9d",
+            agent_runtime_id: "runtime-1a2b3c4d5e",
+            runtime_session_id: "session-written-twice",
+        };
+        // (case, the instance the write names) — the shortest and the longest `i-` id Amazon
+        // EC2 mints, written one after the other for the SAME session.
+        for (case, instance_id) in [
+            ("the instance the first invocation launched", "i-0123abcd"),
+            (
+                "an instance a later write names for the same session",
+                "i-0123456789abcdef0",
+            ),
+        ] {
+            store.insert_capacity_provider_session(record_in(
+                &session,
+                CAPACITY_PROVIDER_SESSION_STATUS_ACTIVE,
+                instance_id,
+            ));
+            assert_eq!(
+                store.capacity_provider_sessions.len(),
+                1,
+                "case {case:?}: expected one session to hold one record, got {}",
+                store.capacity_provider_sessions.len()
+            );
+            let held = store
+                .capacity_provider_session(
+                    session.capacity_provider_id,
+                    session.runtime_session_id,
+                )
+                .unwrap_or_else(|| panic!("case {case:?}: expected the session's own record"));
+            assert_eq!(
+                held.instance_id, instance_id,
+                "case {case:?}: expected the session to name instance {instance_id:?}, got {:?}",
+                held.instance_id
+            );
+        }
+
+        // A second session of the same provider is a second record: the key is the pair, so one
+        // session's instance is never reported for another's.
+        let other = CapacityProviderSessionTarget {
+            runtime_session_id: "session-of-its-own",
+            ..session.clone()
+        };
+        store.insert_capacity_provider_session(record_in(
+            &other,
+            CAPACITY_PROVIDER_SESSION_STATUS_ACTIVE,
+            "i-00112233445566778",
+        ));
+        assert_eq!(
+            store.capacity_provider_sessions.len(),
+            2,
+            "case {:?}: expected two sessions of one provider to hold two records, got {}",
+            "a second session of the same provider",
+            store.capacity_provider_sessions.len()
+        );
+    }
 }

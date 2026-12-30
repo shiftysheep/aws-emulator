@@ -88,21 +88,28 @@ pub async fn wait_for_period_room(period: f64, room: f64) {
     }
 }
 
-/// A time stamp inside the newest `period`-second window an ALARM EVALUATION grades: the middle
-/// of the newest window that has already closed.
+/// A time stamp inside the newest `period`-second window an ALARM EVALUATION grades: the MIDDLE
+/// of the window the rolling range of a sliding window — the one an alarm that names no
+/// `EvaluationWindow` uses — has advanced into.
 ///
-/// A metric is aggregated into periods anchored at multiples of the period, and an alarm is
-/// evaluated over the periods that are complete — so the newest window its evaluation grades is
-/// the one before the period the clock is in, and a suite that publishes the datapoint it wants
-/// an alarm to grade stamps it in here rather than in the period still being published into.
+/// A metric is aggregated into periods anchored at multiples of the period, and a rolling range
+/// "advances each time the alarm is evaluated, forming a rolling time window" (`SlidingWindow`):
+/// its periods are counted back from the end the clock has carried it to, which is the end of the
+/// granule the series is read at — the minute, or the alarm's own period where that is finer. So
+/// the newest window such an evaluation grades is the one that ends there, and a suite that
+/// publishes the datapoint it wants an alarm to grade stamps it in here.
 ///
 /// The MIDDLE of the window is what makes a row's placement independent of where in a period the
 /// suite happens to run: a datapoint stamped here, and one stamped a whole number of periods
 /// before it, stay in the windows the row meant whatever the phase — and a period boundary
-/// crossed between the publish and the reading moves every one of them back together.
+/// crossed between the publish and the reading moves every one of them back together. For a window
+/// the clock is still inside, that middle may be a moment AHEAD of this instant, which is a time
+/// stamp `PutMetricData` takes ("data points with time stamps … as much as 2 hours after the
+/// current day and time") and which lands in the same window as the rest of the row.
 pub fn graded_window_stamp(period: f64) -> f64 {
-    let newest_graded_start = (now_secs() / period).floor() * period - period;
-    newest_graded_start + period / 2.0
+    let granule = period.clamp(1.0, 60.0);
+    let newest_graded_end = (now_secs() / granule).floor() * granule + granule;
+    newest_graded_end - period / 2.0
 }
 
 /// Wall-clock now as epoch seconds, the clock the evaluation windows are measured against.

@@ -408,9 +408,9 @@ pub struct RuntimeMetadataConfiguration {
 }
 
 /// `AgentRuntime`. Its schema and codec come from `agentcore_schema_and_codec!` in
-/// `types/shared_types_wire.rs` rather than `#[smithy_macros::smithy(shape = ...)]`,
-/// because its `lastUpdatedAt` targets a `@timestampFormat("date-time")` shape and the
-/// derive emits no `with_timestamp_format` call — see `types/date_time_wire.rs`.
+/// `types/shared_types_wire.rs` rather than `#[smithy_macros::smithy(shape = ...)]`, because
+/// `lastUpdatedAt` targets `DateTimestamp`, which carries `@timestampFormat("date-time")`,
+/// and the derive puts no such trait on a member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct AgentRuntime {
     pub agent_runtime_arn: String,
@@ -895,10 +895,11 @@ pub struct RateConfig {
     pub period: String,
 }
 
-/// `GatewayRateLimitDetail`. Its schema and codec come from `agentcore_schema_and_codec!`
-/// in `types/shared_types_wire.rs` rather than `#[smithy_macros::smithy(shape = ...)]`,
-/// because its `createdAt` / `updatedAt` target a `@timestampFormat("date-time")` shape and
-/// the derive emits no `with_timestamp_format` call — see `types/date_time_wire.rs`.
+/// `GatewayRateLimitDetail`. Its schema and codec come from `agentcore_schema_and_codec!` in
+/// `types/shared_types_wire.rs` rather than `#[smithy_macros::smithy(shape = ...)]`, because
+/// `createdAt` and `updatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`, and the derive puts no such trait on a member schema —
+/// see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct GatewayRateLimitDetail {
     pub rate_limit_id: String,
@@ -1229,6 +1230,7 @@ pub struct S3Configuration {
 pub struct McpLambdaTargetConfiguration {
     pub lambda_arn: String,
     pub tool_schema: ToolSchema,
+    pub propagated_headers_encoding: Option<String>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#ToolSchema")]
@@ -1530,9 +1532,10 @@ pub struct OAuth2AuthorizationData {
 }
 
 /// `HarnessEndpoint`. Its schema and codec come from `agentcore_schema_and_codec!` in
-/// `types/shared_types_wire.rs` rather than `#[smithy_macros::smithy(shape = ...)]`,
-/// because its `createdAt` / `updatedAt` target a `@timestampFormat("date-time")` shape and
-/// the derive emits no `with_timestamp_format` call — see `types/date_time_wire.rs`.
+/// `types/shared_types_wire.rs` rather than `#[smithy_macros::smithy(shape = ...)]`, because
+/// `createdAt` and `updatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`, and the derive puts no such trait on a member schema —
+/// see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct HarnessEndpoint {
     pub harness_id: String,
@@ -1879,10 +1882,11 @@ pub struct ContentConfiguration {
     pub level: String,
 }
 
-/// `Memory`, plus the `extractionHealth` member every recorded answer carrying a memory
-/// reports and the on-disk model does not declare. The derive refuses a field that
-/// corresponds to no member of the shape, so this shape's schema and codec come from
-/// `agentcore_schema_and_codec!` in `types/memory_extraction_health.rs` instead.
+/// `Memory`. Its schema and codec come from `agentcore_schema_and_codec!` in
+/// `types/memory_extraction_health.rs` rather than `#[smithy_macros::smithy(shape = ...)]`,
+/// because it reports `extractionHealth`, a member the on-disk model declares no member for,
+/// and the derive refuses a field corresponding to no member of the shape it names — see
+/// `types/memory_extraction_health.rs`.
 #[derive(Debug, Clone)]
 pub struct Memory {
     pub arn: String,
@@ -1901,14 +1905,17 @@ pub struct Memory {
     pub namespace_keys: Option<Vec<NamespaceKeyEntry>>,
     pub stream_delivery_resources: Option<StreamDeliveryResources>,
     pub managed_by_resource_arn: Option<String>,
-    /// Reported beside the modelled members; see `types/memory_extraction_health.rs`.
-    pub extraction_health: Option<crate::ops::types_local::memory_extraction_health::ExtractionHealth>,
+    /// `extractionHealth`: how many of this memory's extraction jobs have failed, which the
+    /// service reports and the on-disk model declares no member for, so it is written from
+    /// the recorded namespace (see `types/memory_extraction_health.rs`).
+    pub extraction_health:
+        Option<crate::ops::types_local::memory_extraction_health::ExtractionHealth>,
 }
 
-/// `MemoryStrategy`, plus the `extractionHealth` member every recorded answer carrying a
-/// strategy reports and the on-disk model does not declare. The derive refuses a field
-/// that corresponds to no member of the shape, so this shape's schema and codec come from
-/// `agentcore_schema_and_codec!` in `types/memory_extraction_health.rs` instead.
+/// `MemoryStrategy`. Its schema and codec come from `agentcore_schema_and_codec!` in
+/// `types/memory_extraction_health.rs` rather than `#[smithy_macros::smithy(shape = ...)]`,
+/// for the same reason `Memory` does: each strategy reports its own `extractionHealth`, a
+/// member the on-disk model declares no member for.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStrategy {
     pub strategy_id: String,
@@ -1923,8 +1930,11 @@ pub struct MemoryStrategy {
     pub status: Option<String>,
     pub memory_record_schema: Option<MemoryRecordSchema>,
     pub record_expiry_duration_days: Option<i32>,
-    /// Reported beside the modelled members; see `types/memory_extraction_health.rs`.
-    pub extraction_health: Option<crate::ops::types_local::memory_extraction_health::ExtractionHealth>,
+    /// `extractionHealth`: how many of this strategy's extraction jobs have failed, which
+    /// the service reports and the on-disk model declares no member for, so it is written
+    /// from the recorded namespace (see `types/memory_extraction_health.rs`).
+    pub extraction_health:
+        Option<crate::ops::types_local::memory_extraction_health::ExtractionHealth>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#StrategyConfiguration")]
@@ -3208,6 +3218,10 @@ pub const PRINCIPAL_MATCH_OPERATOR_VALUES: &[&str] = &["StringEquals", "StringLi
 
 /// The values `PrivilegeMode` accepts on the wire.
 pub const PRIVILEGE_MODE_VALUES: &[&str] = &["PRIVILEGED", "STANDARD"];
+
+
+/// The values `PropagatedHeadersEncoding` accepts on the wire.
+pub const PROPAGATED_HEADERS_ENCODING_VALUES: &[&str] = &["JSON_NESTED", "JSON_STRING"];
 
 
 /// The values `Provider` accepts on the wire.

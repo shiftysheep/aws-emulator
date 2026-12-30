@@ -1829,6 +1829,10 @@ pub struct ParkedMapRun {
     pub frames: Vec<ParkedFrame>,
     /// How far into the run the state suspended.
     pub at: Duration,
+    /// The variables that were IN SCOPE at that `Map` state, which the entry the clock
+    /// makes reads there ([`ParkedWait::variables`] states why a suspension carries
+    /// them).
+    pub variables: BTreeMap<String, Value>,
 }
 
 /// What one walk of a definition produced.
@@ -1974,6 +1978,18 @@ pub struct ParkedWait {
     ///
     /// EMPTY for a `Wait` state's own park, which spends no retrier.
     pub retries_taken: Vec<u64>,
+    /// The variables that were IN SCOPE at that state, which the continuation reads
+    /// there ([`Interpreter::variables`]).
+    ///
+    /// "Assign … store values in variables" a LATER state reads, and the states after a
+    /// wait are run by a walk of their own: the scope is therefore part of what the
+    /// execution has in flight at the suspension, exactly as the document the state was
+    /// entered with and the retrier budget it spent are. A continuation that began with
+    /// none would read every `$<name>` reference of the states after the wait — a
+    /// payload template's, a `Choice` comparator's, a `*Path` member's — against an empty
+    /// scope, so a definition that passes a value past a state through a variable could
+    /// never read it back.
+    pub variables: BTreeMap<String, Value>,
 }
 
 /// The task a `Task` state scheduled and SUSPENDED at, as the walk computed it:
@@ -2033,6 +2049,10 @@ pub struct ScheduledActivity {
     /// it has to re-enter that `Parallel` and carry on in the branch that suspended while
     /// the branches that had finished keep what they produced.
     pub frames: Vec<ParkedFrame>,
+    /// The variables that were IN SCOPE at the scheduling state, which the walk that
+    /// continues from the answer reads there ([`ParkedWait::variables`] states why a
+    /// suspension carries them).
+    pub variables: BTreeMap<String, Value>,
 }
 
 /// The job a `Task` state's run-a-job (`.sync`) integration STARTED, which parked the
@@ -2089,6 +2109,10 @@ pub struct ParkedJob {
     /// had already finished keeping what they produced. Each frame is one such level
     /// ([`ParkedFrame`]).
     pub frames: Vec<ParkedFrame>,
+    /// The variables that were IN SCOPE at the state that started the job, which the
+    /// walk that continues from the job's outcome reads there
+    /// ([`ParkedWait::variables`] states why a suspension carries them).
+    pub variables: BTreeMap<String, Value>,
 }
 
 /// One concurrent state a parked task is nested inside: the `Parallel` state, which
@@ -2197,6 +2221,9 @@ pub struct JobReply {
     /// The OTHER work this execution has handed over and is still waiting at, which this
     /// continuation reports again instead of handing over twice ([`OutstandingWork`]).
     pub outstanding: Vec<OutstandingWork>,
+    /// The variables that were in scope at that state, as the parked record carries them
+    /// ([`ParkedJob::variables`]).
+    pub variables: BTreeMap<String, Value>,
     /// What the job ended as.
     pub outcome: Result<Value, Failure>,
     /// The id of the event the PRESERVED history holds the ENTRY of the state this
@@ -2247,6 +2274,9 @@ pub struct ActivityReply {
     /// The OTHER work this execution has handed over and is still waiting at, which this
     /// continuation reports again instead of handing over twice ([`OutstandingWork`]).
     pub outstanding: Vec<OutstandingWork>,
+    /// The variables that were in scope at that state, as the stored task carries them
+    /// ([`ScheduledActivity::variables`]).
+    pub variables: BTreeMap<String, Value>,
 }
 
 /// What a `SendTaskSuccess`, a `SendTaskFailure` or the task's own CLOCK reported for
@@ -2295,6 +2325,9 @@ pub struct CallbackReply {
     /// The OTHER work this execution has handed over and is still waiting at, which this
     /// continuation reports again instead of handing over twice ([`OutstandingWork`]).
     pub outstanding: Vec<OutstandingWork>,
+    /// The variables that were in scope at that state, as the stored task carries them
+    /// ([`ScheduledActivity::variables`]).
+    pub variables: BTreeMap<String, Value>,
 }
 
 /// The step a redrive continues an execution from: the state the attempt stopped at,
@@ -3178,6 +3211,8 @@ pub fn run(
         start,
         context,
         Entry::Start,
+        // An attempt of its own has assigned nothing where it begins.
+        BTreeMap::new(),
         Duration::ZERO,
         first_event_id,
         settle,
@@ -3227,6 +3262,9 @@ pub fn redrive(
         start,
         context,
         Entry::At(from.state_name.clone(), state_input, entered_at),
+        // The step a redrive continues from is re-run as the attempt's own, so it begins
+        // with the variables an attempt begins with.
+        BTreeMap::new(),
         Duration::ZERO,
         first_event_id,
         settle,
@@ -3257,6 +3295,9 @@ pub fn redrive(
 /// `entered_at` is the id of the event the preserved history holds the state's entry at,
 /// which this walk does not record again ([`ContinuedEntry`]).
 ///
+/// `scope` is the variables the suspension carried, which the states from here on read
+/// ([`ParkedWait::variables`]).
+///
 /// `None` when the definition declares no such state any more, so there is nothing to
 /// continue from.
 #[allow(clippy::too_many_arguments)]
@@ -3268,6 +3309,7 @@ pub fn resume_wait(
     from: &RedriveStep,
     frames: &[ParkedFrame],
     entered_at: Option<i64>,
+    scope: &BTreeMap<String, Value>,
     elapsed: Duration,
     first_event_id: i64,
     settle: Duration,
@@ -3297,6 +3339,7 @@ pub fn resume_wait(
                 state_input,
                 entered_at,
             ),
+            scope.clone(),
             elapsed,
             first_event_id,
             settle,
@@ -3334,6 +3377,7 @@ pub fn resume_retry(
     frames: &[ParkedFrame],
     entered_at: Option<i64>,
     retries_taken: &[u64],
+    scope: &BTreeMap<String, Value>,
     elapsed: Duration,
     first_event_id: i64,
     settle: Duration,
@@ -3363,6 +3407,7 @@ pub fn resume_retry(
                 entered_at,
                 retries_taken.to_vec(),
             ),
+            scope.clone(),
             elapsed,
             first_event_id,
             settle,
@@ -3395,6 +3440,9 @@ pub fn resume_retry(
 /// `entered_at` is the id of the event the preserved history holds the state's entry at,
 /// which this walk does not record again ([`ContinuedEntry`]).
 ///
+/// `scope` is the variables the suspension carried, which the state reads again here
+/// ([`ParkedWait::variables`]).
+///
 /// `None` when the definition declares no such state any more, so there is nothing to
 /// continue from.
 #[allow(clippy::too_many_arguments)]
@@ -3406,6 +3454,7 @@ pub fn resume_map_run(
     from: &RedriveStep,
     frames: &[ParkedFrame],
     entered_at: Option<i64>,
+    scope: &BTreeMap<String, Value>,
     elapsed: Duration,
     first_event_id: i64,
     settle: Duration,
@@ -3435,6 +3484,7 @@ pub fn resume_map_run(
                 state_input,
                 entered_at,
             ),
+            scope.clone(),
             elapsed,
             first_event_id,
             settle,
@@ -3487,6 +3537,9 @@ pub fn resume(
         start,
         context,
         Entry::Reply(reply.clone(), state_input),
+        // The variables that were in scope at the state whose task this answers
+        // ([`ScheduledActivity::variables`]).
+        reply.variables.clone(),
         elapsed,
         first_event_id,
         settle,
@@ -3534,6 +3587,9 @@ pub fn resume_job(
         start,
         context,
         Entry::Job(reply.clone(), state_input),
+        // The variables that were in scope at the state that started the job
+        // ([`ParkedJob::variables`]).
+        reply.variables.clone(),
         elapsed,
         first_event_id,
         settle,
@@ -3579,6 +3635,9 @@ pub fn resume_callback(
         start,
         context,
         Entry::Callback(reply.clone(), state_input),
+        // The variables that were in scope at the state whose call carried the token
+        // ([`ScheduledActivity::variables`]).
+        reply.variables.clone(),
         elapsed,
         first_event_id,
         settle,

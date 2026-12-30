@@ -62,10 +62,9 @@ pub(crate) const CHARACTER_SET_SENTENCE: &str = "Tags can only contain letters, 
 pub(crate) const RESERVED_PREFIX_SENTENCE: &str =
     "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
 
-/// The member a refused tag is reported at, per write: `TagResource`'s request validation
-/// names the tags it merges `addedTags`, `CreatePipe`'s names them as the model does.
+/// The member a refused tag is reported at: the tagging layer names the tags a write
+/// INSTALLS `addedTags`, whether a `TagResource` merges them or a `CreatePipe` carries them.
 const ADDED_TAGS: &str = "addedTags";
-const CREATE_TAGS: &str = "tags";
 
 /// How a refused row must be worded. Spelled out here rather than read from the service,
 /// so what the test pins is the sentence a client sees.
@@ -76,8 +75,7 @@ enum Broken {
     /// tags arrived on, and lists both published bounds.
     KeyBound(String),
     /// A VALUE of the map is outside `TagValue`'s bound. Caught by the boundary validator
-    /// (a map's values ARE walked), which knows the member only as the model names it and
-    /// has only the entry that broke the bound to echo.
+    /// (a map's values ARE walked), which has only the entry that broke the bound to echo.
     ValueBound(String),
     /// The reserved key prefix, which no modelled constraint expresses: the fixed
     /// documented sentence, naming nothing from the request.
@@ -87,35 +85,22 @@ enum Broken {
     CharacterSet,
 }
 
-/// A report the resource-tagging layer worded and one the SERVICE worded are carried
-/// differently — the layer passes its report on inside a one-member document of its own,
-/// the service's report is the message itself — so which layer named `member` decides the
-/// framing as well as the member name. The framing itself is owned by
-/// `tagging_refusal_wording`, so this is the one seam both suites share.
-fn carried_at(member: &str, report: &str) -> String {
-    crate::tagging_refusal_wording::carried_message(member, report)
-}
-
 impl Broken {
     /// The message this refusal carries for a write whose tags arrived on `member`.
     ///
-    /// A broken `@length` is stated as request validation states one and carried as the
-    /// layer that worded it passes a report on ([`carried_at`];
-    /// `tagging_refusal_wording` owns that rule); a
+    /// A broken `@length` is stated as request validation states one, as the prose that
+    /// report is — whichever layer worded it; `tagging_refusal_wording` owns that rule — and a
     /// rule the model expresses nowhere is the documented sentence itself, stated bare.
     fn message(&self, member: &str) -> String {
         match self {
-            Self::KeyBound(shown) => carried_at(
-                member,
-                &format!(
-                    "1 validation error detected: Value '{shown}' at '{member}' failed to \
-                     satisfy constraint: Map keys must satisfy constraint: [Member must have \
-                     length less than or equal to {MAX_TAG_KEY_LEN}, Member must have length \
-                     greater than or equal to {MIN_TAG_KEY_LEN}]"
-                ),
+            Self::KeyBound(shown) => format!(
+                "1 validation error detected: Value '{shown}' at '{member}' failed to \
+                 satisfy constraint: Map keys must satisfy constraint: [Member must have \
+                 length less than or equal to {MAX_TAG_KEY_LEN}, Member must have length \
+                 greater than or equal to {MIN_TAG_KEY_LEN}]"
             ),
             Self::ValueBound(shown) => format!(
-                "1 validation error detected: Value '{shown}' at '{CREATE_TAGS}' failed \
+                "1 validation error detected: Value '{shown}' at '{ADDED_TAGS}' failed \
                  to satisfy constraint: Map value must satisfy constraint: [Member must \
                  have length less than or equal to {MAX_TAG_VALUE_LEN}, Member must have \
                  length greater than or equal to {MIN_TAG_VALUE_LEN}]"
@@ -397,7 +382,7 @@ async fn create_pipe_refuses_the_same_tags_tag_resource_refuses() {
                 );
                 assert_eq!(
                     created.message(),
-                    broken.message(CREATE_TAGS),
+                    broken.message(ADDED_TAGS),
                     "case {case:?}: expected the sentence the broken rule is stated by, \
                      got {created:?}"
                 );
@@ -417,10 +402,10 @@ async fn create_pipe_refuses_the_same_tags_tag_resource_refuses() {
     }
 }
 
-/// RULE: the refusal names the member the tags arrived on, which differs between the two
-/// writes — `TagResource`'s request validation calls the tags it merges `addedTags`,
-/// `CreatePipe`'s names them as the model does — and carries no modelled `fieldList`,
-/// because the layer that refuses it has no modelled shape to put one in.
+/// RULE: the refusal names the member the tags a write INSTALLS are validated at — the same
+/// one for both writes, because the member follows what the write does with the tags and not
+/// which operation carried them — and carries no modelled `fieldList`, because the layer that
+/// refuses it has no modelled shape to put one in.
 #[tokio::test]
 async fn a_refused_tag_names_the_input_member_it_arrived_on() {
     let router = router();
@@ -439,14 +424,9 @@ async fn a_refused_tag_names_the_input_member_it_arrived_on() {
         "TagResource must refuse an over-long key with 400 {TAG_RULE_CODE}, got {refused:?}"
     );
     // The report names that member, quoted with the plain apostrophes the sentence states it
-    // with — read out of the document the layer that worded it passes a report on in.
+    // with — the message is that report and nothing else.
     assert!(
-        crate::tagging_refusal_wording::report_of(
-            "merge-an-over-long-key",
-            ADDED_TAGS,
-            &refused.message()
-        )
-        .contains(&format!("at '{ADDED_TAGS}'")),
+        refused.message().contains(&format!("at '{ADDED_TAGS}'")),
         "TagResource's refusal must name its own validation member, got {refused:?}"
     );
     assert_eq!(
@@ -470,7 +450,7 @@ async fn a_refused_tag_names_the_input_member_it_arrived_on() {
     assert!(
         refused_create
             .message()
-            .contains(&format!("at '{CREATE_TAGS}'")),
+            .contains(&format!("at '{ADDED_TAGS}'")),
         "CreatePipe's refusal must name its own member, got {refused_create:?}"
     );
 

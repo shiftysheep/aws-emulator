@@ -345,6 +345,43 @@ pub const DECLARED_PROPERTIES: &[DeclaredProperties] = &[
         resource_type: crate::state::template::APIGATEWAY_DOCUMENTATION_PART,
         declared: &["DocumentationPartId", "Location", "Properties", "RestApiId"],
     },
+    // `AWS::EKS::Cluster`: every property `CreateCluster` takes a member for — which is the
+    // whole of the type's writable surface, and the set its own provider carries onto that
+    // call ([`crate::state::provisioner::network_and_delivery::EKS_CLUSTER_MAPPED_PROPERTIES`])
+    // — plus the properties the schema marks READ-ONLY: the values Amazon EKS computes for
+    // the cluster, which a declaration may carry. Those are the attributes the type publishes
+    // ([`crate::state::template::return_values::published_attribute_names`]) beside the `Id`
+    // of a local cluster on an Outpost, which the reference publishes as a return value of
+    // its own.
+    DeclaredProperties {
+        resource_type: crate::state::template::EKS_CLUSTER,
+        declared: &[
+            "AccessConfig",
+            "Arn",
+            "BootstrapSelfManagedAddons",
+            "CertificateAuthorityData",
+            "ClusterSecurityGroupId",
+            "ComputeConfig",
+            "DeletionProtection",
+            "EncryptionConfig",
+            "EncryptionConfigKeyArn",
+            "Endpoint",
+            "Id",
+            "KubernetesNetworkConfig",
+            "Logging",
+            "Name",
+            "OpenIdConnectIssuerUrl",
+            "OutpostConfig",
+            "RemoteNetworkConfig",
+            "ResourcesVpcConfig",
+            "RoleArn",
+            "StorageConfig",
+            "Tags",
+            "UpgradePolicy",
+            "Version",
+            "ZonalShiftConfig",
+        ],
+    },
     // `AWS::ApiGateway::GatewayResponse`: the api the customization is on, the response type it
     // customizes, the status code it answers with, the two maps that shape that answer, and the
     // read-only `Id` of the customization itself — which this type's handler refuses a

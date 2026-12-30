@@ -194,18 +194,6 @@ const DEFAULT_NETWORK_MODE: &str = "bridge";
 /// [`crate::state::NETWORK_MODE_AWSVPC`], which the projection's own awsvpc rules read.
 const FARGATE_NETWORK_MODE: &str = crate::state::NETWORK_MODE_AWSVPC;
 
-/// The task-level `pidMode` a FARGATE task definition cannot declare. The member's own
-/// doc: "On Fargate for Linux containers, the only valid value is `task`" — and the
-/// Windows note beside it ("This parameter is not supported for Windows containers")
-/// leaves no Fargate task that may share the host's process namespace. Spelled once, in
-/// [`crate::state::PID_MODE_HOST`], which the data plane's own process namespaces read.
-const PID_MODE_HOST: &str = crate::state::PID_MODE_HOST;
-
-/// The one `pidMode` a Fargate task may declare, which the refusal above points at: the
-/// same doc's "If `task` is specified, all containers within the specified task share the
-/// same process namespace."
-const PID_MODE_TASK: &str = crate::state::PID_MODE_TASK;
-
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -427,17 +415,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            // "On Fargate for Linux containers, the only valid value is `task`": the host
-            // the `host` PID mode shares its process namespace with is a container
-            // instance of the caller's own, which a Fargate task has none of.
-            if input.pid_mode.as_deref() == Some(PID_MODE_HOST) {
+            // The task-level NAMESPACES such a revision declares: the process namespace Fargate
+            // serves only confined to the task, and the IPC namespace it serves not at all —
+            // each a namespace a task would share with the container instance under it, which
+            // a Fargate task has none of ([`crate::state::fargate_namespace_violation`], the
+            // same rule the derived compatibilities of a stored revision are filtered by).
+            if let Some(message) = crate::state::fargate_namespace_violation(
+                input.pid_mode.as_deref(),
+                input.ipc_mode.as_deref(),
+            ) {
                 return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                     ClientException {
-                        message: Some(format!(
-                            "Tasks using the Fargate launch type do not support pidMode \
-                             '{PID_MODE_HOST}'. The supported value for pidMode is \
-                             '{PID_MODE_TASK}'."
-                        )),
+                        message: Some(message),
                     },
                 )
                 .into());

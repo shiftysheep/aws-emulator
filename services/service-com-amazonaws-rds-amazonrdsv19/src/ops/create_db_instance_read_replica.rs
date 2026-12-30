@@ -425,7 +425,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         let tags = input.tags.clone().unwrap_or_default();
-        crate::state::check_tags(&tags)
+        crate::state::check_created_tags(&tags, crate::state::tag_key_origin(ctx))
             .map_err(CreateDBInstanceReadReplicaError::invalid_parameter_value)?;
         // `KmsKeyId`: "the Amazon Web Services KMS key identifier for an encrypted read
         // replica", so a replica is encrypted only under a key KMS ANSWERS for. The key is

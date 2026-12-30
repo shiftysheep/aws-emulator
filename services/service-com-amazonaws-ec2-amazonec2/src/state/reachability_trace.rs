@@ -61,7 +61,7 @@
 
 use super::*;
 use crate::ops::types::{
-    AdditionalDetail, AlternatePathHint, AnalysisAclRule, AnalysisComponent,
+    AdditionalDetail, AlternatePathHint, AnalysisAclRule, AnalysisComponent, AnalysisPacketHeader,
     AnalysisRouteTableRoute, AnalysisSecurityGroupRule, Explanation, FirewallStatefulRule,
     FirewallStatelessRule, GroupIdentifier, NetworkAclEntry, NetworkInsightsPath, PathComponent,
     PortRange, Route, RuleGroupTypePair,
@@ -539,8 +539,13 @@ impl ComAmazonawsEc2Amazonec2State {
     ) -> Option<PathTrace> {
         // A path scoped by a filter analyzes a packet those filters describe rather than the
         // one the path's own members do, and this trace reads the path's members: such a path
-        // is left untraced rather than answered with a verdict about a different packet.
-        if path.filter_at_source.is_some() || path.filter_at_destination.is_some() {
+        // is left untraced rather than answered with a verdict about a different packet. A
+        // filter that only MIRRORS those members describes the same packet they do — every
+        // stored path carries both descriptions of each end
+        // ([`network_insights_path_with_described_ends`]) — so it is the narrowing the one
+        // reading of that question answers, not the presence of a filter, that leaves a path
+        // untraced.
+        if !path_filters_describe_the_paths_own_packet(path) {
             return None;
         }
         let source_named = path.source.as_deref()?;
@@ -614,7 +619,17 @@ impl ComAmazonawsEc2Amazonec2State {
         let mut walk = PathWalk::default();
 
         // 1. The source interface itself, and the route its subnet has for the destination.
-        walk.hop(self.endpoint_component(source));
+        //    "The outbound header" (`PathComponent$OutboundHeader`) is reported on the hop the
+        //    packet LEAVES: the analysis followed one packet, so the hop the packet starts at
+        //    says which packet it was — its protocol, the addresses it runs between and the
+        //    destination port it is sent to.
+        let mut departure = self.endpoint_component(source);
+        departure.outbound_header = Some(analysis_packet_header(
+            &source_address,
+            &destination_address,
+            packet,
+        ));
+        walk.hop(departure);
         match self.route_delivering_to_address(
             &source.subnet_id,
             &source.vpc_id,
@@ -664,20 +679,36 @@ impl ComAmazonawsEc2Amazonec2State {
         }
 
         // 3. and 4. The two subnets' network ACLs, each in the direction the packet crosses
-        //    it, each a hop of the forward path naming the ACL and the entry that matched.
-        for (endpoint, egress, peer) in [
-            (source, true, &to_destination),
-            (destination, false, &from_source),
-        ] {
-            if let Some(stopped) = self.cross_network_acl(&mut walk, endpoint, egress, peer, packet)
-            {
-                return stopped;
+        //    it, each a hop of the forward path naming the ACL and the entry that matched. A
+        //    network ACL is "an optional layer of security for your VPC that acts as a firewall
+        //    for controlling traffic in and out of one or more subnets" (Amazon VPC User Guide,
+        //    "Network ACLs"): it filters a packet ENTERING or LEAVING a subnet, so a packet
+        //    between two interfaces of ONE subnet never leaves it and crosses no ACL at all —
+        //    which is also why such a path reports no ACL hop rather than the one ACL twice.
+        if source.subnet_id != destination.subnet_id {
+            for (endpoint, egress, peer) in [
+                (source, true, &to_destination),
+                (destination, false, &from_source),
+            ] {
+                if let Some(stopped) =
+                    self.cross_network_acl(&mut walk, endpoint, egress, peer, packet)
+                {
+                    return stopped;
+                }
             }
         }
 
         // 5. The destination's own groups, inbound — the rule a caller authorizes to let the
-        //    packet in.
+        //    packet in. The GROUP that admitted it is a hop of its own, carrying that rule, so
+        //    the path a client reads passes the group that opened it, and the hop the packet is
+        //    DELIVERED at reports the packet that arrived there
+        //    (`PathComponent$InboundHeader`).
         let mut destination_component = self.endpoint_component(destination);
+        destination_component.inbound_header = Some(analysis_packet_header(
+            &source_address,
+            &destination_address,
+            packet,
+        ));
         match self.security_groups_admit(
             &destination.security_groups,
             false,
@@ -686,11 +717,7 @@ impl ComAmazonawsEc2Amazonec2State {
             packet,
         ) {
             Some((group_id, atom)) => {
-                destination_component.security_group_rule = Some(analysis_security_group_rule(
-                    &group_id,
-                    DIRECTION_INGRESS,
-                    &atom,
-                ));
+                walk.hop(security_group_component(&group_id, DIRECTION_INGRESS, &atom));
                 walk.hop(destination_component);
                 walk.through()
             }
@@ -786,7 +813,7 @@ impl ComAmazonawsEc2Amazonec2State {
         if let Some(stopped) = self.cross_network_acl(&mut walk, interface, false, &peer, packet) {
             return stopped;
         }
-        let mut arrival = self.endpoint_component(interface);
+        let arrival = self.endpoint_component(interface);
         match self.security_groups_admit(
             &interface.security_groups,
             false,
@@ -795,11 +822,7 @@ impl ComAmazonawsEc2Amazonec2State {
             packet,
         ) {
             Some((group_id, atom)) => {
-                arrival.security_group_rule = Some(analysis_security_group_rule(
-                    &group_id,
-                    DIRECTION_INGRESS,
-                    &atom,
-                ));
+                walk.hop(security_group_component(&group_id, DIRECTION_INGRESS, &atom));
                 walk.hop(arrival);
                 walk.through()
             }
@@ -1422,6 +1445,54 @@ fn acl_component(verdict: &AclVerdict) -> PathComponent {
     PathComponent {
         component: Some(component_of(&verdict.acl_id)),
         acl_rule: verdict.entry.as_ref().map(analysis_acl_rule),
+        ..PathComponent::default()
+    }
+}
+
+/// The PACKET a hop of the path crosses, as the [`AnalysisPacketHeader`] a path component
+/// reports it by: the addresses it runs between, its protocol, and the destination port it is
+/// sent to where the path names one.
+///
+/// "The outbound header" / "the inbound header" (`PathComponent$OutboundHeader` /
+/// `$InboundHeader`) describe the packet as it LEAVES a hop and as it ARRIVES at one; this trace
+/// follows ONE packet and rewrites no address on the way, so both are this one header. A path
+/// that names no destination port asks about every port, so there is no port RANGE to report for
+/// it; a source port is asked about by no member of a path, so none is reported either.
+fn analysis_packet_header(
+    source_address: &str,
+    destination_address: &str,
+    packet: &TracedPacket<'_>,
+) -> AnalysisPacketHeader {
+    AnalysisPacketHeader {
+        source_addresses: Some(vec![source_address.to_string()]),
+        destination_addresses: Some(vec![destination_address.to_string()]),
+        protocol: Some(packet.protocol.to_string()),
+        destination_port_ranges: packet.port.map(|port| {
+            vec![PortRange {
+                from: Some(port),
+                to: Some(port),
+            }]
+        }),
+        source_port_ranges: None,
+    }
+}
+
+/// The SECURITY GROUP whose rule admitted the packet as a hop of the forward path: "the
+/// component" (`PathComponent$Component`) is the group itself and "the security group rule"
+/// (`$SecurityGroupRule`) the rule of it that admitted the packet — which is how a client
+/// reading the path learns WHY the path is open, and WHICH group to narrow to close it.
+///
+/// A group is a component of the path in its own right, beside the interface it is attached to:
+/// the packet crosses the group, so the group is a hop, and the rule is reported on the hop that
+/// IS that group rather than on the interface beyond it.
+fn security_group_component(
+    group_id: &str,
+    direction: &str,
+    atom: &SecurityGroupRuleAtom,
+) -> PathComponent {
+    PathComponent {
+        component: Some(component_of(group_id)),
+        security_group_rule: Some(analysis_security_group_rule(group_id, direction, atom)),
         ..PathComponent::default()
     }
 }

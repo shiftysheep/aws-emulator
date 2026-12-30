@@ -19,7 +19,8 @@
 //! The rows differ along what the rule generalises over: how many user records one record
 //! packs, what those payloads are (text, bytes that are not text, bytes that themselves start
 //! with the magic prefix), how many framed records the producer publishes, whether a published
-//! record is framed at all, and whether a frame is one this reads as the framing — a frame
+//! record is framed at all — a record carrying nothing but the magic prefix at its head among
+//! them — and whether a frame is one this reads as the framing — a frame
 //! whose digest is not the one over its protobuf bytes is a producer's own bytes, so it is
 //! delivered verbatim.
 //!
@@ -140,6 +141,18 @@ fn rows() -> Vec<Row> {
             published: vec![
                 Published::MisDigested(vec![payload("|not-really-framed|", 0)]),
                 Published::Plain(payload("|plain-beside-it|", 0)),
+            ],
+        },
+        Row {
+            // A record is read as the framing only where it really carries all of it: the magic
+            // prefix ALONE is a producer's own head, so such a record reaches the destination as
+            // the source held it, frame-looking head and all.
+            case: "a record that merely begins with the magic prefix is delivered verbatim",
+            published: vec![
+                Published::Plain(
+                    [MAGIC.as_slice(), b"|a-head-that-only-looks-framed|"].concat(),
+                ),
+                Published::Plain(payload("|plain-after-it|", 0)),
             ],
         },
     ]

@@ -213,6 +213,12 @@ pub mod blob_parameters;
 /// made against.
 pub mod parameter_refusals;
 
+/// What the request that creates a Reachability Analyzer path stated, for the two refusals of
+/// that surface which are about the request as a WHOLE rather than about the one member the
+/// framework's constraint walk reports: read by [`FinishedEnvelope::served`] in front of
+/// dispatch and worded by [`parameter_refusals`].
+pub mod network_insights_path_requests;
+
 /// Why this front door does NOT judge a launch template's instance type at the boundary, and
 /// where that value is judged instead: the one member of this model whose modelled value set
 /// the dispatch walk is told to leave alone, pinned so neither half can drift.
@@ -1262,6 +1268,10 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         // ([`resolution_order`]): cleared before the read that fills it, so one call's
         // refusal can never resolve another call's resource.
         resolution_order::forget_addressed_resource();
+        // Same for what the create of a Reachability Analyzer path stated
+        // ([`network_insights_path_requests`]): cleared before the read that fills it, so one
+        // call's refusal can never be worded from another call's request.
+        network_insights_path_requests::forget_stated_path();
         // Same for what the run knows about the `DryRun` flag of the call it serves
         // ([`dry_run`]): cleared before the read and the walk that fill it, so one call's
         // probe can never be answered from another call's refusal.
@@ -1385,6 +1395,12 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         // here.
         if let Some(operation) = modeled_operation_key(svc, req) {
             resolution_order::reading_addressed_resource(operation, req, ctx);
+            // And what the create of a Reachability Analyzer path stated, read here for the same
+            // reason: two of that surface's refusals are about the request as a WHOLE — whether
+            // it names a destination at all, and the port RANGE a filter scopes an end by — and
+            // the framework's reader refuses a member of it while it builds the input, which
+            // leaves the handler nothing to answer first ([`network_insights_path_requests`]).
+            network_insights_path_requests::reading_path_request(operation, req);
         }
         let mut response = match modeled_operation(svc, req) {
             Some(operation) => operation.run(svc, req, ctx).await,

@@ -24,10 +24,13 @@
 //!   stay the generated table's; `GetNetwork` alone is served through
 //!   [`network_ownership::OwnershipFirst`], because this API resolves ownership of a
 //!   `networkId` path label before it validates the label's shape (see "Why this file
-//!   denies a network id" below), and `GetBot` and `GetSecurityGroup` each through an
-//!   [`untyped_refusal::UntypedRefusalOperation`], because the refusal each states for the
-//!   resource it cannot report names no error shape on this API's wire (see "Why two
-//!   refusals name no error shape" below).
+//!   denies a network id" below); the operations whose path label is a resource ID are
+//!   served through a [`resolved_id_label::ResolvedIdLabel`], because this API turns such a
+//!   label down itself rather than at the model's constraint boundary (see "Why this file
+//!   refuses an id label" below); and the answers of `GetBot`, `GetSecurityGroup` and
+//!   `ListTagsForResource` are finished so that the refusal each states for the resource it
+//!   cannot report names no error shape on this API's wire — the security-group one as the
+//!   bare sentence it serves (see "Why some refusals name no error shape" below).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -70,27 +73,50 @@
 //! denial it answers, and everything it delegates, carry the same response envelope as
 //! every other response.
 //!
-//! ## Why two refusals name no error shape
+//! ## Why this file refuses an id label
 //!
-//! `override_operation`'s third half. This API names the error shape of most of what it
+//! `override_operation`'s third half. The ids this API addresses a bot and a user by are
+//! modelled as digits with a length bound, and the recorded wire does not answer a label
+//! outside that bound at the model's boundary: a label of digits is resolved like any other
+//! id and gets the resource's own not-found class, while a label that is no id at all gets
+//! this API's own bad-request refusal naming the member. [`resolved_id_label`] states that
+//! rule and fronts every operation whose path label is such an id; everything it does not
+//! take over is the framework's walk and the handler's answer, unchanged.
+//!
+//! ## Why some refusals name no error shape
+//!
+//! `override_operation`'s fourth half. This API names the error shape of most of what it
 //! refuses — a network read of a deleted network is a typed `ForbiddenError`, a refused
 //! member a typed `ValidationError` — but not the refusal a bot read states for a bot it
 //! cannot report, nor the one a security-group read states for a group it cannot report:
-//! those carry the status and the sentence alone, so a client classifies them by status.
-//! [`untyped_refusal`] states that wire form, [`untyped_bot_refusal`] and
-//! [`untyped_security_group_refusal`] state the status each of those two refusals travels
-//! at, and each wrapper fronts its own operation and no other; the status, the sentence and
-//! the whole walk stay the framework's and the handler's.
+//! those carry the status and
+//! the sentence alone, so a client classifies them by status. [`untyped_refusal`] states that
+//! wire form, [`untyped_bot_refusal`] and [`untyped_security_group_refusal`] state the status
+//! each of those two refusals travels at, and the
+//! security-group one is served as the bare SENTENCE its wire carries rather than as a JSON
+//! document ([`sentence_body`]). Each finishing step fronts its own operation
+//! and no other; the status, the sentence and the whole walk stay the framework's and the
+//! handler's. Every OTHER refusal of this service names its shape the way the framework
+//! renders it, the tag surface's resource refusal included
+//! ([`untyped_tag_refusal`] says why that one is not a third).
+
+pub mod finished_answer;
 
 pub mod network_ownership;
 
+pub mod resolved_id_label;
+
 pub mod response_envelope;
+
+pub mod sentence_body;
 
 pub mod untyped_bot_refusal;
 
 pub mod untyped_refusal;
 
 pub mod untyped_security_group_refusal;
+
+pub mod untyped_tag_refusal;
 
 /// This crate's HAND-AUTHORED type modules, whose `mod` lines cannot live in the generated
 /// `types/mod.rs` because a model update rewrites that file from the model and lists only
@@ -128,13 +154,81 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// operation and no store: it runs the very routing-table entry every other request is
     /// served through and states the wire form of the one refusal that read names no error
     /// shape in (see [`untyped_bot_refusal`]), finishing it in the same response envelope as
-    /// every other response.
-    get_bot: untyped_refusal::UntypedRefusalOperation,
+    /// every other response — and it is itself fronted by the id-label refusal below, since
+    /// the label that read addresses a bot by is one this API turns down itself.
+    get_bot: resolved_id_label::ResolvedIdLabel<
+        crate::ops::get_bot::GetBot<Eng>,
+        finished_answer::FinishedOperation,
+    >,
+    /// The id-label refusal for `UpdateBot`, whose `botId` label is the same id under the
+    /// same rule; its own answers carry this service's envelope and nothing else.
+    update_bot: resolved_id_label::ResolvedIdLabel<
+        crate::ops::update_bot::UpdateBot<Eng>,
+        ResponseEnvelopeOperation,
+    >,
+    /// The id-label refusal for `DeleteBot`, the third operation addressing a bot by that
+    /// label.
+    delete_bot: resolved_id_label::ResolvedIdLabel<
+        crate::ops::delete_bot::DeleteBot<Eng>,
+        ResponseEnvelopeOperation,
+    >,
+    /// The id-label refusal for `GetUser`, whose `userId` label is the same kind of id, with
+    /// the sentence the user resource states.
+    get_user: resolved_id_label::ResolvedIdLabel<
+        crate::ops::get_user::GetUser<Eng>,
+        ResponseEnvelopeOperation,
+    >,
+    /// The id-label refusal for `ListDevicesForUser`, which addresses a user by that label.
+    list_devices_for_user: resolved_id_label::ResolvedIdLabel<
+        crate::ops::list_devices_for_user::ListDevicesForUser<Eng>,
+        ResponseEnvelopeOperation,
+    >,
+    /// The id-label refusal for `BatchResetDevicesForUser`, the third operation addressing a
+    /// user by that label.
+    batch_reset_devices_for_user: resolved_id_label::ResolvedIdLabel<
+        crate::ops::batch_reset_devices_for_user::BatchResetDevicesForUser<Eng>,
+        ResponseEnvelopeOperation,
+    >,
     /// The untyped answer for `GetSecurityGroup`, built the same way and for the same
     /// reason, at the status that read's own refusal travels at (see
-    /// [`untyped_security_group_refusal`]).
-    get_security_group: untyped_refusal::UntypedRefusalOperation,
+    /// [`untyped_security_group_refusal`]) — and served as the bare SENTENCE that one refusal
+    /// carries on the wire rather than as a JSON document (see [`sentence_body`]).
+    get_security_group: finished_answer::FinishedOperation,
 }
+
+/// How `GetBot`'s answers are finished: the one refusal it states for a bot it cannot report
+/// names no error shape ([`untyped_bot_refusal`]), and then every answer carries this
+/// service's response envelope — in that order, because the envelope's entity tag is a
+/// function of the bytes the client receives.
+fn finished_bot_read(
+    resp: aws_smithy_runtime_api::http::Response,
+) -> aws_smithy_runtime_api::http::Response {
+    response_envelope::enveloped(untyped_refusal::untyped(
+        resp,
+        untyped_bot_refusal::GONE_BOT_STATUS,
+    ))
+}
+
+/// How `GetSecurityGroup`'s answers are finished: its one refusal of a group it cannot report
+/// names no error shape and is served as the bare sentence it carries on the wire, and then
+/// every answer carries this service's response envelope.
+fn finished_security_group_read(
+    resp: aws_smithy_runtime_api::http::Response,
+) -> aws_smithy_runtime_api::http::Response {
+    let status = untyped_security_group_refusal::REFUSED_SECURITY_GROUP_READ_STATUS;
+    response_envelope::enveloped(sentence_body::as_sentence(
+        untyped_refusal::untyped(resp, status),
+        status,
+        crate::state::SECURITY_GROUP_READ_REFUSED_MESSAGE,
+    ))
+}
+
+/// The member a bot operation's path label names the bot by, as a violation of its modelled
+/// shape names it.
+const BOT_ID_LABEL: &str = "botId";
+
+/// The member a user operation's path label names the user by.
+const USER_ID_LABEL: &str = "userId";
 
 impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
@@ -145,11 +239,44 @@ impl EmulatedService<::engine::InMemoryEngine> {
             entry: crate::ServiceDefinition::new(engine),
             envelope: ResponseEnvelopeOperation::new(),
             get_network: network_ownership::OwnershipFirst::new(ResponseEnvelopeOperation::new()),
-            get_bot: untyped_refusal::UntypedRefusalOperation::new(
-                untyped_bot_refusal::GONE_BOT_STATUS,
+            get_bot: resolved_id_label::ResolvedIdLabel::new(
+                finished_answer::FinishedOperation::new(finished_bot_read),
+                BOT_ID_LABEL,
+                crate::state::BOT_GONE_MESSAGE,
+                finished_bot_read,
             ),
-            get_security_group: untyped_refusal::UntypedRefusalOperation::new(
-                untyped_security_group_refusal::REFUSED_SECURITY_GROUP_READ_STATUS,
+            update_bot: resolved_id_label::ResolvedIdLabel::new(
+                ResponseEnvelopeOperation::new(),
+                BOT_ID_LABEL,
+                crate::state::BOT_GONE_MESSAGE,
+                response_envelope::enveloped,
+            ),
+            delete_bot: resolved_id_label::ResolvedIdLabel::new(
+                ResponseEnvelopeOperation::new(),
+                BOT_ID_LABEL,
+                crate::state::BOT_GONE_MESSAGE,
+                response_envelope::enveloped,
+            ),
+            get_user: resolved_id_label::ResolvedIdLabel::new(
+                ResponseEnvelopeOperation::new(),
+                USER_ID_LABEL,
+                crate::state::USER_GONE_MESSAGE,
+                response_envelope::enveloped,
+            ),
+            list_devices_for_user: resolved_id_label::ResolvedIdLabel::new(
+                ResponseEnvelopeOperation::new(),
+                USER_ID_LABEL,
+                crate::state::USER_GONE_MESSAGE,
+                response_envelope::enveloped,
+            ),
+            batch_reset_devices_for_user: resolved_id_label::ResolvedIdLabel::new(
+                ResponseEnvelopeOperation::new(),
+                USER_ID_LABEL,
+                crate::state::USER_GONE_MESSAGE,
+                response_envelope::enveloped,
+            ),
+            get_security_group: finished_answer::FinishedOperation::new(
+                finished_security_group_read,
             ),
         }
     }
@@ -203,9 +330,30 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if key == <crate::ops::get_bot::GetBot<Eng> as Operation>::NAME {
             return Some(&self.get_bot as _);
         }
+        // Every other operation whose path label is one of this API's resource ids is served
+        // through the same id-label refusal, because that refusal is the service's own
+        // wherever the label appears (see `resolved_id_label`); what it does not take over
+        // reaches the envelope wrapper unchanged.
+        if key == <crate::ops::update_bot::UpdateBot<Eng> as Operation>::NAME {
+            return Some(&self.update_bot as _);
+        }
+        if key == <crate::ops::delete_bot::DeleteBot<Eng> as Operation>::NAME {
+            return Some(&self.delete_bot as _);
+        }
+        if key == <crate::ops::get_user::GetUser<Eng> as Operation>::NAME {
+            return Some(&self.get_user as _);
+        }
+        if key == <crate::ops::list_devices_for_user::ListDevicesForUser<Eng> as Operation>::NAME {
+            return Some(&self.list_devices_for_user as _);
+        }
+        if key
+            == <crate::ops::batch_reset_devices_for_user::BatchResetDevicesForUser<Eng> as Operation>::NAME
+        {
+            return Some(&self.batch_reset_devices_for_user as _);
+        }
         // `GetSecurityGroup` is served through the untyped answer for the same reason, at its
         // own status: the refusal it states for a group it cannot report names no error shape
-        // either.
+        // either — and that one refusal is served as the bare sentence it carries.
         if key == <crate::ops::get_security_group::GetSecurityGroup<Eng> as Operation>::NAME {
             return Some(&self.get_security_group as _);
         }
@@ -225,7 +373,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // `GetNetwork` never reaches this seam for its path label: that operation
         // resolves ownership of the label first and denies it, which is why it is
-        // served through `network_ownership::OwnershipFirst` above.
+        // served through `network_ownership::OwnershipFirst` above. An operation
+        // whose path label is a resource id reaches it only when something ELSE in
+        // the request broke a modelled rule too: the label on its own is the
+        // service's own refusal (`resolved_id_label`).
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: "ValidationError".to_string(),

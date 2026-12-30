@@ -1108,6 +1108,11 @@ pub struct ComAmazonawsCodebuildCodebuild20161006State {
     pub projects: BTreeMap<String, StoredProject>,
     /// Builds, keyed by build id (`<projectName>:<uuid>`).
     pub builds: BTreeMap<String, StoredBuild>,
+    /// How many background settles this store is having performed right now — the runs it
+    /// owes, being performed by a task of this service's own rather than inside a request that
+    /// reads a build ([`build_run::settle_due_builds_in_the_background`], which bounds how many
+    /// there may be at once and takes a slot here before it starts one).
+    pub settles_in_flight: usize,
     /// Build ids per project, in start order — which is build-number order, so a
     /// list operation sorts and pages over this without re-reading every build.
     pub builds_by_project: BTreeMap<String, Vec<String>>,

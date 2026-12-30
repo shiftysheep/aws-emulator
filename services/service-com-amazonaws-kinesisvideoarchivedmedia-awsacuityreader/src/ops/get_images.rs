@@ -199,6 +199,10 @@ const MAX_IMAGES_PER_PAGE: i64 = 25;
 /// single value, [`FORMAT_CONFIG_KEY_VALUES`]).
 const JPEG_QUALITY_KEY: &str = "JPEGQuality";
 
+/// The member path a clause about `FormatConfig` is stated at: the request-shape member
+/// name as the validating walk spells one, which is lower camel case.
+const FORMAT_CONFIG_MEMBER_PATH: &str = "formatConfig";
+
 /// The smallest JPEG quality the `FormatConfig` value accepts: it "accepts ints from 1
 /// to 100. If the value is 1, the image will be generated with less quality and the
 /// best compression."
@@ -413,6 +417,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The one constraint class the validating walk ahead of this handler leaves
+        // unreported is a MAP's KEY, so `FormatConfig`'s key shape is applied here — and,
+        // like every other constraint of the request, ahead of the caller's identity, the
+        // stream and the archive, because a request the model does not admit is refused
+        // before anything is resolved from it.
+        if let Some(stated) = format_config_key_refusal(input.format_config.as_ref()) {
+            return Err(crate::scaffolded::Scaffolded::validation(stated));
+        }
+
         // IAM decides a signed call ahead of the service, so a caller whose own policies
         // do not allow `kinesisvideo:GetImages` on the stream this request names is
         // refused here, before the stream, its retention or its archive is read.
@@ -684,9 +697,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// The constraint refusal for a `FormatConfig` KEY the map's key shape does not admit,
+/// and `None` for a config whose keys it does.
+///
+/// A map's KEY is the one constraint class the validating walk ahead of this handler does
+/// not report — it treats a key as a path segment rather than as a constrained leaf — so
+/// the key shape's own constraint is applied here and stated in the SAME envelope and the
+/// same clause the walk's own findings get
+/// (`service_common::validation_message::map_key_requirements_refusal`): one clause naming
+/// the map MEMBER, with what a key of that map has to satisfy nested inside
+/// `Map keys must satisfy constraint: [ … ]`. `FormatConfigKey` is an enumerated type, so
+/// the requirement is its value set ([`FORMAT_CONFIG_KEY_VALUES`], read off the model), and
+/// the clause states no value — this endpoint words every clause without one
+/// (`crate::service`'s `override_refusal`).
+fn format_config_key_refusal(
+    format_config: Option<&std::collections::HashMap<String, String>>,
+) -> Option<String> {
+    let config = format_config?;
+    if config.keys().all(|key| key == JPEG_QUALITY_KEY) {
+        return None;
+    }
+    let requirements = [::service_common::validation_message::requirement(
+        ::aws_smithy_schema_server::ViolationKind::EnumValue(
+            // Listed in the order this family's front door walks its own table of an
+            // enumerated type's values, the one every reported set is listed in
+            // (`crate::service`'s `override_refusal`), so a set stated about a key reads
+            // like one stated about a member the walk reported.
+            ::service_common::validation_message::hashed_enum_order(FORMAT_CONFIG_KEY_VALUES)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        ),
+    )];
+    Some(
+        ::service_common::validation_message::map_key_requirements_refusal(
+            FORMAT_CONFIG_MEMBER_PATH,
+            None,
+            &requirements,
+        ),
+    )
+}
+
 /// The JPEG quality a request's `FormatConfig` names, or the documented default when it
-/// names none. `Err` carries the refusal for a config outside the map's own enum key
-/// and value range.
+/// names none. `Err` carries the refusal for a config value outside the documented range.
+///
+/// A KEY outside the map's own enumerated key shape is refused ahead of this, in the
+/// framework's constraint envelope ([`format_config_key_refusal`]), so what is left here is
+/// the VALUE the one admitted key carries.
 fn jpeg_quality(
     format_config: Option<&std::collections::HashMap<String, String>>,
 ) -> Result<u8, String> {
@@ -696,10 +753,7 @@ fn jpeg_quality(
     let mut quality = DEFAULT_JPEG_QUALITY;
     for (key, value) in config {
         if key != JPEG_QUALITY_KEY {
-            return Err(format!(
-                "FormatConfig keys must be one of [{}]",
-                FORMAT_CONFIG_KEY_VALUES.join(", ")
-            ));
+            continue;
         }
         let parsed = value
             .parse::<i64>()

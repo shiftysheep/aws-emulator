@@ -495,7 +495,9 @@ async fn a_second_create_adds_beside_the_first() {
 
 /// A replayed request carrying the same `clientToken` answers with the limit that token
 /// first created, rather than creating a second one — "if this token matches a previous
-/// request, the service ignores the request, but doesn't return an error".
+/// request, the service ignores the request, but doesn't return an error" — while the SAME
+/// token presented with other parameters asks for a limit this service never created under
+/// it, which is the modelled conflict.
 #[tokio::test]
 async fn a_replayed_client_token_creates_one_rate_limit() {
     let router = router();
@@ -520,15 +522,8 @@ async fn a_replayed_client_token_creates_one_rate_limit() {
         first.status, first.body
     );
 
-    // The replay differs in every member a second create would store, so an answer
-    // carrying the FIRST submission's values can only come from the stored limit.
-    let mut replayed = body.clone();
-    replayed["description"] = json!("the replayed submission");
-    replayed["entries"] = json!([{
-        "dimensions": {"toolName": "summarize"},
-        "requests": rate(9.0, "minute"),
-    }]);
-    let second = create_rate_limit(&router, &gateway_id, &replayed).await;
+    // The very same request again IS the replay: it answers with the stored limit.
+    let second = create_rate_limit(&router, &gateway_id, &body).await;
     assert_eq!(
         second.status, 201,
         "a replayed clientToken is not an error, got {} ({})",
@@ -548,6 +543,27 @@ async fn a_replayed_client_token_creates_one_rate_limit() {
             second.body
         );
     }
+
+    // The same token with other parameters is another request under one token, which is
+    // refused rather than served.
+    let mut changed = body.clone();
+    changed["description"] = json!("the replayed submission");
+    changed["entries"] = json!([{
+        "dimensions": {"toolName": "summarize"},
+        "requests": rate(9.0, "minute"),
+    }]);
+    let refused = create_rate_limit(&router, &gateway_id, &changed).await;
+    assert_eq!(
+        refused.status, 409,
+        "a token already served for another request is refused, got {} ({})",
+        refused.status, refused.body
+    );
+    assert_eq!(
+        error_code(&refused.body),
+        "ConflictException",
+        "expected the modelled ConflictException, got {}",
+        refused.body
+    );
 
     let stored = get_rate_limit(
         &router,

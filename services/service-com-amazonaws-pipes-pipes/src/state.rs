@@ -311,30 +311,22 @@ pub fn tag_violation_from(
     None
 }
 
-/// The member a request-validation report names a refused tag at, which follows WHOSE report
-/// it is.
+/// The member a request-validation report names a refused tag at, which follows what the
+/// write DOES with the tag rather than which operation carried it.
 ///
-/// The resource-tagging layer that fronts the ARN-addressed tagging operations words its own
-/// report, and it is recognisable by the member it names: one no model declares — the tags a
-/// write MERGES ([`ADDED_TAGS_MEMBER`]), the keys one names for REMOVAL
-/// ([`REMOVED_TAG_KEYS_MEMBER`]) — and it states BOTH published bounds of the `@length` the
-/// tag broke. A report the SERVICE itself words names the member its own model declares
-/// ([`CREATE_TAGS_MEMBER`]).
+/// The resource-tagging layer that validates a tag names the tags a write INSTALLS
+/// `addedTags` — whether the write MERGES them into a pipe that exists or CREATES one
+/// carrying them — and the keys a write names for REMOVAL [`REMOVED_TAG_KEYS_MEMBER`]:
+/// neither is a member this model declares, because the layer is not the service. Both
+/// reports state BOTH published bounds of the `@length` the tag broke.
 ///
-/// Which of them worded a report decides the member it names AND the framing it reaches the
-/// caller in ([`carried_report`]).
-///
-/// Source: the recorded refusal of an over-long tag key, which names the merged-tags member.
+/// Source: the recorded refusals of an over-long tag key, on the write that merges tags and
+/// on the write that creates a pipe carrying them — both name the merged-tags member.
 pub const ADDED_TAGS_MEMBER: &str = "addedTags";
 
 /// The member a tag KEY an `UntagResource` request names for removal is reported at, from
 /// the same source. See [`ADDED_TAGS_MEMBER`].
 pub const REMOVED_TAG_KEYS_MEMBER: &str = "removedTagKeys";
-
-/// The member a refused tag of a `CreatePipe` request is reported at: this service's own
-/// validation of the pipe it is being asked to create. No recorded refusal names the tagging
-/// layer for it, so the member is the model's own in the casing a validation path uses.
-pub const CREATE_TAGS_MEMBER: &str = "tags";
 
 /// Both published bounds of a `@length`-constrained member, in the order and the wording
 /// request validation states them in — the maximum first, each as one `Member must …`
@@ -351,37 +343,13 @@ fn length_requirements(bound: &std::ops::RangeInclusive<usize>) -> String {
 /// One refused request as request validation states it — how many clauses, then the clause
 /// (the writes below refuse one tag at a time, so one clause is stated).
 ///
-/// The report is prose: the sentence alone, with no framing of its own. How it REACHES the
-/// caller follows the layer that worded it ([`carried_report`]).
+/// The report IS the value of the refusal's `message` member: prose, the sentence alone, with
+/// no framing of its own. Recorded behaviour, and the same for every refusal of this service
+/// whichever write carried the tag. A report wrapped in a document of its own would reach a
+/// client as a JSON object where the sentence belongs, so `Error.Message` would read as
+/// framing rather than as the diagnosis.
 fn one_validation_error(clause: String) -> String {
     format!("1 validation error detected: {clause}")
-}
-
-/// Whether a report named at `member` is one the resource-tagging LAYER worded rather than
-/// one the service itself worded: that layer reports a refused tag at a member no model
-/// declares ([`ADDED_TAGS_MEMBER`], [`REMOVED_TAG_KEYS_MEMBER`]), the service at the
-/// member the model declares ([`CREATE_TAGS_MEMBER`]).
-fn worded_by_the_tagging_layer(member: &str) -> bool {
-    [ADDED_TAGS_MEMBER, REMOVED_TAG_KEYS_MEMBER].contains(&member)
-}
-
-/// A request-validation report as the layer that worded it hands it ON, which is the value
-/// of the refusal's `message` member.
-///
-/// Recorded behaviour: the resource-tagging layer in front of the ARN-addressed tagging
-/// operations does not word the report it refuses with — it passes on the report request
-/// validation produced, as the one-member document that layer renders for one
-/// ([`::service_common::tagging_refusal::validation_report_document`], the tree's one
-/// rendering of it, shared with every other service that layer fronts), and that DOCUMENT is
-/// what the refusal's `message` carries. A report the SERVICE itself worded passes through no
-/// such layer and is the `message` as the prose it is. So which layer worded a report decides
-/// both the member it names and the framing it arrives in, and the member is what tells them
-/// apart ([`worded_by_the_tagging_layer`]).
-fn carried_report(member: &str, report: String) -> String {
-    if !worded_by_the_tagging_layer(member) {
-        return report;
-    }
-    ::service_common::tagging_refusal::validation_report_document(&report)
 }
 
 /// The tags a request carried, as a validation message echoes the member's value: every
@@ -406,51 +374,41 @@ pub fn echoed_tags<'a>(tags: impl IntoIterator<Item = (&'a str, &'a str)>) -> St
 ///
 /// A violated published BOUND is stated as request validation states one — the member,
 /// its value, and the bounds that value had to satisfy, all from this request and the
-/// model — worded as the one sentence that report is ([`one_validation_error`]) and carried
-/// as the layer that worded it hands a report on ([`carried_report`]). The
+/// model — worded as the one sentence that report is ([`one_validation_error`]), which is the
+/// whole of the refusal's `message`. The
 /// character-set and reserved-prefix rules are not
 /// modelled constraints and no validation sentence states them: each is the documented
 /// rule itself, stated bare, with no report to pass on.
 pub fn tag_refusal(member: &str, violation: TagViolation, tags_shown: &str) -> String {
     match violation {
-        TagViolation::KeyLength => carried_report(
-            member,
-            one_validation_error(format!(
-                "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
-                 Map keys must satisfy constraint: [{}]",
-                length_requirements(&TAG_KEY_LENGTH),
-            )),
-        ),
-        TagViolation::ValueLength => carried_report(
-            member,
-            one_validation_error(format!(
-                "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
-                 Map value must satisfy constraint: [{}]",
-                length_requirements(&TAG_VALUE_LENGTH),
-            )),
-        ),
+        TagViolation::KeyLength => one_validation_error(format!(
+            "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
+             Map keys must satisfy constraint: [{}]",
+            length_requirements(&TAG_KEY_LENGTH),
+        )),
+        TagViolation::ValueLength => one_validation_error(format!(
+            "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
+             Map value must satisfy constraint: [{}]",
+            length_requirements(&TAG_VALUE_LENGTH),
+        )),
         TagViolation::ReservedKeyPrefix => RESERVED_TAG_KEY_PREFIX_MESSAGE.to_string(),
         TagViolation::CharacterSet => TAG_CHARACTER_SET_MESSAGE.to_string(),
     }
 }
 
 /// The message the tagging layer refuses a tag KEY named for REMOVAL with when it is
-/// outside `TagKey`'s bound: the same report as [`tag_refusal`], carried the same way
-/// ([`carried_report`]), with the key list as the value request validation echoes for a
-/// list member.
+/// outside `TagKey`'s bound: the same report as [`tag_refusal`], stated the same way, with
+/// the key list as the value request validation echoes for a list member.
 ///
 /// `key` is interpolated as given: a key named for removal travels as a list ELEMENT,
 /// which the boundary validator does walk, so it reaches this wording already bounded by
 /// that validator's own rendering.
 pub fn tag_key_refusal(member: &str, key: &str) -> String {
-    carried_report(
-        member,
-        one_validation_error(format!(
-            "Value '[{key}]' at '{member}' failed to satisfy constraint: \
-             Member must satisfy constraint: [{}]",
-            length_requirements(&TAG_KEY_LENGTH),
-        )),
-    )
+    one_validation_error(format!(
+        "Value '[{key}]' at '{member}' failed to satisfy constraint: \
+         Member must satisfy constraint: [{}]",
+        length_requirements(&TAG_KEY_LENGTH),
+    ))
 }
 
 /// One entry of a [`validation_error`]'s list: the request field that was refused and why.
@@ -735,10 +693,13 @@ pub fn target_batch_size_cap(target: &str) -> Option<(&str, i32)> {
 /// for every source type, whichever member carries it.
 ///
 /// Not one of the `BatchSize` members declares a `@default` (each declares only its
-/// `@range`), so the value in force where a configuration names none is the SERVICE's own,
-/// and nothing in the model states it: it is RECORDED, from reads of pipes over an Amazon
-/// SQS source and over a stream source whose stored parameters carry no `BatchSize` at all —
-/// such a read reports this number. It is NOT a value any request carried: a `BatchSize` a
+/// `@range`), and the model documents the default of the members that have one — a
+/// `ParallelizationFactor` of 1, a `MaximumRetryAttempts` of -1 — while documenting none for
+/// this one, so the value in force where a configuration names none is the SERVICE's own and
+/// nothing in the model states it: it is RECORDED, from reads of pipes whose stored
+/// parameters carry no `BatchSize` at all over each of the three source types this emulator
+/// polls — a queue, a Kinesis stream and a DynamoDB stream — every one of which reports TEN
+/// records per batch. It is NOT a value any request carried: a `BatchSize` a
 /// request DID carry is stored and reported verbatim ([`stored_source_parameters`], and the
 /// `get_or_insert` of [`SOURCE_TYPE_MEMBERS`], which fills an absent member and never replaces
 /// a supplied one), so this constant is read back only where no write ever named one. A pipe
@@ -2222,13 +2183,14 @@ mod tests {
 
     /// The `BatchSize` a read of a pipe reports where its configuration names none, written
     /// out here rather than read off [`DEFAULT_BATCH_SIZE`], so a row fails if the number
-    /// this service reports changes: ONE number, whichever kind of source the pipe reads.
+    /// this service reports changes: ONE number, whichever kind of source the pipe reads —
+    /// ten records per batch.
     const IN_FORCE: i32 = 10;
 
     /// Sizes a configuration can NAME: both published bounds of every `BatchSize` member
     /// (`@range(min: 1, max: 10000)` on the `LimitMax10000` shape each of them targets), the
-    /// number a read fills an absent member with, the per-shard threshold
-    /// ([`DEFAULT_STREAM_BATCH_SIZE`]) and one between.
+    /// number a read fills an absent member with ([`IN_FORCE`]) and two of the sizes between —
+    /// one of them under it and the per-shard threshold ([`DEFAULT_STREAM_BATCH_SIZE`]).
     const SUPPLIED: &[i32] = &[1, 5, IN_FORCE, DEFAULT_STREAM_BATCH_SIZE, 10_000];
 
     /// A `Source` whose ARN resolves to the source type `source_type`
@@ -2449,21 +2411,20 @@ mod tests {
         ::serde_json::from_str::<::serde_json::Value>(message).is_ok_and(|parsed| parsed.is_object())
     }
 
-    /// RULE: a request-validation report the resource-tagging layer refuses a tag with
-    /// reaches the caller inside that layer's own one-member document — the report under a
-    /// single `message` key, with the apostrophes it quotes a value and a member name with
-    /// quoted on top of the JSON encoding — while a report the SERVICE worded, and every rule
-    /// no constraint expresses, is the sentence itself; the member the report names is what
-    /// says which.
+    /// RULE: the `message` of a refused tag IS the request-validation report as prose — the
+    /// sentence alone, quoting the value and the member name with the plain apostrophes it
+    /// states them with — whichever member the report names, and every rule no constraint
+    /// expresses states its documented sentence the same bare way. No layer frames a report
+    /// in a document of its own.
     ///
     /// The rows span what the rule generalises over: which member the report names
     /// (the merged tags, the keys named for removal, the model's own), which collection's
     /// bound was broken (a map's keys, a map's values, a list's members), which rule was
     /// broken (a published `@length`, the reserved key prefix, the documented character
     /// set), and whether the echoed value carries the characters a JSON string cannot hold
-    /// literally — the one input that tells the document's escaping from the report's text.
+    /// literally — the one input a framing of its own would escape.
     #[test]
-    fn a_tag_report_is_carried_as_the_layer_that_worded_it_hands_one_on() {
+    fn a_tag_report_is_the_sentence_whichever_layer_worded_it() {
         // A key of exactly the two characters a JSON string must escape, and the value of
         // the merged-tags member as a report echoes it.
         let quoting_key = "\\\"";
@@ -2515,18 +2476,18 @@ mod tests {
             ),
             (
                 "a-created-key-past-its-bound",
-                tag_refusal(CREATE_TAGS_MEMBER, TagViolation::KeyLength, "{kk=v}"),
+                tag_refusal(ADDED_TAGS_MEMBER, TagViolation::KeyLength, "{team=core}"),
                 format!(
-                    "1 validation error detected: Value '{{kk=v}}' at 'tags' failed to \
-                     satisfy constraint: Map keys must satisfy constraint: {KEY_BOUNDS}"
+                    "1 validation error detected: Value '{{team=core}}' at 'addedTags' failed \
+                     to satisfy constraint: Map keys must satisfy constraint: {KEY_BOUNDS}"
                 ),
             ),
             (
                 "a-created-value-past-its-bound",
-                tag_refusal(CREATE_TAGS_MEMBER, TagViolation::ValueLength, "{env=vv}"),
+                tag_refusal(ADDED_TAGS_MEMBER, TagViolation::ValueLength, "{owner=ops}"),
                 format!(
-                    "1 validation error detected: Value '{{env=vv}}' at 'tags' failed to \
-                     satisfy constraint: Map value must satisfy constraint: {VALUE_BOUNDS}"
+                    "1 validation error detected: Value '{{owner=ops}}' at 'addedTags' failed \
+                     to satisfy constraint: Map value must satisfy constraint: {VALUE_BOUNDS}"
                 ),
             ),
             (
@@ -2546,52 +2507,22 @@ mod tests {
         ];
 
         for (case, message, report) in rows {
-            // A rule no constraint expresses has no validation report to pass on, so its
-            // documented sentence is stated bare whichever member the tag arrived on.
-            let framed = report.starts_with("1 validation error detected: ")
-                && [ADDED_TAGS_MEMBER, REMOVED_TAG_KEYS_MEMBER]
-                    .iter()
-                    .any(|member| report.contains(&format!("at '{member}'")));
-            if !framed {
-                assert_eq!(
-                    message, report,
-                    "case {case:?}: expected the sentence alone, got {message:?}"
-                );
-                assert!(
-                    !is_a_json_document(&message),
-                    "case {case:?}: expected prose rather than a document, got {message:?}"
-                );
-                continue;
-            }
-            assert!(
-                message.starts_with("{\"message\": \"") && message.ends_with("\"}"),
-                "case {case:?}: expected the layer's one-member document, got {message:?}"
-            );
-            // Every apostrophe the report quotes with is quoted in turn, so splitting on
-            // that quoting leaves none behind — and a client undoes it before it parses.
-            assert!(
-                !message.split("\\'").any(|piece| piece.contains('\'')),
-                "case {case:?}: expected every apostrophe quoted, got {message:?}"
-            );
-            let undone = message.replace("\\'", "'");
-            let document: ::serde_json::Value = ::serde_json::from_str(&undone)
-                .unwrap_or_else(|error| {
-                    panic!("case {case:?}: expected a JSON document ({error}), got {message:?}")
-                });
-            let members = document.as_object().unwrap_or_else(|| {
-                panic!("case {case:?}: expected a one-member document, got {message:?}")
-            });
+            // The whole message is the report, with nothing framing it: a client reads the
+            // diagnosis out of `Error.Message` with one parse of the error body and no
+            // second one.
             assert_eq!(
-                members.len(),
-                1,
-                "case {case:?}: expected the report alone in the document, got {message:?}"
+                message, report,
+                "case {case:?}: expected the sentence alone, got {message:?}"
             );
-            // That one reading hands the report back exactly as worded, so whatever the
-            // echoed value carried survives the framing.
-            assert_eq!(
-                members.get("message").and_then(::serde_json::Value::as_str),
-                Some(report.as_str()),
-                "case {case:?}: expected the report {report:?} out of {message:?}"
+            assert!(
+                !is_a_json_document(&message),
+                "case {case:?}: expected prose rather than a document, got {message:?}"
+            );
+            // The apostrophes the report quotes a value and a member name with stand plain:
+            // nothing quoted them in turn on the way out.
+            assert!(
+                !message.contains("\\'"),
+                "case {case:?}: expected plain apostrophes, got {message:?}"
             );
         }
     }

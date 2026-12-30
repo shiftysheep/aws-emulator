@@ -256,10 +256,7 @@ fn ready_addresses(slice: &Value) -> Vec<String> {
 
 #[test]
 fn a_config_maps_bytes_are_served_by_the_pod_that_mounts_it_and_reached_through_its_service() {
-    std::thread::Builder::new()
-        .name("eks-config-map-serving".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-config-map-serving", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -534,8 +531,5 @@ fn a_config_maps_bytes_are_served_by_the_pod_that_mounts_it_and_reached_through_
                      out of {written:?}"
                 );
             }
-        })
-        .expect("spawn the eks config-map serving thread")
-        .join()
-        .expect("the eks config-map serving thread");
+    });
 }

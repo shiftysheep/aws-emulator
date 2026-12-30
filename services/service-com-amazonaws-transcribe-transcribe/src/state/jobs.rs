@@ -1842,6 +1842,10 @@ pub struct OutputObject {
     pub key: String,
     /// The document stored there.
     pub body: String,
+    /// The media type the write of this object DECLARES, which fixes what every later
+    /// read of it reports, or `None` to declare none and leave the object store's own
+    /// default for an untyped object (see the note above the `SubtitleFormat` values).
+    pub media_type: Option<&'static str>,
 }
 
 /// The bucket and key a reported output URI addresses, in either of the two forms this
@@ -1894,19 +1898,21 @@ pub(super) fn path_style_s3_region(host: &str) -> Option<&str> {
         .filter(|region| is_region_like(region))
 }
 
-// AN OUTPUT DOCUMENT IS STORED DECLARING NO MEDIA TYPE of its own.
+// A JOB FAMILY'S OUTPUT DOCUMENT IS STORED DECLARING NO MEDIA TYPE of its own.
 //
 // A write that declares one is what fixes the type every later read of the object
-// reports, and the write this service makes declares none: an object stored with no
-// stated type is recorded under the object store's own default for an untyped object,
-// and that default — not a type this service chose for the document it happened to be
-// writing — is what a client that fetches the reported location is answered
-// (`store_job_outputs` therefore names no `ContentType`, and the in-process hop declares
-// nothing on this service's behalf either, `crate::state::s3_client`).
+// reports, and the write a job family makes declares none ([`OutputObject::media_type`]
+// is `None` for every object [`output_object`] builds): an object stored with no stated
+// type is recorded under the object store's own default for an untyped object, and that
+// default — not a type this service chose for the document it happened to be writing — is
+// what a client that fetches the reported location is answered (the in-process hop
+// declares nothing on this service's behalf either, `crate::state::s3_client`).
 //
 // A NOTE rather than a value, so a later writer does not reintroduce one: the documents
 // differ in what they hold (`transcript_document`, `clinical_document`,
-// `subtitle_document`), not in what they are stored as.
+// `subtitle_document`), not in what they are stored as. The synchronous path states its
+// own type, which is the media type that path's write DECLARES rather than a default
+// ([`crate::state::SYNC_TRANSCRIPT_MEDIA_TYPE`]).
 
 /// `SubtitleFormat` values, from the model's enum
 /// (`smithy_query(query="shape", shape="SubtitleFormat")`).
@@ -1991,6 +1997,7 @@ pub(super) fn output_object(uri: &str, body: String) -> Option<OutputObject> {
         bucket: bucket.to_string(),
         key: key.to_string(),
         body,
+        media_type: None,
     })
 }
 
@@ -2043,9 +2050,12 @@ pub fn due_output_objects<R: JobOutputs>(record: &mut R) -> Vec<OutputObject> {
     // request may name one format over and over — and each naming is the same file:
     // "if you select both WebVTT (vtt) and SubRip (srt) formats, two output files are
     // generated" (model doc for `Subtitles$Formats`), so there are as many files as
-    // there are distinct formats. Deduplicating here is what keeps the work one read
-    // does bounded by how many distinct locations a job HAS rather than by how long a
-    // list the request sent.
+    // there are distinct formats. A record that reports a location more than once admits
+    // it ONCE before rendering anything for it
+    // ([`JobOutputs::output_objects`] of that family), which is what keeps the work one
+    // read does bounded by how many distinct locations a job HAS rather than by how long
+    // a list the request sent; this is the same rule applied to the documents a family
+    // handed back, so no family can write one address twice.
     let mut seen = ::std::collections::BTreeSet::new();
     objects.retain(|object| seen.insert((object.bucket.clone(), object.key.clone())));
     if !objects.is_empty() {
@@ -2071,10 +2081,11 @@ pub fn due_output_objects<R: JobOutputs>(record: &mut R) -> Vec<OutputObject> {
 /// document is stored as written, because this emulator holds no key to encrypt it
 /// with.
 ///
-/// The write states the ADDRESS and the BYTES and nothing else: no media type (see the
-/// note above the `SubtitleFormat` values) and no checksum algorithm, so the object store
-/// records its own default for each and a later read of the document reports those. The
-/// hop itself declares nothing on this service's behalf either
+/// The write states the ADDRESS, the BYTES and the media type the object declares
+/// ([`OutputObject::media_type`], `None` for every document a job family writes — see the
+/// note above the `SubtitleFormat` values), and nothing else: no checksum algorithm, so
+/// the object store records its own default for that and a later read of the document
+/// reports it. The hop itself declares nothing on this service's behalf either
 /// ([`crate::state::s3_client`]).
 ///
 /// Object storage answering nothing says nothing about this service's record — the
@@ -2101,16 +2112,17 @@ pub async fn store_job_outputs(
             create_service_managed_bucket(&client, &service_managed, region).await;
             stood_up = true;
         }
-        match client
+        let mut write = client
             .put_object()
             .bucket(&object.bucket)
             .key(&object.key)
             .body(::aws_sdk_s3::primitives::ByteStream::from(
                 object.body.clone().into_bytes(),
-            ))
-            .send()
-            .await
-        {
+            ));
+        if let Some(media_type) = object.media_type {
+            write = write.content_type(media_type);
+        }
+        match write.send().await {
             Ok(_) => ::tracing::info!(
                 bucket = ?object.bucket,
                 key = ?object.key,
@@ -2331,9 +2343,24 @@ impl JobOutputs for TranscriptionJobRecord {
             // "The default start index for Amazon Transcribe is 0" (model doc for
             // `Subtitles$OutputStartIndex`), which the stored record already settled.
             let start_index = i64::from(subtitles.output_start_index.unwrap_or(0));
-            objects.extend(formats.zip(uris).filter_map(|(format, uri)| {
-                output_object(uri, subtitle_document(format, &self.speech, start_index))
-            }));
+            // ONE document per distinct LOCATION, decided before any of them is rendered:
+            // `Subtitles$Formats` is a list the model gives no length, so a request may
+            // name one format over and over, and each naming is the same file at the same
+            // address ("if you select both WebVTT (vtt) and SubRip (srt) formats, two
+            // output files are generated"). Admitting the ADDRESS first is what keeps the
+            // work and the memory one read costs bounded by how many files a job HAS — at
+            // most one per value of the modelled `SubtitleFormat` enum — rather than by
+            // how long a list the request sent; rendering first and dropping the copies
+            // afterwards would build every one of them.
+            let mut located = ::std::collections::BTreeSet::new();
+            objects.extend(
+                formats
+                    .zip(uris)
+                    .filter(|(_, uri)| located.insert(uri.as_str()))
+                    .filter_map(|(format, uri)| {
+                        output_object(uri, subtitle_document(format, &self.speech, start_index))
+                    }),
+            );
         }
         objects
     }

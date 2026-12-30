@@ -340,7 +340,7 @@ pub fn check_max_records_in(
         None => Ok(DEFAULT_MAX_RECORDS),
         Some(value) if range.contains(&value) => Ok(value as usize),
         Some(value) => Err(format!(
-            "Invalid value {value} for MaxRecords. Must be between {} and {}",
+            "Invalid value {value} for MaxRecords. Must be between {} and {}.",
             range.start(),
             range.end()
         )),
@@ -558,10 +558,11 @@ pub fn check_stored_text(member: &str, value: &str, max: usize) -> Result<(), St
 /// request data, so all of those are checked before the store is touched.
 ///
 /// The rules `Tag$Key` documents for the key ITSELF — that a key is required, and that
-/// neither key nor value may carry a reserved prefix — belong to a caller's own tag write
-/// and live in [`tags::check_tags_to_write`]: the tags a create carries include the ones
-/// another service of this emulator assigns to a resource it provisions, which AWS assigns
-/// under exactly those reserved prefixes.
+/// neither key nor value may carry a reserved prefix — are about WHO named the key, so they
+/// live beside the reading of that question: [`tags::check_tags_to_write`] for a caller's own
+/// tag write, and [`tags::check_created_tags`] for the `Tags` a create carries, which is a
+/// caller's list on a client's request and AWS's own on the in-process path a resource is
+/// provisioned for a stack on ([`tags::tag_key_origin`]).
 pub fn check_tags(tags: &[Tag]) -> Result<(), String> {
     check_request_list_len("Tags", tags.len(), MAX_TAGS_PER_RESOURCE)?;
     for tag in tags {

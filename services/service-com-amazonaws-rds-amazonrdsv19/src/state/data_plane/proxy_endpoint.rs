@@ -82,10 +82,11 @@ pub const PROXY_REQUIRES_TLS_MESSAGE: &str = "This RDS Proxy requires TLS connec
 ///
 /// `EngineFamily` is exactly the question this answers: "this value determines which
 /// database network protocol the proxy recognizes when it interprets network traffic to and
-/// from the database". The two families this emulator speaks the protocol of are the two
-/// wires it serves everywhere else ([`super::engine_wire`]); `SQLSERVER`
-/// ([`crate::state::ENGINE_FAMILY_SQLSERVER`]) is deliberately absent, because this emulator
-/// runs no engine for it and a port answering nothing would be worse than a name.
+/// from the database". The two families a DB PROXY of this emulator pools connections for are
+/// the PostgreSQL and MySQL ones; `SQLSERVER` ([`crate::state::ENGINE_FAMILY_SQLSERVER`]) is
+/// absent because no proxy endpoint of this emulator serves that family yet — the DB
+/// INSTANCE endpoint of those engines is served on its own listener
+/// ([`super::tds_wire`]) — and a proxy port answering nothing would be worse than a name.
 #[must_use]
 pub fn proxy_engine_wire(engine_family: &str) -> Option<EngineWire> {
     match engine_family.to_ascii_uppercase().as_str() {
@@ -120,6 +121,7 @@ pub fn wire_engine_port(wire: EngineWire) -> u16 {
     match wire {
         EngineWire::MySql => MYSQL_FAMILY_PORT,
         EngineWire::Postgres => POSTGRESQL_FAMILY_PORT,
+        EngineWire::Tds => SQLSERVER_FAMILY_PORT,
     }
 }
 
@@ -130,6 +132,9 @@ const MYSQL_FAMILY_PORT: u16 = 3306;
 /// The same member for the other family this emulator speaks the wire of: "Default: … RDS for
 /// PostgreSQL — 5432".
 const POSTGRESQL_FAMILY_PORT: u16 = 5432;
+
+/// And for the SQL Server engines: "Default: … RDS for SQL Server — 1433".
+const SQLSERVER_FAMILY_PORT: u16 = 1433;
 
 /// One DB proxy's endpoint: the live listener and the handle that severs its sessions.
 ///

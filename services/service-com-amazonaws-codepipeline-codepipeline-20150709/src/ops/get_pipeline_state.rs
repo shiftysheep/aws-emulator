@@ -212,10 +212,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_default();
 
         // The deep links a reported action carries are the action type's own templates
-        // resolved for the Region the state is read in: the console substitution point they
-        // carry names the AWS management console of that Region's partition, which is the
-        // console the deep link opens in, never the address this request was served on.
+        // resolved for this read: the Region substitution point they carry names the Region
+        // the state is read in, and the console substitution point — the one point whose
+        // authority this service composes rather than reports — resolves to the endpoint this
+        // request reached the emulator at, the one address a follower of the link can dial.
         let region = crate::state::request_region(&ctx.parts().headers);
+        let origin = crate::state::announced_origin(ctx);
 
         Ok(GetPipelineStateOutput {
             pipeline_name: Some(pipeline.declaration.name.clone()),
@@ -231,6 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
                 &region,
+                &origin,
             )),
             created: Some(crate::state::to_date_time(pipeline.created)),
             updated: Some(crate::state::to_date_time(pipeline.updated)),

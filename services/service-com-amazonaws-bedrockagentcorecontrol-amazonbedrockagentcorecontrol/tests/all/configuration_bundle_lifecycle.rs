@@ -382,14 +382,15 @@ async fn a_configuration_bundle_is_created_and_its_initial_version_reads_back() 
             "case {case:?}: a read does not change what the next read reports, got {again}"
         );
 
-        // A branch this bundle holds no commit on has no version to report, including
-        // the default branch for a row that committed elsewhere.
+        // A branch this bundle holds no commit on has no version to report. A read with no
+        // branch at all names none, so it resolves the bundle's own newest version whatever
+        // branch it sits on, and is NOT a miss.
         let empty_branch = if branch == DEFAULT_BRANCH {
-            Some("no/such-branch")
+            "no/such-branch"
         } else {
-            None
+            DEFAULT_BRANCH
         };
-        let (status, missing) = get_bundle(&router, &bundle_id, empty_branch).await;
+        let (status, missing) = get_bundle(&router, &bundle_id, Some(empty_branch)).await;
         assert_eq!(
             status, 404,
             "case {case:?}: expected HTTP 404 for a branch holding no version, got {status} \
@@ -400,6 +401,13 @@ async fn a_configuration_bundle_is_created_and_its_initial_version_reads_back() 
             "ResourceNotFoundException",
             "case {case:?}: expected ResourceNotFoundException, got {} ({missing})",
             error_code(&missing)
+        );
+        let (status, newest) = get_bundle(&router, &bundle_id, None).await;
+        assert_eq!(
+            (status, text(&newest, "versionId")),
+            (200, version_id.clone()),
+            "case {case:?}: a read naming no branch reports the bundle's newest version, got \
+             {status} ({newest})"
         );
     }
 }
@@ -482,10 +490,12 @@ async fn create_configuration_bundle_refuses_a_held_name_and_replays_one_token()
         );
     }
 
-    // (case, the replayed body)
-    let replays: [(&str, Value); 2] = [
-        ("the same request again", body.clone()),
+    // (case, the body sent again, the status it is answered with)
+    let replays: [(&str, Value, u16); 2] = [
+        ("the same request again", body.clone(), 201),
         (
+            // One token stands for ONE request: presented with other members it asks for a
+            // bundle this service never created under it, which is refused.
             "the same token with other members changed",
             json!({
                 "bundleName": "taken",
@@ -493,15 +503,19 @@ async fn create_configuration_bundle_refuses_a_held_name_and_replays_one_token()
                 "description": "changed",
                 "clientToken": token,
             }),
+            409,
         ),
     ];
 
-    for (case, replayed) in replays {
+    for (case, replayed, expected) in replays {
         let (status, answered) = create_bundle(&router, &replayed).await;
         assert_eq!(
-            status, 201,
-            "case {case:?}: a replayed token is not an error, got {status} ({answered})"
+            status, expected,
+            "case {case:?}: expected HTTP {expected}, got {status} ({answered})"
         );
+        if expected != 201 {
+            continue;
+        }
         assert_eq!(
             text(&answered, "bundleId"),
             text(&first, "bundleId"),

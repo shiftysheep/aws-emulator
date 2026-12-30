@@ -2006,6 +2006,7 @@ use crate::ops::types::{
     INSTANCE_TYPE_VALUES, Image,
     ImageCriterion, ImportSnapshotTask, Instance, InstanceApplicationStatus, InstanceStorageInfo,
     InstanceTypeInfo,
+    ConnectionTrackingConfiguration, ConnectionTrackingSpecificationRequest,
     ConnectionTrackingSpecificationResponse, InstanceIpv4Prefix, InstanceIpv6Address,
     InstanceIpv6Prefix, InstanceNetworkInterface, InstanceNetworkInterfaceAttachment,
     InstancePrivateIpAddress,
@@ -2131,6 +2132,20 @@ pub use image_launch_permissions::*;
 // them as `crate::state::<item>` like every other primitive of this module.
 mod ena_queues;
 pub use ena_queues::*;
+
+// The CONNECTION TRACKING configuration a network interface carries: the documented range of
+// each idle timeout and the one reading of a requested specification, shared by the create that
+// stores one and the modify that writes one. Re-exported, so a handler reaches them as
+// `crate::state::<item>` like every other primitive of this module.
+mod connection_tracking;
+pub use connection_tracking::*;
+
+// ENA EXPRESS on a network interface attachment: the configuration an attach or a modify asks
+// for as the attachment then reports it, and the refusal an interface nothing holds earns, in a
+// module of its own. Re-exported, so a handler reaches them as `crate::state::<item>` like every
+// other primitive of this module.
+mod ena_express;
+pub use ena_express::*;
 
 // The Recycle Bin an EBS snapshot waits in between its deletion and its permanent deletion,
 // and every rule that moves one in or out of it, in a module of its own.
@@ -2483,6 +2498,13 @@ pub use lambda_functions::*;
 /// other primitive here.
 pub mod vm_import_service_role;
 pub use vm_import_service_role::*;
+
+/// How large the disk image a VM Import task reads IS: the object that disk lives in is Amazon
+/// S3's resource, so this ASKS that service over the emulator's in-process callback rather than
+/// taking the caller's word for the size. In a module of its own, re-exported so a handler
+/// reaches it as `crate::state::<item>` like every other primitive here.
+pub mod imported_disk_images;
+pub use imported_disk_images::*;
 
 /// The resource groups a Capacity Reservation has been added to, as
 /// `GetGroupsForCapacityReservation` reports them: a resource group is Resource Groups'

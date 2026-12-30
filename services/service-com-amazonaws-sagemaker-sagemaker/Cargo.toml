@@ -96,6 +96,37 @@ shell-words = "1.1"
 # image-reference grammar's own expression rather than a hand-rolled walk over its characters
 # (`state::container_image`).
 regex = "1.13"
+# The TEMPLATE ENGINE a worker UI template is rendered by: the UI template this service takes is
+# "the Liquid template for the worker user interface" (`CreateHumanTaskUi$UiTemplate`), so
+# `RenderUiTemplate` renders it with a maintained engine of that family rather than with a
+# hand-written subset of a template language (`state::ui_template`, whose `engine` submodule
+# holds the substrate and every bound). The Liquid implementation for Rust is not usable here:
+# its core crate depends on `anymap2`, which carries an unmaintained-crate advisory
+# (RUSTSEC-2026-0319) in every released line of it, so this engine is the maintained one with a
+# dependency closure that carries none.
+#
+# Capability class: an EXECUTION SUBSTRATE — it evaluates caller-supplied template text — so what
+# it re-opens is answered here, in `state/ui_template/engine.rs` and by that module's own tests.
+# It is driven with its BUILTINS OFF (`default-features = false`), and without its `macros` and
+# `multi_template` features, so the engine itself offers a template NO filter, function, test,
+# loader, `{% include %}`, `{% extends %}` or `{% macro %}` at all: the whole callable surface is
+# the worker-UI filters this crate registers, each of which answers from the request or from
+# this service's own store and caps the string it returns AS IT IS WRITTEN. The engine opens no
+# socket, no process and no host library, reads no environment variable and no file, compiles no
+# C and brings no build-time code; its enabled features are only `fuel`, the per-instruction
+# step budget one render is given, `std_collections`, which is how the task the request carried
+# is handed to it as values, and `unstable_machinery`, which is how a template is read with the
+# ENGINE'S OWN tokenizer to refuse the one class of construct no bound of ours could cap — the
+# statements and operators that BUILD or CAPTURE a value, whose size the engine offers no seam to
+# limit (`state::ui_template::engine::builds_a_value`). The version is pinned exactly because that
+# tokenizer is the engine's internal surface. Every other bound — the recursion limit, the
+# content cap, the wall clock, the count of concurrent renders and the caller's wait — lives in
+# host code no template can reach (`state::ui_template::engine`). The 2.x line is the one pinned
+# because the render these bounds need is the one that STREAMS into a sink the host owns
+# (`Template::render_to_write`), which lets the content cap and the wall clock stop a render as
+# it fills rather than after it has already built the whole answer in memory; the 3.x line
+# answers only with a `String` it has finished building. No advisory is recorded against it.
+minijinja = { version = "=2.13.0", default-features = false, features = ["fuel", "unstable_machinery", "std_collections"] }
 # The model card PDF a `CreateModelCardExportJob` writes under its `S3OutputPath`: the
 # document is laid out by the maintained PDF writer rather than by hand, so the object the
 # export leaves in Amazon S3 is a file a PDF reader opens.

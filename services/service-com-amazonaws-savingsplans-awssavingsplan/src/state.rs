@@ -12,7 +12,7 @@
 //! * the **idempotency** record, so a replayed `clientToken` answers with the plan
 //!   the first call created instead of creating a second one.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -567,11 +567,14 @@ pub fn paginate<T: Clone>(
 /// One window of a LAZILY walked result: the page of `items` at `offset`, plus
 /// whether the walk still has something past that page.
 ///
-/// The single home of the page-window idiom every catalog walk in this crate
-/// needs. The walk is advanced exactly one item past the page: that item is what
-/// says more remains, and it is dropped without being reported, so one request
-/// only ever costs the page it asked for. `items` must therefore be the walk
-/// BEFORE any per-row projection, so a row outside the page is never built.
+/// The single home of the page-window idiom a walk that reports "more remains"
+/// needs — a plan's rate card, whose cursor comes back only while rows remain
+/// past the page (a catalog SEARCH mints its own cursor instead, see
+/// [`search_page`]). The walk is advanced exactly one item past the page: that
+/// item is what says more remains, and it is dropped without being reported, so
+/// one request only ever costs the page it asked for. `items` must therefore be
+/// the walk BEFORE any per-row projection, so a row outside the page is never
+/// built.
 pub fn page_window<T>(
     items: impl Iterator<Item = T>,
     offset: usize,
@@ -586,30 +589,32 @@ pub fn page_window<T>(
     (window, more_remain)
 }
 
-/// One page of a SEARCH over a catalog this service owns: the window
-/// [`page_window`] serves, plus the cursor that answer carries.
+/// One page of a SEARCH over a catalog this service owns: the matches at
+/// `offset`, plus the cursor that answer carries.
 ///
-/// The cursor rule, in one place for every such search: an answer carries a
-/// cursor only while matches remain PAST the page it served, so the answer that
-/// exhausts the matches carries no continuation — which is what `nextToken`
-/// being "null when there are no more results to return" says. A page that
-/// already held every match therefore ends the walk, whether or not it was the
-/// first answer, so the standard paginator stops on it instead of issuing an
-/// extra call per search against a cursor that cannot advance.
+/// The cursor rule, in one place for every such search: a search mints its
+/// continuation from the page it SERVED, not from a look past that page — an
+/// answer whose page came back FULL (it held as many matches as the size asked
+/// for) carries the cursor to resume at, and only an answer whose page came
+/// back SHORT of that size reports no continuation, which is what `nextToken`
+/// being "null when there are no more results to return" says of the answer
+/// that cannot be followed. A walk therefore ends on the first short page: a
+/// result set the page size divides exactly is followed by one empty, final
+/// answer, and a search that filled its page is always resumable.
 pub fn search_page<T>(
     items: impl Iterator<Item = T>,
     offset: usize,
     page_size: usize,
 ) -> (Vec<T>, Option<usize>) {
-    let (page, more_remain) = page_window(items, offset, page_size);
-    let reached = offset.saturating_add(page.len());
-    let next = more_remain.then_some(reached);
+    let page: Vec<T> = items.skip(offset).take(page_size).collect();
+    let filled = page_size > 0 && page.len() == page_size;
+    let next = filled.then(|| offset.saturating_add(page.len()));
     (page, next)
 }
 
 /// The `nextToken` a catalog search's answer reports for the cursor
 /// [`search_page`] handed back: the token that resumes the walk at `next`, or
-/// the EMPTY token when the page served exhausted the matches.
+/// the EMPTY token when the page served came back short of the size asked for.
 ///
 /// One spelling of "no continuation" for every search of this service's
 /// catalogs, which is how the recorded answers spell it: the member is present
@@ -2319,6 +2324,32 @@ pub const MAX_RETURNS_PER_CALENDAR_MONTH: usize = 10;
 /// handful of very large returns is bounded as well as a crowd of small ones.
 pub const MAX_RETURNED_COMMITMENT_UNITS_PER_CALENDAR_MONTH: i128 = 1000 * AMOUNT_SCALE;
 
+/// The most replay records this store keeps, one per `<operation>`/`clientToken`
+/// pair.
+///
+/// A ceiling of the same kind as [`MAX_PLANS_PER_ACCOUNT`], and for the same
+/// reason: a `clientToken` is caller-supplied text, so a caller that sends a
+/// fresh one per call would otherwise grow this map for the life of the process.
+/// The OLDEST record is dropped once a new one would exceed the ceiling, so the
+/// store's memory is constant while every token of every plan the account may
+/// hold stays remembered — an account holds at most [`MAX_PLANS_PER_ACCOUNT`]
+/// plans, and a plan carries at most one purchase and one return record.
+pub const MAX_IDEMPOTENCY_RECORDS: usize = 2 * MAX_PLANS_PER_ACCOUNT;
+
+/// The key a replay record is held under: the digest of the operation and the
+/// `clientToken` it was sent with.
+///
+/// Digested rather than stored as sent, so one record is a fixed number of bytes
+/// whatever a caller spells its token as (`ClientToken` carries no modelled
+/// length), and no caller text is kept in the store to be read back. The
+/// operation's own length goes in front of the pair, so a token carrying the `/`
+/// separator cannot be read as a record of another operation.
+fn idempotency_key(operation: &str, client_token: &str) -> String {
+    hex::encode(Sha256::digest(
+        format!("{}:{operation}/{client_token}", operation.len()).as_bytes(),
+    ))
+}
+
 /// The calendar month `millis` falls in, as `YYYY-MM`.
 ///
 /// Taken from [`format_millis`], so a month is the UTC calendar month — the same
@@ -2347,9 +2378,14 @@ pub struct ComAmazonawsSavingsplansAwssavingsplanState {
     plan_index: HashMap<String, usize>,
     /// `savingsPlanArn` -> index into `plans`.
     arn_index: HashMap<String, usize>,
-    /// `<operation>/<clientToken>` -> the request that token's first call
-    /// carried (its [`fingerprint`]) and the `savingsPlanId` it resolved to.
+    /// The digest of `<operation>/<clientToken>`
+    /// ([`idempotency_key`]) -> the request that token's first call carried (its
+    /// [`fingerprint`]) and the `savingsPlanId` it resolved to.
     idempotency: HashMap<String, (String, String)>,
+    /// The keys of `idempotency` in the order they were first recorded, oldest
+    /// first: the eviction order that keeps the map inside
+    /// [`MAX_IDEMPOTENCY_RECORDS`].
+    idempotency_order: VecDeque<String>,
     /// This store's id seed, and how many ids it has minted: see [`mint_id`].
     id_seed: u128,
     minted_ids: u64,
@@ -2367,6 +2403,7 @@ impl Default for ComAmazonawsSavingsplansAwssavingsplanState {
             plan_index: HashMap::new(),
             arn_index: HashMap::new(),
             idempotency: HashMap::new(),
+            idempotency_order: VecDeque::new(),
             id_seed: seed,
         }
     }
@@ -2503,13 +2540,17 @@ impl ComAmazonawsSavingsplansAwssavingsplanState {
     /// `(fingerprint, savingsPlanId)`.
     pub fn idempotent(&self, operation: &str, client_token: &str) -> Option<(&str, &str)> {
         self.idempotency
-            .get(&format!("{operation}/{client_token}"))
+            .get(&idempotency_key(operation, client_token))
             .map(|(fingerprint, id)| (fingerprint.as_str(), id.as_str()))
     }
 
     /// Remember the request this `clientToken` carried and the plan it resolved
     /// to, so a replay of the SAME request answers with that plan and a replay
     /// of a different one can be refused.
+    ///
+    /// The record store is BOUNDED ([`MAX_IDEMPOTENCY_RECORDS`]): recording one
+    /// more than it holds drops the oldest record, so a caller that sends a
+    /// fresh token per call cannot grow this store for the life of the process.
     pub fn remember_idempotent(
         &mut self,
         operation: &str,
@@ -2517,10 +2558,28 @@ impl ComAmazonawsSavingsplansAwssavingsplanState {
         fingerprint: &str,
         savings_plan_id: &str,
     ) {
-        self.idempotency.insert(
-            format!("{operation}/{client_token}"),
-            (fingerprint.to_string(), savings_plan_id.to_string()),
-        );
+        let key = idempotency_key(operation, client_token);
+        let known = self
+            .idempotency
+            .insert(
+                key.clone(),
+                (fingerprint.to_string(), savings_plan_id.to_string()),
+            )
+            .is_some();
+        if !known {
+            self.idempotency_order.push_back(key);
+        }
+        while self.idempotency_order.len() > MAX_IDEMPOTENCY_RECORDS {
+            if let Some(oldest) = self.idempotency_order.pop_front() {
+                self.idempotency.remove(&oldest);
+            }
+        }
+    }
+
+    /// How many replay records this store holds, which is never more than
+    /// [`MAX_IDEMPOTENCY_RECORDS`].
+    pub fn idempotency_records(&self) -> usize {
+        self.idempotency.len()
     }
 
     /// Apply every state transition the clock already owes at `now_millis`.

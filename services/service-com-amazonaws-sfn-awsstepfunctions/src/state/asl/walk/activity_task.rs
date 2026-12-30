@@ -308,6 +308,9 @@ impl Interpreter<'_> {
                             // contributed by the states that enclose it, as the walk
                             // leaves each of them ([`Interpreter::run_branches`]).
                             frames: Vec::new(),
+                            // And the scope this state reads when the reply carries the
+                            // execution on ([`ScheduledActivity::variables`]).
+                            variables: self.variables.clone(),
                         });
                         return Ok(StateStep {
                             value: input,
@@ -355,6 +358,9 @@ impl Interpreter<'_> {
             // states that enclose it, as the walk leaves each of them
             // ([`Interpreter::run_branches`]).
             frames: Vec::new(),
+            // And the scope this state reads when the reply carries the execution on
+            // ([`ScheduledActivity::variables`]).
+            variables: self.variables.clone(),
         };
         // Which execution waits at it: the CHILD workflow execution, for a task a
         // Distributed Map's item scheduled — the item's states are that child's, so the

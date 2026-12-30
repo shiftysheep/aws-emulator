@@ -727,8 +727,8 @@ async fn a_duplicate_name_is_refused_with_the_name_the_request_carried() {
 }
 
 /// A `clientToken` replayed against `CreateBrowser` answers with the browser it first
-/// produced, and an id naming no browser is the modelled 404 on both the read and the
-/// delete.
+/// produced, the SAME token presented with other members is the modelled conflict, and an
+/// id naming no browser is the modelled 404 on both the read and the delete.
 #[tokio::test]
 async fn a_replayed_client_token_mints_one_browser_and_an_unknown_id_is_not_found() {
     let router = router();
@@ -745,10 +745,12 @@ async fn a_replayed_client_token_mints_one_browser_and_an_unknown_id_is_not_foun
         "the first create succeeds, got {status} ({first})"
     );
 
-    // (case, the replayed body)
-    let rows: [(&str, Value); 2] = [
-        ("the same request again", body.clone()),
+    // (case, the body sent again, the status it is answered with)
+    let rows: [(&str, Value, u16); 2] = [
+        ("the same request again", body.clone(), 202),
         (
+            // One token stands for ONE request: presented with other members it asks for a
+            // browser this service never created under it, which is refused.
             "the same token with other members changed",
             json!({
                 "name": "onceBrowser",
@@ -756,21 +758,24 @@ async fn a_replayed_client_token_mints_one_browser_and_an_unknown_id_is_not_foun
                 "description": "changed",
                 "networkConfiguration": {"networkMode": "PUBLIC"}
             }),
+            409,
         ),
     ];
 
-    for (case, replayed) in rows {
+    for (case, replayed, expected) in rows {
         let (status, answered) = create_browser(&router, &replayed).await;
         assert_eq!(
-            status, 202,
-            "case {case:?}: a replayed token is not an error, got {status} ({answered})"
+            status, expected,
+            "case {case:?}: expected HTTP {expected}, got {status} ({answered})"
         );
-        assert_eq!(
-            text(&answered, "browserId"),
-            text(&first, "browserId"),
-            "case {case:?}: a replayed token answers with the first browser, got {}",
-            text(&answered, "browserId")
-        );
+        if expected == 202 {
+            assert_eq!(
+                text(&answered, "browserId"),
+                text(&first, "browserId"),
+                "case {case:?}: a replayed token answers with the first browser, got {}",
+                text(&answered, "browserId")
+            );
+        }
     }
 
     // A different token under the same name is a second create of a held name.

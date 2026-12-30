@@ -520,6 +520,63 @@
         }
       }
     },
+    "com.amazonaws.cognitoidentityprovider#RestorationDescriptionType": {
+      "type": "structure",
+      "members": {
+        "RestoreId": { "target": "com.amazonaws.cognitoidentityprovider#RestoreIdType" },
+        "RestoreStatus": { "target": "com.amazonaws.cognitoidentityprovider#RestoreStatusType" },
+        "RestoreTimestamp": { "target": "com.amazonaws.cognitoidentityprovider#DateType" },
+        "TriggerTimestamp": { "target": "com.amazonaws.cognitoidentityprovider#DateType" }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#RestoreIdType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 36, "max": 36 },
+        "smithy.api#pattern": "^[0-9a-f]{8}\\b-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-\\b[0-9a-f]{12}$"
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#RestoreStatusType": {
+      "type": "enum",
+      "members": {
+        "PREVIEW_GENERATING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PREVIEW_GENERATING" }
+        },
+        "PREVIEW_GENERATED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PREVIEW_GENERATED" }
+        },
+        "PREVIEW_CANCELLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PREVIEW_CANCELLED" }
+        },
+        "PREVIEW_GENERATION_FAILED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PREVIEW_GENERATION_FAILED" }
+        },
+        "PREVIEW_EXPIRED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PREVIEW_EXPIRED" }
+        },
+        "RESTORING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RESTORING" }
+        },
+        "RESTORE_COMPLETED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RESTORE_COMPLETED" }
+        },
+        "TEMPORARY_INTERNAL_ERROR_SEE_SUPPORT_CASE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TEMPORARY_INTERNAL_ERROR_SEE_SUPPORT_CASE" }
+        },
+        "AWS_ABORTED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AWS_ABORTED" }
+        }
+      }
+    },
     "com.amazonaws.cognitoidentityprovider#TokenValidityUnitsType": {
       "type": "structure"
     },

@@ -603,8 +603,9 @@ type PassRoleRow = (&'static str, String, Option<(u16, &'static str, String)>);
 /// `NotAuthorizedException` naming the value the request supplied. Either way the pool keeps
 /// the configuration it had.
 ///
-/// The rows span both places a configuration names a role — the `Roles` map and a mapping
-/// rule's `RoleARN` — and the ways a value can fail to name one of this account's roles.
+/// The rows span the ways a value can fail to name one of this account's roles. Only the
+/// `Roles` map is authorized this way: a mapping RULE's `RoleARN` is held to its member's own
+/// constraints alone, which the test below pins.
 #[tokio::test]
 async fn a_role_the_account_does_not_own_is_refused_as_a_pass_role() {
     let emulator = Emulator::new();
@@ -681,35 +682,13 @@ async fn a_role_the_account_does_not_own_is_refused_as_a_pass_role() {
     ];
 
     for (case, role_arn, refusal) in rows {
-        // The same value in both places a configuration names a role.
-        let requests = [
-            (
-                "Roles",
-                json!({
-                    "IdentityPoolId": &identity_pool_id,
-                    "Roles": {"authenticated": &role_arn},
-                }),
-            ),
-            (
-                "a mapping rule's RoleARN",
-                json!({
-                    "IdentityPoolId": &identity_pool_id,
-                    "Roles": {"authenticated": own("pool-auth")},
-                    "RoleMappings": {
-                        "accounts.google.com": {
-                            "Type": "Rules",
-                            "AmbiguousRoleResolution": "Deny",
-                            "RulesConfiguration": {"Rules": [{
-                                "Claim": "isAdmin",
-                                "MatchType": "Equals",
-                                "Value": "yes",
-                                "RoleARN": &role_arn,
-                            }]},
-                        },
-                    },
-                }),
-            ),
-        ];
+        let requests = [(
+            "Roles",
+            json!({
+                "IdentityPoolId": &identity_pool_id,
+                "Roles": {"authenticated": &role_arn},
+            }),
+        )];
 
         for (member_named, request) in requests {
             let (status, body) = emulator.call("SetIdentityPoolRoles", &request).await;
@@ -733,6 +712,106 @@ async fn a_role_the_account_does_not_own_is_refused_as_a_pass_role() {
                 "case {case:?} at {member_named}: expected {expected_message:?}, got {body}"
             );
         }
+    }
+}
+
+/// RULE: a role a mapping RULE resolves to is NOT a role the pool is being passed — the pass
+/// is of the roles the pool is configured WITH (`Roles`) — so a rule's `RoleARN` is held to
+/// its member's own constraints alone (`ARNString` bounds the length to 20..2048 and states no
+/// `@pattern`, `smithy_query(query="shape",shape="MappingRule,ARNString")`): the
+/// configuration is STORED and reads back as submitted, whatever the value names. The role is
+/// resolved when an exchange actually maps to it, which is where a value naming no role of
+/// this account is refused.
+///
+/// The rows span what the rule generalises over: a value at each end of the member's own
+/// length window, a well-formed role ARN of ANOTHER account, a value that is no ARN at all,
+/// an ARN of another vendor and an IAM ARN naming another entity type — every class the
+/// `Roles` map above refuses.
+#[tokio::test]
+async fn a_mapping_rules_role_arn_is_stored_whatever_role_it_names() {
+    /// `MappingRule$RoleARN`'s modelled `@length` window
+    /// (`smithy_query(query="shape",shape="ARNString")`).
+    const ARN_MIN: usize = 20;
+    const ARN_MAX: usize = 2_048;
+
+    let emulator = Emulator::new();
+    let identity_pool_id = emulator
+        .pool_with_providers("rule-role-pool", false, &["accounts.google.com"])
+        .await;
+    let own_role = format!(
+        "arn:aws:iam::{}:role/pool-auth",
+        engine::emulator_account_id()
+    );
+
+    let rows: Vec<(&str, String)> = vec![
+        ("a role of this account", own_role.clone()),
+        (
+            "another account's role",
+            "arn:aws:iam::123456789012:role/pool-auth".to_string(),
+        ),
+        (
+            "an IAM user of this account",
+            format!("arn:aws:iam::{}:user/alice", engine::emulator_account_id()),
+        ),
+        (
+            "another service's resource",
+            "arn:aws:s3:::a-bucket-named-like-this".to_string(),
+        ),
+        (
+            "a value at the member's length floor",
+            "a".repeat(ARN_MIN),
+        ),
+        (
+            "a value at the member's length ceiling",
+            format!(
+                "arn:aws:iam::{}:role/{}",
+                engine::emulator_account_id(),
+                "r".repeat(ARN_MAX - 32)
+            ),
+        ),
+    ];
+
+    for (case, role_arn) in rows {
+        let request = json!({
+            "IdentityPoolId": &identity_pool_id,
+            "Roles": {"authenticated": &own_role},
+            "RoleMappings": {
+                "accounts.google.com": {
+                    "Type": "Rules",
+                    "AmbiguousRoleResolution": "Deny",
+                    "RulesConfiguration": {"Rules": [{
+                        "Claim": "isAdmin",
+                        "MatchType": "Equals",
+                        "Value": "yes",
+                        "RoleARN": &role_arn,
+                    }]},
+                },
+            },
+        });
+        let (status, body) = emulator.call("SetIdentityPoolRoles", &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the configuration to be stored, got {status} with {body}"
+        );
+        let (read_status, read) = emulator
+            .call(
+                "GetIdentityPoolRoles",
+                &json!({"IdentityPoolId": &identity_pool_id}),
+            )
+            .await;
+        assert_eq!(
+            read_status, 200,
+            "case {case:?}: expected the configuration to read back, got {read_status} \
+             with {read}"
+        );
+        let stored = read["RoleMappings"]["accounts.google.com"]["RulesConfiguration"]["Rules"]
+            [0]["RoleARN"]
+            .as_str();
+        assert_eq!(
+            stored,
+            Some(role_arn.as_str()),
+            "case {case:?}: expected the rule's RoleARN to read back as submitted, got {read}"
+        );
     }
 }
 

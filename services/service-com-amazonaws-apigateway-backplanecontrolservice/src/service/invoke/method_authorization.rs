@@ -90,7 +90,7 @@ pub(super) fn authorization_refusal<Eng: Send + Sync + 'static>(
         return if carries_sigv4_credential(req) {
             Authorized::Published(Publication::default())
         } else {
-            Authorized::Refused(MISSING_AUTHENTICATION_TOKEN)
+            Authorized::Refused(MISSING_AUTHENTICATION_CREDENTIAL)
         };
     }
     if !AUTHORIZATION_BY_AUTHORIZER.contains(&authorization_type) {

@@ -120,10 +120,7 @@ fn describe_nodegroup(
 
 #[test]
 fn a_managed_node_group_reports_the_auto_scaling_group_that_really_backs_it() {
-    std::thread::Builder::new()
-        .name("eks-nodegroup-capacity".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-nodegroup-capacity", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -349,10 +346,7 @@ fn a_managed_node_group_reports_the_auto_scaling_group_that_really_backs_it() {
                      released, got {after}"
                 );
             }
-        })
-        .expect("spawn the eks nodegroup-capacity thread")
-        .join()
-        .expect("the eks nodegroup-capacity thread");
+    });
 }
 
 /// One case of the capacity-type suite below: a node group to create and the two
@@ -380,10 +374,7 @@ const IDLE_SCALING_CONFIG: (i32, i32, i32) = (0, 1, 0);
 
 #[test]
 fn a_managed_node_groups_auto_scaling_group_is_configured_from_its_capacity_type() {
-    std::thread::Builder::new()
-        .name("eks-nodegroup-capacity-type".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-nodegroup-capacity-type", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -609,18 +600,12 @@ fn a_managed_node_groups_auto_scaling_group_is_configured_from_its_capacity_type
                      node group declares, got {policy}"
                 );
             }
-        })
-        .expect("spawn the eks nodegroup-capacity-type thread")
-        .join()
-        .expect("the eks nodegroup-capacity-type thread");
+    });
 }
 
 #[test]
 fn a_fargate_profile_is_accepted_only_in_subnets_with_no_route_to_an_internet_gateway() {
-    std::thread::Builder::new()
-        .name("eks-fargate-private-subnets".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-fargate-private-subnets", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -844,8 +829,5 @@ fn a_fargate_profile_is_accepted_only_in_subnets_with_no_route_to_an_internet_ga
                     }
                 }
             }
-        })
-        .expect("spawn the eks fargate-private-subnets thread")
-        .join()
-        .expect("the eks fargate-private-subnets thread");
+    });
 }

@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHETHER THE REGION A REQUEST REACHED HOLDS THE POOL IT NAMES, asked in front of
-//! every operation of this endpoint that names one.
+//! WHAT THE STORED USER POOL A REQUEST NAMES DECIDES ABOUT IT, asked in front of
+//! every operation of this endpoint that names one: whether the Region the
+//! request reached holds that pool, and whether the pool accepts the WRITE this
+//! call would make ([`super::recovery_write_pause`]).
+//!
+//! Two questions, one gate and one hold of the state lock, because both are
+//! answered off the SAME stored pool: a second wrapper would resolve the same
+//! record again for every request of this service, and a Region that does not
+//! hold the pool holds no recovery of it to pause anything either, so the order
+//! between them is fixed rather than a composition of layers.
+//!
+//! The Region question itself:
 //!
 //! A user pool is a REGIONAL resource: it lives in the Region it was created in,
 //! which holds its primary replica, and reaches another Region only as a replica of
@@ -29,6 +39,8 @@
 //! administrator operations" (`UserPoolReplicaType.Role`), and which operations
 //! those are is a per-operation reading
 //! ([`crate::state::UserPool::region_withholds_pool_write`]).
+
+use service_common::audited_operation::CallKind;
 
 use super::*;
 
@@ -80,44 +92,45 @@ const REGION_JUDGED_BY_THE_OPERATION: [&str; 4] = [
     "ListUserPoolReplicas",
 ];
 
-/// One modelled operation, served only where the Region the request reached HOLDS
-/// the user pool the request names (see the module docs).
-pub(super) struct InTheReachedRegion<Eng> {
+/// One modelled operation, served only where the stored pool the request names
+/// serves it: in the Region the request reached, and with that pool's writes not
+/// paused for a point-in-time recovery (see the module docs).
+pub(super) struct AsTheAddressedPoolStands<Eng> {
     /// The operation shape name, which is both this entry's routing key and what
-    /// says whether this gate decides the operation at all
-    /// ([`REGION_JUDGED_BY_THE_OPERATION`]).
+    /// says whether each question is asked of the operation at all
+    /// ([`REGION_JUDGED_BY_THE_OPERATION`],
+    /// [`super::recovery_write_pause::withheld_while_paused`]).
     name: &'static str,
-    /// The shared engine, so the pool's own Region and its replicas are read from
-    /// the one store this service keeps them in.
+    /// Whether the call CHANGES the account's resources, as this service's table
+    /// states it per operation: a write is what a paused pool withholds.
+    kind: CallKind,
+    /// The shared engine, so the pool's own Region, its replicas and its
+    /// recoveries are read from the one store this service keeps them in.
     engine: Arc<Eng>,
-    /// The operation this one wraps, served for every request whose Region holds the
-    /// pool it names.
+    /// The operation this one wraps, served for every request the addressed pool
+    /// serves.
     operation: Box<dyn ErasedOperation>,
 }
 
-impl<Eng> InTheReachedRegion<Eng> {
-    /// Put `operation`, already constructed from the shared engine, behind the
-    /// Region question.
+impl<Eng> AsTheAddressedPoolStands<Eng> {
+    /// Put `operation`, already constructed from the shared engine, behind what
+    /// the addressed pool decides.
     pub(super) fn new(
         name: &'static str,
+        kind: CallKind,
         engine: Arc<Eng>,
         operation: Box<dyn ErasedOperation>,
     ) -> Self {
         Self {
             name,
+            kind,
             engine,
             operation,
         }
     }
-
-    /// Whether this gate decides the wrapped operation at all
-    /// ([`REGION_JUDGED_BY_THE_OPERATION`]).
-    fn decides(&self) -> bool {
-        !REGION_JUDGED_BY_THE_OPERATION.contains(&self.name)
-    }
 }
 
-impl<Eng: Send + Sync + 'static> ErasedOperation for InTheReachedRegion<Eng> {
+impl<Eng: Send + Sync + 'static> ErasedOperation for AsTheAddressedPoolStands<Eng> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -125,27 +138,20 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for InTheReachedRegion<Eng> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            if self.decides() {
-                if let Some(user_pool_id) =
-                    absent_pool_in_the_reached_region(&*self.engine, ctx, req)
-                {
-                    // The sentence is the ASKING OPERATION's own: a not-found refusal's
-                    // text belongs to the operation that answers it rather than to the
-                    // resource kind ([`absent_pool_sentence_of`]), so a pool absent
-                    // because of the Region is refused in the very words that operation
-                    // answers for a pool that exists nowhere.
-                    if let Some(refused) = refusal_answer(
-                        svc,
-                        req,
-                        Some((
-                            RESOURCE_NOT_FOUND_EXCEPTION,
-                            absent_pool_sentence_of(self.name, &user_pool_id),
-                        )),
-                        Vec::new(),
-                        &::std::collections::HashMap::new(),
-                    ) {
-                        return refused;
-                    }
+            // The sentence of a Region refusal is the ASKING OPERATION's own: a
+            // not-found refusal's text belongs to the operation that answers it
+            // rather than to the resource kind ([`absent_pool_sentence_of`]), so a
+            // pool absent because of the Region is refused in the very words that
+            // operation answers for a pool that exists nowhere.
+            if let Some(prose) = refusal_of_the_addressed_pool(&*self.engine, self, ctx, req) {
+                if let Some(refused) = refusal_answer(
+                    svc,
+                    req,
+                    Some(prose),
+                    Vec::new(),
+                    &::std::collections::HashMap::new(),
+                ) {
+                    return refused;
                 }
             }
             self.operation.run(svc, req, ctx).await
@@ -159,29 +165,44 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for InTheReachedRegion<Eng> {
     }
 }
 
-/// The `UserPoolId` of a request naming a pool the Region it reached does NOT hold.
+/// The refusal the STORED pool a request names owes it — the error class and the
+/// whole sentence — or `None` when that pool serves the call.
 ///
-/// `None` for every request this gate has nothing to say about: one naming no pool,
-/// one naming no Region, one naming a pool the Region does hold — and one naming a
-/// pool this emulator holds nowhere, which the operation answers itself.
+/// `None` for every request this gate has nothing to say about: one naming no
+/// pool, one naming a pool this emulator holds nowhere — which the operation
+/// answers itself — one the Region does hold and whose writes are not paused.
 ///
-/// A pure read: it resolves the pool and asks where it stands, and writes nothing.
-fn absent_pool_in_the_reached_region<Eng: Send + Sync + 'static>(
+/// Both questions are asked of the one record under one hold of the lock, and the
+/// Region's comes first: a Region that holds no replica of the pool holds no
+/// recovery of it either, so there is nothing there to be paused for.
+///
+/// A pure read: it resolves the pool and asks where it stands and what its stored
+/// recoveries owe, and writes nothing.
+fn refusal_of_the_addressed_pool<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    gate: &AsTheAddressedPoolStands<Eng>,
     ctx: &OperationContext<'_>,
     req: &RtRequest,
-) -> Option<String> {
-    // The Region the request NAMES — its credential scope, else the endpoint host
-    // it was addressed to. A request that names none says nothing about which
-    // Region it reached, so no answer is computed from a guessed one
-    // ([`crate::state::named_request_region`]).
-    let region = crate::state::named_request_region(ctx.parts())?;
+) -> Option<(&'static str, String)> {
     let user_pool_id = submitted_user_pool_id(req)?;
     let state = crate::state::service_state(engine)?;
     let now = ::std::time::SystemTime::now();
     let guard = state.lock();
     let pool = guard.pool(&user_pool_id)?;
-    (!pool.region_holds_pool(Some(&region), now)).then_some(user_pool_id)
+    // The Region the request NAMES — its credential scope, else the endpoint host
+    // it was addressed to. A request that names none says nothing about which
+    // Region it reached, so no answer is computed from a guessed one
+    // ([`crate::state::named_request_region`]).
+    let region = crate::state::named_request_region(ctx.parts());
+    let absent_here = !REGION_JUDGED_BY_THE_OPERATION.contains(&gate.name)
+        && region.is_some_and(|region| !pool.region_holds_pool(Some(&region), now));
+    if absent_here {
+        return Some((
+            RESOURCE_NOT_FOUND_EXCEPTION,
+            absent_pool_sentence_of(gate.name, &user_pool_id),
+        ));
+    }
+    super::recovery_write_pause::refusal_from(pool, gate.name, gate.kind, now)
 }
 
 /// The sentence the operation `name` words an unresolved user-pool lookup with, for the
@@ -211,6 +232,10 @@ fn absent_pool_sentence_of(name: &str, user_pool_id: &str) -> String {
 /// input is the JSON body. The member is named as the MODEL names it
 /// ([`super::USER_POOL_ID_MEMBER`]), which this file's parent already holds and
 /// checks against the model.
+///
+/// `pub(super)` is not needed beyond this module: the write pause asked beside the
+/// Region question is answered off the pool this one resolves, not off a second
+/// reading of the body ([`super::recovery_write_pause`]).
 fn submitted_user_pool_id(req: &RtRequest) -> Option<String> {
     let submitted: serde_json::Value = serde_json::from_slice(req.body().bytes()?).ok()?;
     submitted

@@ -55,8 +55,10 @@ struct Row {
     names_the_zone: bool,
 }
 
-/// The rows: two engines whose endpoint Amazon RDS publishes as a name, each with the zone
-/// named and left to the service.
+/// The rows: the engines whose endpoint Amazon RDS publishes as a NAME — the ones this
+/// emulator answers no data plane for — each with the zone named and left to the service. An
+/// engine whose wire this emulator serves publishes the ADDRESS of the socket it answers on
+/// and so no name at all, which is the sibling reading this register does not answer for.
 const ROWS: &[Row] = &[
     Row {
         case: "an Oracle instance, in the zone the create names",
@@ -65,9 +67,9 @@ const ROWS: &[Row] = &[
         names_the_zone: true,
     },
     Row {
-        case: "a SQL Server instance, with the zone left to the service",
-        identifier: "emu-vpcname-mssql-any",
-        engine: "sqlserver-ex",
+        case: "an Oracle enterprise instance, with the zone left to the service",
+        identifier: "emu-vpcname-ora-any",
+        engine: "oracle-ee",
         names_the_zone: false,
     },
     Row {

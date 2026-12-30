@@ -118,7 +118,15 @@
 //! that path and `override_operation` names [`dataset_download`]'s plane for it, so the
 //! emulator verifies the signature the announced URL carries before the file is served.
 
+//! ## This service's other edited seam: the idempotency token a repeat carries
+//!
+//! Every mutating operation binds `clientToken`, and a repeat of one token with DIFFERENT
+//! parameters is refused rather than applied — a judgement about the REQUEST, which the
+//! handler never sees as sent, so it is taken here for every operation at once.
+//! [`client_token`] states that rule.
+
 pub mod authorization;
+pub(crate) mod client_token;
 pub mod consent_portal;
 pub(crate) mod dataset_collection_reads;
 pub(crate) mod dataset_download;
@@ -678,10 +686,21 @@ where
             // below would make this future non-`Send`.
             let refused =
                 pre_handler::<O, Eng>(&*self.engine, svc.definition().protocol(), req, ctx);
-            if let Some(answered) = answered_before_handler(svc, req, refused) {
-                return answered;
-            }
-            self.operation.run(svc, req, ctx).await
+            // Everything after the read is compiled ONCE for this service rather than once
+            // per operation: it reads the operation only through the two facts it needs —
+            // its NAME and its input SCHEMA — and runs it through its erased form, which is
+            // what keeps 175 copies of this body out of every binary that links the service.
+            served(
+                &*self.engine,
+                &self.operation,
+                svc,
+                req,
+                ctx,
+                refused,
+                O::NAME,
+                O::INPUT_SCHEMA,
+            )
+            .await
         })
     }
 
@@ -690,6 +709,45 @@ where
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
     }
+}
+
+/// How this service answers a request once it has been read: the refusals [`pre_handler`]
+/// decided, then the idempotency token the request carries, then the operation itself.
+///
+/// The idempotency token is judged HERE, between the model's own refusals and the handler: a
+/// request the model refuses performed no mutation, so its token binds to nothing, and a
+/// repeat of one token with other parameters asks for a mutation this service never
+/// performed under it ([`client_token`]). A call this service ANSWERS records what its token
+/// now stands for.
+///
+/// Compiled once for the whole service, like [`decided_before_handler`]: `operation` is the
+/// erased form every operation of this service is already served through, and `name` and
+/// `input_schema` are the only facts about it any decision here needs.
+#[allow(clippy::too_many_arguments)]
+async fn served<'r, Eng: Send + Sync + 'static>(
+    engine: &'r Eng,
+    operation: &'r dyn ErasedOperation,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+    refused: Option<PreHandler>,
+    name: &'static str,
+    input_schema: &'static Schema,
+) -> RtResponse {
+    if let Some(answered) = answered_before_handler(svc, req, refused) {
+        return answered;
+    }
+    let tokened = client_token::tokened(req, input_schema);
+    if let Some(request) = &tokened {
+        if let Some(answered) = client_token::refusal(engine, name, request) {
+            return answered;
+        }
+    }
+    let answered = operation.run(svc, req, ctx).await;
+    if let Some(request) = &tokened {
+        client_token::remember(engine, name, request, answered.status().as_u16());
+    }
+    answered
 }
 
 /// This service, built for the one engine every crate that mounts it shares: compiled once

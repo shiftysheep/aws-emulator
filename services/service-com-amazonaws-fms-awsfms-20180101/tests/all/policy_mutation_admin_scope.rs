@@ -22,6 +22,12 @@
 //! `OUT_OF_ADMIN_SCOPE` and that its own creator could then neither edit nor
 //! delete.
 //!
+//! That is weighed against the policy the call WOULD STORE, so it holds of an
+//! edit as much as of a create: `PutPolicy` naming a `PolicyId` is refused the
+//! same way when the document it carries would rewrite a covered policy into one
+//! the scope does not cover, and the stored policy is left untouched and as
+//! manageable as it was.
+//!
 //! The rules are asserted over a TABLE, not over one request: the administrative
 //! scopes ([`crate::policy_status_derivation::scope_cases`] — all-enabled and
 //! listed forms of the policy-type and Region scopes, and each of them absent),
@@ -475,6 +481,173 @@ async fn the_scope_in_force_refuses_to_create_a_policy_it_does_not_cover() {
                 assert_eq!(
                     after, before,
                     "case {row:?}: a refused create must store no policy"
+                );
+            }
+        }
+    }
+}
+
+/// One row of the edit table: a stored policy, the type and resource type it was
+/// created with, and the ones the edit rewrites it to.
+struct EditRow {
+    row: String,
+    stored: Stored,
+    stored_type: &'static str,
+    stored_resource_type: &'static str,
+    target_type: &'static str,
+    target_resource_type: &'static str,
+}
+
+/// An edit is weighed against the policy it WOULD STORE, not only against the
+/// one the store already holds: `PutPolicy` naming a `PolicyId` is refused with
+/// the modelled `InvalidOperationException` whenever the policy the call would
+/// leave behind is one the scope in force does not cover, so an edit cannot mint
+/// the very policy the create branch refuses — one its own administrator could
+/// then neither edit nor delete.
+///
+/// The table is every (stored type → edited-to type) pair of [`POLICY_TYPES`]
+/// under every scope row, so what each row expects is computed from the rule
+/// rather than written down, and the pairs that change the type are rows the
+/// suite never had.
+#[tokio::test]
+async fn an_edit_cannot_carry_a_policy_out_of_the_scope_in_force() {
+    for case in scope_cases() {
+        let router = emulator_with_another_default_administrator().await;
+
+        // Every row's policy is created BEFORE the caller's own scope comes into
+        // force, so the STORED type is a dimension of the table rather than only
+        // the types that scope happens to cover.
+        let mut rows: Vec<EditRow> = Vec::new();
+        for &(stored_type, stored_resource_type) in POLICY_TYPES {
+            for &(target_type, target_resource_type) in POLICY_TYPES {
+                let row = format!("{}/{stored_type}-to-{target_type}", case.name);
+                let stored =
+                    create(&router, &row, stored_type, stored_resource_type, REGION).await;
+                rows.push(EditRow {
+                    row,
+                    stored,
+                    stored_type,
+                    stored_resource_type,
+                    target_type,
+                    target_resource_type,
+                });
+            }
+        }
+
+        put_admin_scope(&router, case.name, &case.scope).await;
+
+        for case_row in &rows {
+            let row = case_row.row.as_str();
+            let stored_in_scope =
+                expected_status(&case, case_row.stored_type, REGION) != OUT_OF_ADMIN_SCOPE;
+            let target_in_scope =
+                expected_status(&case, case_row.target_type, REGION) != OUT_OF_ADMIN_SCOPE;
+            let request = edit(
+                &case_row.stored,
+                case_row.target_type,
+                case_row.target_resource_type,
+                "renamed",
+            );
+            let (status, body) = call_in(&router, "PutPolicy", &request, REGION).await;
+
+            if stored_in_scope && target_in_scope {
+                // Both the policy the store holds and the one this call writes
+                // are the administrator's to manage, so the edit goes through.
+                assert_eq!(
+                    status, 200,
+                    "case {row:?}: expected an edit the scope covers to answer 200, got {status} \
+                     with {body}"
+                );
+                assert_eq!(
+                    body["Policy"]["SecurityServicePolicyData"]["Type"],
+                    json!(case_row.target_type),
+                    "case {row:?}: expected the edited type to be reported, got {}",
+                    body["Policy"]
+                );
+                assert_eq!(
+                    body["Policy"]["PolicyStatus"],
+                    json!("ACTIVE"),
+                    "case {row:?}: expected the edited policy to be reported ACTIVE, got {}",
+                    body["Policy"]
+                );
+                continue;
+            }
+
+            assert_eq!(
+                status, 400,
+                "case {row:?}: expected the edit to be refused with 400 because the policy it \
+                 would store is outside the scope in force, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                REFUSAL,
+                "case {row:?}: expected the refusal {REFUSAL}, got {body}"
+            );
+            if stored_in_scope {
+                // The stored policy is one the scope covers, so what was refused
+                // is the policy this call WOULD have written: the message names
+                // the administrator whose scope decided and the grant it
+                // withholds from that policy.
+                let message = error_message(&body);
+                assert!(
+                    message.contains(ACCOUNT),
+                    "case {row:?}: expected the refusal to name the administrator {ACCOUNT}, got \
+                     {message:?}"
+                );
+                let withheld = format!("the policy type {}", case_row.target_type);
+                assert!(
+                    message.contains(&withheld),
+                    "case {row:?}: expected the refusal to name {withheld:?}, got {message:?}"
+                );
+            }
+
+            // Nothing was written: the stored document, its type and its token
+            // are all exactly as they were, so no policy the caller can neither
+            // edit nor delete is left behind.
+            let after = read(&router, row, &case_row.stored.policy_id).await;
+            assert_eq!(
+                after["SecurityServicePolicyData"]["Type"],
+                json!(case_row.stored_type),
+                "case {row:?}: a refused edit must leave the stored type alone, got {after}"
+            );
+            assert_eq!(
+                after["PolicyName"],
+                json!(case_row.stored.policy_name),
+                "case {row:?}: a refused edit must leave the stored document alone, got {after}"
+            );
+            assert_eq!(
+                after["PolicyUpdateToken"],
+                json!(case_row.stored.update_token),
+                "case {row:?}: a refused edit must not rotate the PolicyUpdateToken, got {after}"
+            );
+
+            if stored_in_scope {
+                // And the policy is left exactly as manageable as it was: still
+                // reported in scope, and still taking the edit that keeps it
+                // there — the refusal is about the policy the call would have
+                // written, not about the one the store holds.
+                assert_eq!(
+                    after["PolicyStatus"],
+                    json!("ACTIVE"),
+                    "case {row:?}: a refused edit must leave the policy ACTIVE, got {after}"
+                );
+                let request = edit(
+                    &case_row.stored,
+                    case_row.stored_type,
+                    case_row.stored_resource_type,
+                    "renamed-in-place",
+                );
+                let (status, body) = call_in(&router, "PutPolicy", &request, REGION).await;
+                assert_eq!(
+                    status, 200,
+                    "case {row:?}: expected the policy to stay editable after the refused edit, \
+                     got {status} with {body}"
+                );
+                assert_eq!(
+                    body["Policy"]["PolicyName"],
+                    json!("renamed-in-place"),
+                    "case {row:?}: expected the in-scope edit to be reported, got {}",
+                    body["Policy"]
                 );
             }
         }

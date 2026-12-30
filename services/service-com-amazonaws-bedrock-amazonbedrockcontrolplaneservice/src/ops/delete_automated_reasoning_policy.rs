@@ -170,15 +170,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(server_error());
         };
-        // Everything this delete REMOVES, under one guard that is given up with the block: the
-        // retirement below is reached with no store of this service held. What the block hands
-        // back is the authorizations the deleted policy held on its customer managed key.
-        let retired: Vec<crate::state::KeyGrant> = {
+        // Everything this delete REMOVES, under one guard that is given up with the block.
+        {
             let mut store = state.lock();
 
         // The ARN selects exactly as a read of the policy selects: its region is part of
@@ -232,9 +230,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if policy.remove_version(number).is_none() {
                     return Err(server_error());
                 }
-                // The policy stands and still uses its key, so it keeps the authorization it
-                // holds on it.
-                Vec::new()
             }
             None => {
                 // `force` false: "Amazon Bedrock validates if all artifacts have been
@@ -287,20 +282,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 store
                     .automated_reasoning_policy_test_workflow_tokens
                     .retain(|(policy_arn, _), _| *policy_arn != base_arn);
-                // The policy no longer uses its key, so the authorization it held on it is
-                // given back: an authorization outlives nothing it was taken for
-                // ([`crate::state::kms_grant`]).
-                removed.kms_grants
             }
         }
         };
-
-        crate::state::kms_grant::retire(
-            ctx,
-            &crate::state::request_region(ctx.parts()),
-            &retired,
-        )
-        .await;
 
         Ok(DeleteAutomatedReasoningPolicyOutput {})
     }

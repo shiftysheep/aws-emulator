@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a public key route answers an `Id` CloudFront issued from its OTHER mint — the UUID its
-//! key groups and its policy kinds are keyed by — end to end over HTTP.
+//! key groups and its policy kinds are keyed by — end to end over HTTP, and what the RECORD held
+//! under such a value says about it.
 //!
 //! RULE under test: `GetPublicKey`, `GetPublicKeyConfig`, `UpdatePublicKey` and `DeletePublicKey`
 //! address their key by an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and no
@@ -12,17 +13,17 @@
 //! com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so ONE code and ONE status cover two
 //! conditions and the MESSAGE is what tells them apart. Which sentence the code carries is settled
 //! by the NAMESPACE the submitted VALUE claims within the mint a public key's own identifier is
-//! issued from, and by nothing else: a
+//! issued from and, for a value that claims none of it, by the RECORD this account holds under it:
+//! a
 //! public key is
 //! issued its identifier under a namespace letter of the entity mint over a body of the issued
 //! width, so a value claiming a namespace of THAT mint a public key does not own is the identifier
-//! the route reports it cannot READ — while a value of the UUID mint claims no namespace of it at
-//! all, so the route reads nothing in it against a key and carries it through to the key store: an
-//! identifier issued for a key group, a policy kind or a key value store NAMES that record and no
-//! public key, which is a lookup that MISSES, so the key the account holds none under is the key
-//! reported ABSENT.
-//! Whether a record of that mint really stands under the value is no part of the answer: these
-//! routes read the namespace claim and resolve a value in the public key namespace alone.
+//! the route reports it cannot READ, while a value of the UUID mint claims no namespace of it at
+//! all — so what says whether a public key could have answered to it is whether another kind's
+//! record of this account does: an
+//! identifier issued for a key group or a policy NAMES that record and no public key, so the route
+//! reports the identifier it cannot read, and a value of that form nobody holds a record under
+//! names nothing, which is a lookup the key store answers by reporting the key ABSENT.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -33,12 +34,14 @@
 //! * the PROVENANCE of the value: an identifier this account's own create minted, and one of the
 //!   same form nobody was ever issued;
 //! * whether the record the value names STILL EXISTS: the key group is deleted half way and the
-//!   identical value is submitted again, which is the rule read the other way — nothing moves,
-//!   because what the records of another mint hold was never part of the answer;
+//!   identical value is submitted again, which is the rule read the other way — the sentence moves
+//!   to the absent-key one, because the value now names no record of another kind at all;
 //! * the CONTROLS either side of the boundary: a value written exactly as the entity mint issues
-//!   an identifier for another kind, which stays the identifier the route cannot read, and a value
+//!   an identifier for another kind, which stays the identifier the route cannot read on its form
+//!   alone, and a value
 //!   written as a public key's own identifier that was never minted, which is the key that is
-//!   absent — the same sentence every UUID row earns, and for the same reason: the store answers
+//!   absent — the sentence every UUID row nobody holds a record under earns, and for the same
+//!   reason: the store answers
 //!   for it.
 //!
 //! Every row is driven through all four operations addressed by a public key `Id`. Both sentences
@@ -139,16 +142,19 @@ fn assert_refusal(answer: &Answer, case: &str, expected: &str, id: &str) {
 }
 
 /// RULE: an identifier of the UUID mint submitted where a public key `Id` belongs claims no
-/// namespace of the mint a public key's own identifier is issued from, so the route reads nothing
-/// in it against a key and resolves it against the key store: it names a record of the kind it was
-/// issued for and no public key, so the key is reported ABSENT — a key group or a policy
-/// this account really holds under it changes nothing, because these routes resolve a value in the
-/// public key namespace alone — while a value written as the ENTITY mint
+/// namespace of the mint a public key's own identifier is issued from, so nothing in the way it is
+/// WRITTEN says which kind could have answered to it and what settles the sentence is the RECORD:
+/// a value this account really holds a key group or a policy under NAMES that record — an
+/// identifier this service issued names exactly one — so no public key was ever issued it and the
+/// route reports the identifier it cannot READ, while a value of that form no record of this
+/// account answers to is carried through to the key store and the key is reported ABSENT. A value
+/// written as the ENTITY mint
 /// issues an identifier for
-/// another kind is the identifier the route cannot read; a value written as a public key's OWN
+/// another kind is the identifier the route cannot read on its FORM alone; a value written as a
+/// public key's OWN
 /// identifier is the key store's to answer for.
 #[tokio::test]
-async fn an_identifier_of_the_uuid_mint_is_resolved_against_the_key_store() {
+async fn an_identifier_of_the_uuid_mint_is_read_against_the_records_it_names() {
     let router = emulator();
 
     // The one key the account holds: the positive control, and the record every refusal below must
@@ -278,20 +284,20 @@ async fn an_identifier_of_the_uuid_mint_is_resolved_against_the_key_store() {
         (
             "a key group id this account really holds".to_string(),
             group_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
             NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a response headers policy id this account really holds".to_string(),
             headers_policy_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "an origin request policy id this account really holds".to_string(),
             origin_request_policy_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a UUID of that same mint's form nobody was ever issued".to_string(),
@@ -342,9 +348,10 @@ async fn an_identifier_of_the_uuid_mint_is_resolved_against_the_key_store() {
         }
     }
 
-    // The account stops holding the key group, and the identical values are submitted again:
-    // NOTHING moves — which is the rule read the other way, since what another mint's records hold
-    // is no part of what a public key route reads.
+    // The account stops holding the key group, and the identical values are submitted again: the
+    // group's id is now a value of that mint's form NOBODY holds a record under, so the key store
+    // answers for it and reports the key ABSENT — which is the rule read the other way, since what
+    // decides the sentence for a value of this mint is the record it names.
     let removed = delete_group(&router, &group_id, &group_etag).await;
     assert_eq!(
         removed.status, 204,

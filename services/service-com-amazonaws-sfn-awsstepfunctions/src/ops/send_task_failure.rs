@@ -301,6 +301,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The concurrent states that state is nested inside, which the walk that
             // continues the execution re-enters to reach it.
             let frames = task.frames.clone();
+            // And the variables that were in scope there, which the states from the
+            // answer on read ([`crate::state::asl::ScheduledActivity::variables`]).
+            let variables = task.variables.clone();
             // And the OTHER work this execution has handed over and is still waiting at:
             // the walk that continues it reaches those concurrent units again and must
             // not hand their work over a second time
@@ -480,6 +483,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     retries_taken,
                     frames,
                     outstanding,
+                    variables,
                 },
             )
         };

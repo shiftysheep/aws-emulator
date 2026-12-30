@@ -264,7 +264,8 @@ fn endpoint_matches_protocol(protocol: &str, endpoint: &str) -> bool {
 /// the caller sent is in it. This is the sentence for a value whose FORM SNS could make
 /// sense of — an ARN, for the protocols whose endpoint is one — and for a request that
 /// carries no endpoint at all, which is a member with no value rather than a reference
-/// SNS could not read.
+/// SNS could not read. The protocols that address a MAILBOX or a PHONE instead of a
+/// resource have a sentence of their own ([`endpoint_refusal`]).
 const INVALID_ENDPOINT_REFUSAL: &str = "Invalid parameter: Endpoint";
 
 /// The endpoint FORM SNS names for a protocol whose endpoint is the ARN of the AWS
@@ -287,22 +288,53 @@ const ARN_ENDPOINT_FORMS: &[(&str, &str)] = &[
     ("firehose", "Firehose endpoint ARN"),
 ];
 
-/// The message `Subscribe` refuses `endpoint` for `protocol` with: the FORM
-/// [`ARN_ENDPOINT_FORMS`] gives the protocol when the value is not an ARN at all, and
-/// [`INVALID_ENDPOINT_REFUSAL`] otherwise.
+/// The sentence SNS refuses an `Endpoint` of the email-family protocols with: those
+/// protocols address a MAILBOX, so the refusal names the kind of reference the value was
+/// not — "Email address" — rather than the input member it arrived in, which is the same
+/// for every protocol. Entirely fixed text, with no part of the value in it.
+const INVALID_EMAIL_ENDPOINT_REFUSAL: &str = "Invalid parameter: Email address";
+
+/// The sentence SNS refuses an `Endpoint` of the `sms` protocol with: the kind of endpoint
+/// the value was not, and the value itself, which is the phone number a caller has to
+/// correct. Stated as a sentence of its own — the service does not open it with its
+/// parameter clause for this protocol.
+fn invalid_sms_endpoint_refusal(endpoint: &str) -> String {
+    format!("Invalid SMS endpoint: {endpoint}")
+}
+
+/// The message `Subscribe` refuses `endpoint` for `protocol` with.
+///
+/// Which sentence depends on the kind of reference the protocol addresses its subscriber
+/// by, because that is what the caller has to go back and fix:
+///
+/// * the email-family protocols address a mailbox, so the refusal names the address
+///   ([`INVALID_EMAIL_ENDPOINT_REFUSAL`]);
+/// * `sms` addresses a phone number, so the refusal names the SMS endpoint and the number
+///   the request carried ([`invalid_sms_endpoint_refusal`]);
+/// * a protocol whose endpoint is the ARN of the service the protocol itself names states
+///   the FORM required ([`ARN_ENDPOINT_FORMS`]) when the value is not an ARN at all, since
+///   there is no reference it could report on;
+/// * everything else keeps [`INVALID_ENDPOINT_REFUSAL`], the input member's own name — and
+///   so does a request that carries no endpoint at all, whichever protocol asked for it:
+///   that is a member with no value rather than a reference SNS could not read.
 ///
 /// The ARN-shape question is the shared [`state::arn_shape_reason`], so a value one call
 /// of this service reads as an ARN is not one another reads as something else.
 fn endpoint_refusal(protocol: &str, endpoint: Option<&str>) -> String {
-    let required_form = ARN_ENDPOINT_FORMS
-        .iter()
-        .find(|(named, _)| *named == protocol)
-        .map(|(_, form)| *form);
-    match (required_form, endpoint) {
-        (Some(form), Some(value)) if state::arn_shape_reason(value).is_some() => {
-            format!("Invalid parameter: {form}")
-        }
-        _ => INVALID_ENDPOINT_REFUSAL.to_string(),
+    let Some(value) = endpoint else {
+        return INVALID_ENDPOINT_REFUSAL.to_string();
+    };
+    match protocol {
+        "email" | "email-json" => INVALID_EMAIL_ENDPOINT_REFUSAL.to_string(),
+        "sms" => invalid_sms_endpoint_refusal(value),
+        _ => ARN_ENDPOINT_FORMS
+            .iter()
+            .find(|(named, _)| *named == protocol)
+            .filter(|_| state::arn_shape_reason(value).is_some())
+            .map_or_else(
+                || INVALID_ENDPOINT_REFUSAL.to_string(),
+                |(_, form)| format!("Invalid parameter: {form}"),
+            ),
     }
 }
 
@@ -650,7 +682,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> Subscribe<Eng> {
             .or_else(|| {
                 state::subscription_attribute_protocol_refusal(
                     name,
-                    value,
                     &protocol,
                     state::AttributeMember::Map,
                 )

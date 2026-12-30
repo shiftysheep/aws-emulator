@@ -1119,14 +1119,19 @@ async fn a_rolling_out_configuration_is_in_force_and_a_stop_withdraws_it() {
         "text/plain",
     );
 
-    // Stopping it starts the rollback, which returns to the configuration that preceded
-    // it — and nothing preceded it here, so no configuration is in force.
+    // Stopping it withdraws what it put in service: the configuration that preceded it is
+    // what AppConfig serves again, and nothing preceded it here, so no configuration is in
+    // force. The deployment has reached the end of its schedule by now — the re-dating above
+    // left the whole declared window behind it — so the stop that withdraws it is the revert
+    // of a deployment AppConfig has finished with, which is what `AllowRevert` asks for. A stop
+    // INSIDE the window is the other half of that rule, pinned by
+    // `crate::final_bake_window_holds_the_deployment::a_stop_inside_the_declared_bake_window_rolls_the_deployment_back`.
     stop_deployment(
         &router,
         &application,
         &environment,
         number,
-        false,
+        true,
         "a stopped rollout",
     )
     .await;

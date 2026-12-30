@@ -494,13 +494,13 @@ pub fn tuning_job_not_stoppable(name: &str) -> String {
 /// unresolvable cluster fails that operation's documented precondition and is refused 400
 /// `ValidationException` with this sentence, and the node inventory, the node batches and
 /// the delete answer it for an ARN that resolves to no cluster
-/// ([`arn_cluster_not_found`]), and so does the node-volume attachment, which resolves the
-/// same ARN. The cluster's own report words the same fact with the raising class in front of
-/// it ([`cluster_not_exists`]), which is that operation's to state rather than this lookup's.
+/// ([`arn_cluster_not_found`]). The operations that name the raising class in front of it
+/// ([`cluster_not_exists`]) end in this same condition, so every form of the refusal states
+/// it and only the opening differs.
 pub const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 
-/// How the ARN-addressed cluster lookup words a cluster this account does not hold: the
-/// CONDITION alone ([`CLUSTER_NOT_FOUND`]), with no raising class named in front of it.
+/// How the operations that state the CONDITION alone ([`CLUSTER_NOT_FOUND`]) word a cluster
+/// this account does not hold, with no raising class named in front of it.
 ///
 /// Fixed text end to end — the ARN is echoed nowhere, since a cluster's ARN carries the
 /// minted cluster id rather than a name anyone chose, so there is nothing in it to report
@@ -509,15 +509,8 @@ pub fn arn_cluster_not_found() -> String {
     CLUSTER_NOT_FOUND.to_string()
 }
 
-/// How the cluster's own report words a cluster this account does not hold: the class that
-/// answers for the fact, then the condition ([`CLUSTER_NOT_FOUND`]).
-///
-/// The wording of this fact is not uniform across the surface: the node inventory, the node
-/// batches, the delete and the node-volume attachment state the condition alone
-/// ([`arn_cluster_not_found`]), while this reader names the class in the message as well as in
-/// the response's error-code field. Stated here beside the bare sentence so the difference
-/// between them is one decision rather than two spellings, and so the class token is written
-/// once.
+/// How the operations that name the raising class word a cluster this account does not
+/// hold: the class that answers for the fact, then the condition ([`CLUSTER_NOT_FOUND`]).
 ///
 /// Fixed text end to end: no ARN, name, node id or volume id is echoed into it. The NODE
 /// lookup's sentence ([`CLUSTER_NODE_NOT_FOUND`]) names no class, which is what keeps the
@@ -526,16 +519,41 @@ pub fn cluster_not_exists() -> String {
     format!("{CLUSTER_NOT_EXISTS_CLASS}: {CLUSTER_NOT_FOUND}")
 }
 
+/// The operations whose refusal of a cluster ARN that resolves to no cluster NAMES the
+/// raising class in front of the condition ([`cluster_not_exists`]); every other operation
+/// that resolves a cluster ARN states the condition alone ([`arn_cluster_not_found`]).
+///
+/// SageMaker does not word this fact uniformly across its surface, so WHICH sentence an
+/// unresolvable cluster is refused with belongs to the OPERATION that answers rather than to
+/// the lookup they share: the cluster's own report and the node-volume attachment name the
+/// class, while the node inventory, the node batches and the delete state the condition
+/// alone. Listed here, once, so the two wordings are one decision keyed by operation rather
+/// than one crate-wide sentence every operation has to agree on.
+const CLASS_NAMING_CLUSTER_OPERATIONS: [&str; 2] = ["DescribeCluster", "AttachClusterNodeVolume"];
+
+/// How `operation` words a cluster ARN that resolves to no cluster of the account: the class
+/// and then the condition where `operation` is one of those that name the class
+/// ([`CLASS_NAMING_CLUSTER_OPERATIONS`]), the condition alone otherwise.
+///
+/// `operation` is the answering operation's wire name (its `Operation::NAME`), so a handler
+/// asks for its OWN wording and no handler spells either sentence itself.
+pub fn arn_cluster_not_found_for(operation: &str) -> String {
+    if CLASS_NAMING_CLUSTER_OPERATIONS.contains(&operation) {
+        return cluster_not_exists();
+    }
+    arn_cluster_not_found()
+}
+
 /// The class [`cluster_not_exists`] names in front of its sentence.
 pub const CLUSTER_NOT_EXISTS_CLASS: &str = "ClusterNotExistsException";
 
-/// How SageMaker words a HyperPod cluster this account does not hold, for every operation
+/// How `operation` words a HyperPod cluster this account does not hold, for every operation
 /// that answers the modelled not-found because the identifier it was handed resolves to no
 /// cluster — the cluster readers, the delete, the node inventory, the node batches and the
 /// node-volume attachment alike.
 ///
-/// `ClusterName` is a `ClusterNameOrArn`, and WHICH of the two forms arrived decides which
-/// lookup answered, so it decides the sentence too:
+/// `ClusterName` is a `ClusterNameOrArn`, and WHICH of the two forms arrived decides what the
+/// sentence can carry:
 ///
 /// * a NAME is resolved in the control plane's own cluster directory, which states the
 ///   identifier the request carried, unquoted, with no trailing period — echoed rather
@@ -543,18 +561,18 @@ pub const CLUSTER_NOT_EXISTS_CLASS: &str = "ClusterNotExistsException";
 ///   name, so resolving the name of a cluster that does not exist would report an
 ///   identifier nobody supplied, and carrying no class, which travels in the error code;
 ///
-/// * an ARN is resolved by the cluster lookup that answers for a cluster addressed by the id
-///   it was minted with, and that lookup words its refusal as the condition alone
-///   ([`arn_cluster_not_found`]) — the sentence belongs to that LOOKUP, so an
-///   operation that resolves the same ARN only to reach something inside the cluster states
-///   it too, and what stays distinct under the one not-found code is the NODE lookup's
-///   sentence ([`CLUSTER_NODE_NOT_FOUND`]).
+/// * an ARN carries the minted cluster id and nothing anyone chose, so it is answered a FIXED
+///   sentence — and which of the two fixed sentences is the answering operation's own
+///   ([`arn_cluster_not_found_for`]), since SageMaker words this fact differently from
+///   different operations. What stays distinct under the one not-found code whichever
+///   wording answers is the NODE lookup's sentence ([`CLUSTER_NODE_NOT_FOUND`]).
 ///
-/// Stated once here so no two operations word the same fact differently; reached through
+/// `operation` is the answering operation's wire name (its `Operation::NAME`). Stated once
+/// here so no operation spells a sentence itself; reached through
 /// [`ComAmazonawsSagemakerSagemakerState::cluster_not_found`].
-pub fn cluster_not_found(identifier: &str) -> String {
+pub fn cluster_not_found(operation: &str, identifier: &str) -> String {
     if identifier.starts_with(ARN_PREFIX) {
-        return arn_cluster_not_found();
+        return arn_cluster_not_found_for(operation);
     }
     format!("Cluster with name {identifier} not found")
 }
@@ -637,60 +655,97 @@ pub fn hub_not_found(hub_name: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The wire names of the operations that resolve a HyperPod cluster identifier, beside the
+    /// sentence each of them states for an ARN that resolves to no cluster. The sentences are
+    /// spelled out here rather than read from the items under test, so a changed wording fails
+    /// these rows instead of following them.
+    const ARN_WORDINGS: [(&str, &str); 8] = [
+        (
+            "DescribeCluster",
+            "ClusterNotExistsException: Specified cluster not found",
+        ),
+        (
+            "AttachClusterNodeVolume",
+            "ClusterNotExistsException: Specified cluster not found",
+        ),
+        ("DeleteCluster", "Specified cluster not found"),
+        ("ListClusterNodes", "Specified cluster not found"),
+        ("BatchAddClusterNodes", "Specified cluster not found"),
+        ("BatchDeleteClusterNodes", "Specified cluster not found"),
+        ("BatchRebootClusterNodes", "Specified cluster not found"),
+        ("BatchReplaceClusterNodes", "Specified cluster not found"),
+    ];
+
     /// RULE: a HyperPod cluster identifier this account holds no cluster under is worded by the
-    /// lookup the identifier's FORM selects: an ARN is resolved by the cluster lookup that
-    /// answers for a cluster addressed by its minted id, which states the fixed condition
-    /// alone, and a NAME is resolved in the control plane's directory, which states the
-    /// identifier the request carried. NEITHER sentence names a raising class — a refusal's
-    /// class travels in the error-code field. The sentence belongs to the lookup, not to the
-    /// operation that called it, and the node lookup's own sentence is what stays distinct
-    /// under the one not-found code.
+    /// OPERATION that answers, not by one sentence the whole crate shares: an ARN carries only
+    /// the minted cluster id, so it is answered that operation's own fixed sentence — the
+    /// raising class and then the condition from the operations that name the class, the
+    /// condition alone from the rest — while a NAME, whichever operation carried it, is
+    /// resolved in the control plane's directory, which states the identifier the request
+    /// carried and no class at all. Every form ends in the one condition, echoes no
+    /// identifier, and stays distinct from the node lookup's own sentence, which is the only
+    /// discriminator the shared not-found CODE leaves a caller.
     ///
-    /// The rows differ along the identifier's form and shape over `ClusterNameOrArn`
+    /// The rows differ along the answering operation (every implemented one that resolves a
+    /// cluster identifier, both wordings) and along the identifier's form and shape over
+    /// `ClusterNameOrArn`
     /// (`^((arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:cluster/[a-z0-9]{12})|([a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}))$`,
     /// smithy_query query="operation" operation="ListClusterNodes"): two ARNs differing in
     /// Region and minted id, and names spanning the shortest, a digit-leading, a mixed-case and
-    /// the 63-character maximum. The sentences are spelled out here rather than read from the
-    /// constants under test, so a changed constant fails these rows instead of following them.
+    /// the 63-character maximum.
     #[test]
-    fn the_arn_cluster_lookup_states_the_condition_alone() {
+    fn an_unresolvable_cluster_is_worded_by_the_operation_that_answers() {
         let arns = [
             "arn:aws:sagemaker:us-east-1:000000000000:cluster/0123456789ab",
             "arn:aws:sagemaker:eu-west-1:123456789012:cluster/abcdef012345",
         ];
-        for identifier in arns {
-            let reported = cluster_not_found(identifier);
-            assert_eq!(
-                reported, "Specified cluster not found",
-                "case {identifier:?} resolved by the ARN lookup: got {reported:?}"
-            );
-            assert!(
-                !reported.contains(identifier),
-                "case {identifier:?}: the sentence echoes no ARN, got {reported:?}"
-            );
-            assert!(
-                !reported.contains("Exception"),
-                "case {identifier:?}: the lookup states no class, got {reported:?}"
-            );
-            assert_ne!(
-                reported, CLUSTER_NODE_NOT_FOUND,
-                "case {identifier:?}: the cluster and node sentences stay distinct, got \
-                 {reported:?}"
-            );
+        for (operation, expected) in ARN_WORDINGS {
+            for identifier in arns {
+                let reported = cluster_not_found(operation, identifier);
+                assert_eq!(
+                    reported, expected,
+                    "case {operation}/{identifier:?}: expected {expected:?}, got {reported:?}"
+                );
+                // The ARN-only member reaches the same wording through the operation's own
+                // entry point, so the attachment and the readers cannot drift apart.
+                let direct = arn_cluster_not_found_for(operation);
+                assert_eq!(
+                    direct, expected,
+                    "case {operation}: the ARN wording must agree with the identifier wording, \
+                     expected {expected:?}, got {direct:?}"
+                );
+                assert!(
+                    reported.ends_with(CLUSTER_NOT_FOUND),
+                    "case {operation}/{identifier:?}: every form states the condition \
+                     {CLUSTER_NOT_FOUND:?}, got {reported:?}"
+                );
+                assert!(
+                    !reported.contains(identifier),
+                    "case {operation}/{identifier:?}: the sentence echoes no ARN, got \
+                     {reported:?}"
+                );
+                assert_ne!(
+                    reported, CLUSTER_NODE_NOT_FOUND,
+                    "case {operation}/{identifier:?}: the cluster and node sentences stay \
+                     distinct, got {reported:?}"
+                );
+            }
         }
 
-        for name in ["c", "9thcluster", "Absent-Cluster-9", &format!("c{}", "l".repeat(62))] {
-            let expected = format!("Cluster with name {name} not found");
-            let reported = cluster_not_found(name);
-            assert_eq!(
-                reported, expected,
-                "case {name:?} resolved by the directory: expected {expected:?}, got \
-                 {reported:?}"
-            );
-            assert!(
-                !reported.contains("Exception"),
-                "case {name:?}: the directory states no class, got {reported:?}"
-            );
+        for (operation, _) in ARN_WORDINGS {
+            for name in ["c", "9thcluster", "Absent-Cluster-9", &format!("c{}", "l".repeat(62))] {
+                let expected = format!("Cluster with name {name} not found");
+                let reported = cluster_not_found(operation, name);
+                assert_eq!(
+                    reported, expected,
+                    "case {operation}/{name:?} resolved by the directory: expected \
+                     {expected:?}, got {reported:?}"
+                );
+                assert!(
+                    !reported.contains("Exception"),
+                    "case {operation}/{name:?}: the directory states no class, got {reported:?}"
+                );
+            }
         }
     }
 }

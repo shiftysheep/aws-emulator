@@ -150,9 +150,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; everything this read answers from is the
-        // Extension's cache, reached through the engine held on `self`.
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetConfigurationErrorModeled::InternalServerException(
                 super::types::cache_unreachable(),
@@ -164,6 +161,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.application.as_str(),
             input.environment.as_str(),
             input.configuration.as_str(),
+        );
+        // The Extension's own poll of AWS AppConfig, brought up to whatever the clock has
+        // already made due before the cache is read ([`crate::state::extension_poll`]): the
+        // poll is on the Extension's interval, so it was owed at this instant even if nobody
+        // had called, and it is the only thing that fills the entry this read answers from.
+        // `ctx` says which Region's AppConfig the Extension reads, as every other reader of
+        // that control plane reads it.
+        crate::state::extension_poll::polled(
+            &*self.engine,
+            &key,
+            &::service_com_amazonaws_appconfig_amazonappconfig::state::request_region(ctx.parts()),
+            ::std::time::SystemTime::now(),
         );
         // One read of the cache under its own guard, released at the end of this
         // statement: the response is built from an owned copy, and the store is left

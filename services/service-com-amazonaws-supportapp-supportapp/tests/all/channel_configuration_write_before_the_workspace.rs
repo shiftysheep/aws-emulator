@@ -11,11 +11,11 @@
 //! (`smithy_query(query="operation",
 //! operation="CreateSlackChannelConfiguration,UpdateSlackChannelConfiguration,DeleteSlackChannelConfiguration",
 //! model_path="services/service-com-amazonaws-supportapp-supportapp/smithy-model/com-amazonaws-supportapp-supportapp.json")`),
-//! and it is the answer of the write that ADDS a configuration: a `teamId` the account's
-//! registry does not hold has no workspace to add one to. The two writes that act on a
-//! configuration which must already EXIST settle their answer on the resource the request
-//! identifies instead, so an unregistered workspace — which holds no configuration at all
-//! — draws the modelled `ResourceNotFoundException` (404) from them.
+//! and it is the answer of every one of them: a `teamId` the account's registry does not
+//! hold names no workspace a channel configuration can be added to, changed in or removed
+//! from. Inside a workspace the account HAS added, the two writes that act on a
+//! configuration which must already exist resolve the pair they name, and one the account
+//! holds no configuration for draws the modelled `ResourceNotFoundException` (404).
 //! A client branches on the two: the 409 tells it to add the workspace first, the 404
 //! that the channel was never configured.
 //!
@@ -196,12 +196,13 @@ async fn every_channel_configuration_write_before_the_workspace_is_refused() {
 }
 
 #[tokio::test]
-async fn adding_the_workspace_is_what_makes_the_create_reachable() {
-    // The registry is read at EVERY create, so one pair walks the whole lifecycle: the
-    // conflict before the workspace is added, the miss from the two writes that need a
-    // configuration, HTTP 200 for all three once the workspace is there and the channel
-    // configured, the miss again once it is deleted, and the create's conflict again once
-    // the workspace itself goes. Rows differ in the team id form and length.
+async fn adding_the_workspace_is_what_makes_the_writes_reachable() {
+    // The registry is read at EVERY channel-configuration write, so one pair walks the
+    // whole lifecycle: the conflict from all three before the workspace is added, the miss
+    // from the two writes that need a configuration once it is there, HTTP 200 for all
+    // three once the channel is configured, the miss again once it is deleted, and the
+    // conflict again once the workspace itself goes. Rows differ in the team id form and
+    // length.
     for (label, team_id) in team_ids() {
         let emulator = Emulator::new();
         let channel_id = "C01234A5BCD";
@@ -274,7 +275,8 @@ async fn adding_the_workspace_is_what_makes_the_create_reachable() {
             "case {case:?}: expected {expected:?}, got {message:?}"
         );
 
-        // And removing the workspace takes the create's precondition back with it.
+        // And removing the workspace takes the precondition every write shares back with
+        // it.
         assert_eq!(
             emulator.delete_workspace(&team_id).await.status,
             200,
@@ -369,9 +371,9 @@ async fn a_request_the_model_refuses_is_refused_before_the_precondition() {
 #[tokio::test]
 async fn each_refusal_is_stated_over_the_resource_the_request_named() {
     // The conflict's message is built from the request's `teamId` and the account the
-    // emulator presents, and the miss's from the pair the request named, so two writes
-    // naming different unregistered workspaces in the same account draw two different
-    // messages, each naming its own team.
+    // emulator presents, so two writes naming different unregistered workspaces in the same
+    // account draw two different messages, each naming its own team — and the account does
+    // hold another workspace, so no message comes from an empty registry.
     let emulator = Emulator::new();
     let registered = "T012ABCDEFG";
     assert_eq!(
@@ -387,17 +389,31 @@ async fn each_refusal_is_stated_over_the_resource_the_request_named() {
             team_id,
             &emulator.create(create_body(team_id, channel_id)).await,
         );
-        assert_channel_not_found(
+        assert_workspace_conflict(
             &format!("delete naming {team_id:?}"),
             team_id,
-            channel_id,
             &emulator.delete(team_id, channel_id).await,
         );
-        assert_channel_not_found(
+        assert_workspace_conflict(
             &format!("update naming {team_id:?}"),
             team_id,
-            channel_id,
             &emulator.update(update_body(team_id, channel_id)).await,
         );
     }
+
+    // And inside the workspace the account DOES hold, the same two writes state the miss
+    // over the pair the request named instead.
+    let absent = "C99999ZZZZZ";
+    assert_channel_not_found(
+        "delete in the registered workspace",
+        registered,
+        absent,
+        &emulator.delete(registered, absent).await,
+    );
+    assert_channel_not_found(
+        "update in the registered workspace",
+        registered,
+        absent,
+        &emulator.update(update_body(registered, absent)).await,
+    );
 }

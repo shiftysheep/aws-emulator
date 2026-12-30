@@ -651,6 +651,9 @@ impl Interpreter<'_> {
                 // ([`Interpreter::run_branches`]).
                 frames: Vec::new(),
                 at: end,
+                // And the scope the state reads when the entry the clock makes finds its
+                // items done ([`ParkedMapRun::variables`]).
+                variables: self.variables.clone(),
             });
             return Ok(StateStep {
                 // The state has produced nothing: what it will put out is built from

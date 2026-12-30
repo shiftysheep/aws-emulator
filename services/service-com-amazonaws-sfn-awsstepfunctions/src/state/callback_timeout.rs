@@ -256,6 +256,9 @@ async fn continue_one<Eng: Send + Sync + 'static>(
         // The concurrent states that state is nested inside, which this continuation
         // re-enters to reach it.
         frames: task.frames.clone(),
+        // And the variables that were in scope there, which the states from here on read
+        // ([`asl::ScheduledActivity::variables`]).
+        variables: task.variables.clone(),
         outstanding,
         entered_event_id,
     };

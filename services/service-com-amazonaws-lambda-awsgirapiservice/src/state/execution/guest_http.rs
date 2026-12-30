@@ -431,35 +431,62 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
         }
     }
     let asked = signature_asked_for(sending.headers);
+    // The LOCAL INTERFACE of the Cloud Extensions runtime, which an environment that mounts
+    // that runtime's layer publishes on a loopback port of the sandbox
+    // ([`super::cloud_extensions_runtime`]): an extension's own API is served there and
+    // nowhere else, so a request addressed at it is carried to the service that emulates that
+    // extension over this same seam. It is read BEFORE the readings below: the address is a
+    // loopback one that names no service of this emulator in its host or its path, so nothing
+    // else resolves it and a handler dialling it would otherwise be told the address serves
+    // nothing.
+    let extension_interface =
+        super::cloud_extensions_runtime::addressed(sending.url, sending.sandbox).and_then(
+            |reached| {
+                let (authority, _target) = authority_and_target(sending.url)?;
+                Some(Addressed {
+                    signing_name: reached.signing_name.to_string(),
+                    host: authority.to_string(),
+                    target: reached.target,
+                    region: sending.default_region.to_string(),
+                    sent_as_stated: false,
+                })
+            },
+        );
     // A host whose OWNING service publishes NOTHING under it is a name that does not exist: the
     // service that holds the authority for the name states so
     // (`service_common::published_resource_names`, read through the same register the
     // environment's own resolver reads a name through), so a request addressed there reaches no
     // service of this emulator — exactly what it reaches for a client that resolved the name
     // before opening a connection.
-    if authority_and_target(sending.url).is_some_and(|(authority, _target)| {
-        super::guest_resolver::published_nowhere(sending.names, host_only(authority))
-    }) {
+    if extension_interface.is_none()
+        && authority_and_target(sending.url).is_some_and(|(authority, _target)| {
+            super::guest_resolver::published_nowhere(sending.names, host_only(authority))
+        })
+    {
         return Err(Refusal::UnknownService);
     }
-    let addressed = addressed_function_url(sending.url, sending.default_region, asked.as_ref())
-        .or_else(|| {
-            addressed_api_invoke_endpoint(
-                sending.url,
-                sending.default_region,
-                asked.as_ref(),
-                sending.published,
-            )
-        })
-        .or_else(|| addressed(sending.url, sending.default_region))
-        .or_else(|| {
-            addressed_resource_plane(sending.url, sending.published, sending.default_region)
-        })
-        .or_else(|| addressed_presigned_url(sending.url, sending.default_region))
-        .or_else(|| {
-            addressed_published_document(sending.url, sending.default_region, sending.served)
-        })
-        .ok_or(Refusal::UnknownService)?;
+    let through_the_extension_interface = extension_interface.is_some();
+    let addressed = match extension_interface {
+        Some(addressed) => addressed,
+        None => addressed_function_url(sending.url, sending.default_region, asked.as_ref())
+            .or_else(|| {
+                addressed_api_invoke_endpoint(
+                    sending.url,
+                    sending.default_region,
+                    asked.as_ref(),
+                    sending.published,
+                )
+            })
+            .or_else(|| addressed(sending.url, sending.default_region))
+            .or_else(|| {
+                addressed_resource_plane(sending.url, sending.published, sending.default_region)
+            })
+            .or_else(|| addressed_presigned_url(sending.url, sending.default_region))
+            .or_else(|| {
+                addressed_published_document(sending.url, sending.default_region, sending.served)
+            })
+            .ok_or(Refusal::UnknownService)?,
+    };
     match ::tokio::time::timeout(
         sending.within,
         dispatch(
@@ -476,6 +503,16 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
         Ok(answer) => answer,
         Err(_elapsed) => Err(Refusal::TimedOut),
     }
+    // An answer of the extension interface is presented as THAT interface publishes it
+    // ([`super::cloud_extensions_runtime::as_published`]); every other answer is the serving
+    // service's own, exactly as it came back.
+    .map(|answer| {
+        if through_the_extension_interface {
+            super::cloud_extensions_runtime::as_published(answer)
+        } else {
+            answer
+        }
+    })
 }
 
 /// WHERE one URL addresses: the service of this emulator it names, the host and the path it

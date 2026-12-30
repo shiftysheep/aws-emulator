@@ -247,6 +247,18 @@ pub fn field_validation_failed(member: &str, why: &str) -> ValidationException {
     }
 }
 
+/// How the DATASET and EVALUATOR planes' listings word a pagination token they did not
+/// issue.
+///
+/// Each plane of this endpoint words this refusal in its own recorded sentence — the
+/// control plane's own listings in [`UNISSUED_PAGE_TOKEN_MESSAGE`], the gateway plane's in
+/// [`UNISSUED_GATEWAY_PAGE_TOKEN_MESSAGE`], the token vault's in
+/// [`INVALID_PAGINATION_TOKEN_MESSAGE`] — so the sentence comes from the listing that
+/// answered rather than from one constant for the whole endpoint. These two planes answer
+/// with this one, which echoes nothing of the token: a token this service never issued is
+/// no part of its state.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
+
 /// How the token vault's credential-provider listings word a pagination token
 /// they did not issue.
 ///
@@ -313,6 +325,12 @@ pub fn unissued_page_token() -> ValidationException {
 /// ([`UNISSUED_GATEWAY_PAGE_TOKEN_MESSAGE`]).
 pub fn unissued_gateway_page_token() -> ValidationException {
     refused_page_token(UNISSUED_GATEWAY_PAGE_TOKEN_MESSAGE)
+}
+
+/// [`refused_page_token`] worded as the dataset and evaluator planes' listings word it
+/// ([`INVALID_NEXT_TOKEN_MESSAGE`]).
+pub fn invalid_next_token() -> ValidationException {
+    refused_page_token(INVALID_NEXT_TOKEN_MESSAGE)
 }
 
 /// The modelled validation error for a request that did not DEFINE a member
@@ -686,11 +704,13 @@ pub const MEMORY_STRATEGY_STATUS_CREATING: &str = "CREATING";
 pub const MEMORY_STRATEGY_STATUS_ACTIVE: &str = "ACTIVE";
 pub const MEMORY_STRATEGY_STATUS_DELETING: &str = "DELETING";
 
-/// How long a freshly created memory stays in its transient status (`CREATING`)
-/// before the clock owes it `ACTIVE`.
+/// How long a memory stays in the transient status a MUTATION of it leaves it in
+/// (`UPDATING`) before the clock owes it `ACTIVE`.
 ///
-/// The same span an updated memory stays `UPDATING`, and a strategy an update
-/// removed stays `DELETING` before it is gone.
+/// The same span a strategy an update removed stays `DELETING` before it is gone.
+/// A CREATE owes no such span: the provisioning it starts is complete when the
+/// call answers, which is what the recorded service's first read of a new memory
+/// reports (`crate::ops::create_memory`).
 ///
 /// AWS documents no duration for this transition, so the span is chosen: short
 /// enough to keep a client script quick, long enough that a caller acting
@@ -1615,6 +1635,11 @@ pub mod tags;
 /// delete itself took away. Re-exported, so a handler names `crate::state::…`
 /// for it exactly as it does for the records themselves.
 pub mod delete_idempotency;
+/// WHICH REQUEST each `clientToken` this service served was first served for, so a repeat
+/// of one token with DIFFERENT parameters is refused rather than silently applied under
+/// another request's token. Re-exported, so a handler names `crate::state::…` for it
+/// exactly as it does for the records themselves.
+pub mod client_token_requests;
 /// How a configuration bundle's component configuration documents are STORED:
 /// the one normalisation every write of a bundle's components applies, so every
 /// read of a bundle reports them in the one form. Re-exported, so a handler
@@ -1692,6 +1717,7 @@ pub use policy_engine_key_grants::*;
 pub use gateway_lifecycle::*;
 pub use wire_timestamps::*;
 pub use delete_idempotency::*;
+pub use client_token_requests::*;
 pub use ec2_vpc_placement::*;
 pub use jwt_authorizer_discovery::*;
 pub use s3_input_locations::*;
@@ -2317,16 +2343,15 @@ pub const BROWSER_PROFILE_ARN_RESOURCE: &str = "browser-profile";
 pub const BROWSER_PROFILE_STATUS_READY: &str = "READY";
 
 /// The `BrowserProfileStatus` a profile reports once a deletion has been
-/// accepted for it, until the clock removes the record.
-pub const BROWSER_PROFILE_STATUS_DELETING: &str = "DELETING";
-
-/// How long an accepted browser-profile deletion leaves the profile `DELETING`
-/// before the record is gone.
+/// accepted for it.
 ///
-/// AWS documents no duration for the transition, so the span is chosen: long
-/// enough that a caller acting straight after the delete still observes the
-/// transient status, short enough to keep a client script quick.
-pub const BROWSER_PROFILE_REMOVAL_DELAY: Duration = Duration::from_secs(3);
+/// `DELETED` rather than `DELETING`: this family's accepted deletion reports the
+/// profile's data as already gone — which is what makes `DELETED` a status a
+/// response of this service can carry at all, no other state of a profile being
+/// one — and the record goes with it, so every later call addressing the profile
+/// is the modelled 404 and only the delete's own answer, and the replay of it a
+/// repeated `clientToken` is served, ever carries this status.
+pub const BROWSER_PROFILE_STATUS_DELETED: &str = "DELETED";
 
 /// How many browser profiles this emulator will hold.
 ///
@@ -2381,16 +2406,19 @@ pub struct BrowserProfileRecord {
     pub last_saved_at: Option<SystemTime>,
     pub last_saved_browser_session_id: Option<String>,
     pub last_saved_browser_id: Option<String>,
-    /// The instant an accepted deletion removes this record, once
-    /// `DeleteBrowserProfile` has accepted one; `None` for a profile nobody has
-    /// deleted. Stored, never slept on, like
-    /// [`GatewayRecord::removal_due_at`](GatewayRecord#structfield.removal_due_at).
+    /// The instant an accepted deletion removes this record, for a plane that
+    /// owes one on the clock; `None` for a profile nobody has deleted. THIS
+    /// control plane's delete takes the profile away inside the call (it reports
+    /// the terminal `DELETED`), so nothing here sets it — it is the AgentCore
+    /// DATA plane's reading of a profile on its way out
+    /// (`services/service-com-amazonaws-bedrockagentcore-amazonbedrockagentcore`,
+    /// whose session save refuses a profile whose deletion was accepted).
     pub removal_due_at: Option<SystemTime>,
 }
 
 impl BrowserProfileRecord {
-    /// Whether a deletion has been accepted for this profile: it reports
-    /// `DELETING` and the clock owes its removal.
+    /// Whether a deletion has been accepted for this profile and the clock owes
+    /// its removal — the state the data plane refuses a session save into.
     pub fn is_deleting(&self) -> bool {
         self.removal_due_at.is_some()
     }
@@ -2812,10 +2840,21 @@ impl SystemTools {
 ///
 /// Nothing in it comes from the request or from the store — not the `bundleId`
 /// asked for, not the branch, not the account — so every operation of the family
-/// reports a bundle it cannot resolve in exactly these words, whether the id
-/// names nothing at all or the bundle it names holds no version on the branch
-/// the request asked for.
+/// reports a bundle it cannot resolve in exactly these words.
 pub const CONFIGURATION_BUNDLE_NOT_FOUND: &str = "Configuration bundle not found";
+
+/// How the same family words a VERSION of a bundle it holds that it has no
+/// commit for — including a `versionId` another bundle of the account minted.
+///
+/// The bundle in the path resolved, so the miss is one level in: the read asked
+/// for a version that is not this bundle's. Fixed in its entirety, like the
+/// sentence above.
+pub const CONFIGURATION_BUNDLE_VERSION_NOT_FOUND: &str =
+    "Configuration bundle version not found";
+
+/// How the same family words a BRANCH of a bundle it holds that the bundle never
+/// had a commit on. Fixed in its entirety, like the two sentences above.
+pub const CONFIGURATION_BUNDLE_BRANCH_NOT_FOUND: &str = "Configuration bundle branch not found";
 
 /// The modelled not-found error for a configuration bundle this service cannot
 /// resolve, in that family's own words ([`CONFIGURATION_BUNDLE_NOT_FOUND`]).
@@ -2825,6 +2864,22 @@ pub const CONFIGURATION_BUNDLE_NOT_FOUND: &str = "Configuration bundle not found
 pub fn configuration_bundle_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(CONFIGURATION_BUNDLE_NOT_FOUND.to_string()),
+    }
+}
+
+/// The modelled not-found error for a VERSION the bundle in the path holds no
+/// commit for ([`CONFIGURATION_BUNDLE_VERSION_NOT_FOUND`]).
+pub fn configuration_bundle_version_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(CONFIGURATION_BUNDLE_VERSION_NOT_FOUND.to_string()),
+    }
+}
+
+/// The modelled not-found error for a BRANCH the bundle in the path never had a
+/// commit on ([`CONFIGURATION_BUNDLE_BRANCH_NOT_FOUND`]).
+pub fn configuration_bundle_branch_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(CONFIGURATION_BUNDLE_BRANCH_NOT_FOUND.to_string()),
     }
 }
 
@@ -2994,13 +3049,21 @@ impl ConfigurationBundleRecord {
             .find(|version| version.version_id == version_id)
     }
 
-    /// The latest version committed on `branch_name` — the caller's branch, or
-    /// [`DEFAULT_BRANCH_NAME`] when the request names none.
+    /// The latest version committed on `branch_name`, or — for a request that
+    /// names no branch at all — the newest version of the bundle whatever branch
+    /// it was committed on.
+    ///
+    /// A read that pins no branch asks for the bundle's own latest commit, so it
+    /// resolves the newest version in the history rather than the newest one on
+    /// any single branch: a caller that reads a bundle without pinning a branch
+    /// gets what was written last.
     pub fn latest_on_branch(
         &self,
         branch_name: Option<&str>,
     ) -> Option<&ConfigurationBundleVersionRecord> {
-        let branch = branch_name.unwrap_or(DEFAULT_BRANCH_NAME);
+        let Some(branch) = branch_name else {
+            return self.versions.last();
+        };
         self.versions
             .iter()
             .rev()
@@ -3518,6 +3581,13 @@ pub struct ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState
     /// outlives the resource it names, where every record above is validated
     /// against a resource the store still holds.
     pub accepted_deletes: AcceptedDeletes,
+    /// WHICH REQUEST each served `clientToken` was first served for, keyed by the
+    /// operation and the token ([`client_token_requests`]), so a repeat of one token with
+    /// DIFFERENT parameters is refused rather than applied. Separate from the maps above
+    /// because those record what a token PRODUCED — which answers a replay — while this one
+    /// records what it was presented WITH, which answers whether the repeat is the same
+    /// request at all.
+    pub client_token_requests: RememberedRequests,
     /// Bumped on every mint, so two runtimes created in the same instant with
     /// the same name still get distinct ids.
     mint_counter: u64,
@@ -3563,6 +3633,18 @@ const ID_SUFFIX_LEN: usize = 10;
 /// the model's pattern allows).
 fn suffix_for(name: &str, counter: u64, at: SystemTime) -> String {
     suffix_of_length(name, counter, at, ID_SUFFIX_LEN)
+}
+
+/// The same derivation written in UPPER-CASE alphanumerics, for an id this
+/// service issues in that alphabet.
+///
+/// A gateway TARGET's id is ten upper-case alphanumerics: `TargetId`'s pattern
+/// `^[0-9a-zA-Z]{10}$` admits either case, and the ids this service hands back
+/// are the ones the service it emulates issues, which are upper case. Derived
+/// from [`suffix_for`] so one derivation mints every id of this service and only
+/// the alphabet differs.
+fn upper_suffix_for(name: &str, counter: u64, at: SystemTime) -> String {
+    suffix_for(name, counter, at).to_ascii_uppercase()
 }
 
 /// `len` characters of the same derivation [`suffix_for`] uses, for an id whose

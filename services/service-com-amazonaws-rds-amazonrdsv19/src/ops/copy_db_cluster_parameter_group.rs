@@ -185,7 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(CopyDBClusterParameterGroupError::invalid_parameter_value)?;
         let tags = input.tags.unwrap_or_default();
-        crate::state::check_tags(&tags)
+        crate::state::check_created_tags(&tags, crate::state::tag_key_origin(ctx))
             .map_err(CopyDBClusterParameterGroupError::invalid_parameter_value)?;
 
         // No store means this service was mounted on an engine it has no state in, so it

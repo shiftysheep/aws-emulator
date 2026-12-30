@@ -99,13 +99,13 @@ pub const ENDPOINT_TYPE_MULTI_REGION: &str = "MultiRegion";
 /// The `endpointType` that gives every configured Region its own endpoint.
 pub const ENDPOINT_TYPE_PER_REGION: &str = "PerRegion";
 
-// Where an endpoint's published `domainName` comes from: the ADDRESS this emulator answers
-// that endpoint's own HTTP requests at ([`super::endpoint_domain`], opened by
-// `super::endpoint_plane`) — the `host:port` of the listener the core opened for it, which is
-// the one address a client on this machine can reach the endpoint at. The core's own reading
-// of that listener is kept BESIDE it ([`Endpoint::published_authority`]), and both are in the
+// Where an endpoint's published `domainName` comes from: the NAME this service publishes the
+// endpoint under ([`super::endpoint_domain`], composed by `super::endpoint_plane` as the
+// address is opened) — a DNS host name of this very endpoint, which is what the member's own
+// shape carries. The `host:port` of the listener this emulator answers that endpoint's own
+// HTTP requests on is kept BESIDE it ([`Endpoint::published_authority`]), and both are in the
 // engine-wide registers of what answers where, so an in-process client handed the published
-// address reaches that endpoint's own handler.
+// name reaches that endpoint's own handler.
 
 /// The `EndpointState` of a stored endpoint: the model's enum values
 /// (`ENDPOINT_STATE_VALUES` in `ops::types`).
@@ -251,15 +251,16 @@ pub struct Endpoint {
     pub endpoint_arn: String,
     pub description: Option<String>,
     pub endpoint_type: String,
-    /// The address the endpoint as a whole answers on, as its `domainName` reports it: the
-    /// address this service published for it ([`super::endpoint_domain`]).
+    /// The name the endpoint as a whole is published under, as its `domainName` reports it:
+    /// the DNS host name this service published for it ([`super::endpoint_domain`]).
     pub domain_name: String,
-    /// The `host:port` the CORE says the listener opened for this endpoint is dialable at
-    /// ([`super::endpoint_plane`]).
+    /// The `host:port` of the listener this emulator answers this endpoint's own HTTP
+    /// requests on ([`super::endpoint_plane`]), in the spelling the caller that provisioned
+    /// it reaches.
     ///
-    /// Kept beside [`Self::domain_name`], which the two readings agree on unless the operator
-    /// bound a wildcard address — where the core names the loopback interface and the
-    /// published address names the one the provisioning caller reached this emulator at.
+    /// Kept beside [`Self::domain_name`]: the published name carries no port — `DomainName`
+    /// admits none — so this is the address behind it, which is what a client dials the
+    /// endpoint's own socket by.
     pub published_authority: String,
     pub auth_type: String,
     pub auto_deployment_mode: String,
@@ -1154,6 +1155,35 @@ impl ComAmazonawsLambdawebLambdawebState {
         self.prune_endpoint_planes();
         Some(removed)
     }
+
+    /// Which stored endpoint is PUBLISHED under the host `host`: the Region-and-name key of
+    /// the web function it belongs to and the endpoint's own name, or `None` when no endpoint
+    /// of this store publishes that host.
+    ///
+    /// The host a request STATED is the whole of what names a web function endpoint to a
+    /// client: its `domainName` is "the domain name assigned to the endpoint", so a request
+    /// addressed to that name addresses THAT endpoint whatever port of this emulator it
+    /// arrived on ([`super::endpoint_domain`]). Read without regard to case, because a DNS
+    /// name is compared that way (RFC 4343) and a client writes its `Host` in whatever case it
+    /// holds, and with any userinfo and port taken off, because they are no part of the name.
+    ///
+    /// The ONE resolution of a published host, so the claim this service makes on such a
+    /// request and the endpoint that answers it cannot disagree.
+    #[must_use]
+    pub fn endpoint_published_under(&self, host: &str) -> Option<(FunctionKey, String)> {
+        let named = ::service_common::data_plane_addressing::host_only(host.trim())
+            .trim_end_matches('.');
+        if named.is_empty() {
+            return None;
+        }
+        self.functions.iter().find_map(|(key, function)| {
+            function
+                .endpoints
+                .values()
+                .find(|endpoint| endpoint.domain_name.eq_ignore_ascii_case(named))
+                .map(|endpoint| (key.clone(), endpoint.endpoint_name.clone()))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1171,7 +1201,8 @@ mod tests {
             description: None,
             regions: BTreeMap::new(),
             endpoint_type: ENDPOINT_TYPE_HOME_REGION.to_string(),
-            domain_name: "127.0.0.1:8080".to_string(),
+            domain_name: "0123456789abcdef0123456789abcdef.lambda-web.us-east-1.localhost"
+                .to_string(),
             published_authority: "127.0.0.1:8080".to_string(),
             auth_type: AUTH_TYPE_IAM.to_string(),
             auto_deployment_mode: DEFAULT_AUTO_DEPLOYMENT_MODE.to_string(),

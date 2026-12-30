@@ -223,23 +223,68 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // reword it.
         //
         // This endpoint reports a constraint its MODEL declares on the ELEMENTS of a
-        // collection member against that MEMBER: no element position, no `member` step
-        // and no element value, with every requirement the element shape declares nested
-        // inside `Member must satisfy constraint: [ … ]` — so a caller is told what every
-        // element of that member has to satisfy, rather than which one element offended.
-        // The framework reports it at the offending element instead, which is the only
-        // difference; every other clause, the envelope, the member paths and the error
-        // code stay the framework's, which is also the code this `restJson1` service
-        // already answers a constraint refusal with.
+        // collection member, and one its VALUES broke where the member is a map, against
+        // that MEMBER: no element position, no entry key, no `member` step and no element
+        // value, with every requirement the element or value shape declares nested inside
+        // `Member must satisfy constraint: [ … ]` / `Map value must satisfy constraint:
+        // [ … ]` — so a caller is told what every element or value of that member has to
+        // satisfy, rather than which one of them offended. The framework reports it at the
+        // offending element or entry instead, which is the only difference; every other
+        // clause, the envelope, the member paths and the error code stay the framework's,
+        // which is also the code this `restJson1` service already answers a constraint
+        // refusal with.
+        //
+        // This endpoint also states every clause WITHOUT the value that broke the
+        // constraint: `Value at '<member>' failed to satisfy constraint: …`, whatever
+        // the member and whatever the class — a pattern, a bound, a length or a value
+        // set. The requirement is what the caller has to satisfy, and the value it sent
+        // is already in its own request, so the refusal carries nothing of it back; that
+        // is the same half the framework already drops for a collection, applied to every
+        // member of every operation here rather than to collections alone.
         //
         // An authentication refusal is a different failure with its own code and status,
         // and nothing about it is this service's to word.
-        service_common::validation_message::aws_validation_refusal_over_elements(
-            refusal,
+        let stated = match refusal {
+            // An enumerated type's admissible values are listed in the order this family's
+            // front door walks its own TABLE of them, which is neither the order the model
+            // declares them in nor lexicographic, so each violation is re-ordered before
+            // the envelope is rendered — the same derivation the Kinesis Video Streams
+            // control plane states its sets in. It is computed from the declared values
+            // alone, so it belongs to the enumerated TYPE rather than to a member, an
+            // operation or a depth, and a type the model gains needs no row anywhere.
+            // Only the values move: the member path, the value half and the requirement's
+            // wording stay with the one place that writes them.
+            Refusal::Invalid(violations) => Refusal::Invalid(
+                violations
+                    .iter()
+                    .map(service_common::validation_message::in_hashed_enum_order)
+                    .collect(),
+            ),
+            other => other.clone(),
+        };
+        service_common::validation_message::aws_validation_refusal_over_collections_quoting_withholding_violations(
+            &stated,
             INPUT_SCHEMAS,
-            // This endpoint quotes a `@pattern` requirement as the MODEL declares it,
-            // anchors and all — the framework's own rendering of the expression.
-            str::to_string,
+            // This endpoint quotes a `@pattern` requirement as the expression a value has
+            // to match, WITHOUT the `^`/`$` pair the model writes around it: the
+            // expression is the requirement, and the pair is the model's own full-match
+            // wrapping of it.
+            service_common::validation::unanchored,
+            // A grouped clause quotes no collection either: see the paragraph above.
+            |_| None,
+            // Every member, every class: see the paragraph above.
+            |_| true,
+            // A constraint one of a MAP's values broke, stated at the map member with the
+            // value shape's whole declared set and no value — the map counterpart of the
+            // element grouping, read off the same input schemas and quoting a `@pattern`
+            // the same way every other requirement of this endpoint quotes one.
+            |path| {
+                service_common::validation_message::map_value_set_clause(
+                    path,
+                    INPUT_SCHEMAS,
+                    service_common::validation::unanchored,
+                )
+            },
         )
     }
 

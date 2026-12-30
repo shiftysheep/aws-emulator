@@ -14,6 +14,12 @@
 //! `ForbiddenException`. A member that wants its own message gone redacts it through
 //! `RedactChannelMessage`, which the model does let a sender or a moderator do.
 //!
+//! What the deletion ASKS FOR is that the channel hold no message under the `MessageId`: for
+//! an id it holds nothing under that already stands, and this operation declares no error at
+//! all for a message that is not there, so the deletion is IDEMPOTENT — a repeat of a served
+//! delete, and a delete of an id the channel never held, answer the modelled 204 the way the
+//! first one did.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -241,12 +247,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // idempotency entry that named it both go — the one rule for taking a message out
         // of a channel ([`crate::state::ChannelRecord::remove_message_in`], which takes the
         // message only out of the sub-channel this request addresses).
-        if !channel.remove_message_in(sub_channel_id.as_deref(), &input.message_id) {
-            // This operation models no `NotFoundException` for a message, so a message
-            // the channel does not hold is refused at the message level with the
-            // modelled `ForbiddenException`, as the other message operations do.
-            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
-        }
+        //
+        // What this request ASKS FOR is that the channel hold no message under that id, and
+        // for an id the channel holds nothing under that already stands: the operation
+        // declares no error at all for a message that is not there, so there is nothing for
+        // it to report and the deletion is IDEMPOTENT — a repeat of a served delete answers
+        // the way the first one did. Whether the channel ever held such a message is still
+        // not disclosed: this answer carries no body, and the reads that would report the
+        // message keep the one access refusal they word for a `MessageId` they hold nothing
+        // under ([`crate::state::ABSENT_MESSAGE_REFUSAL`]).
+        channel.remove_message_in(sub_channel_id.as_deref(), &input.message_id);
 
         Ok(DeleteChannelMessageOutput)
     }

@@ -7,13 +7,15 @@
 //! documented EC2 on-demand filter set selects a priced SKU, a reservable product's
 //! offer document carries every term type it is offered under, an unmatched
 //! `DescribeServices` filter is an empty list, an input-constraint violation is the
-//! only client-input error this API models, an unresolvable price-list file is
-//! `NotFoundException`, an unpublished currency is an authorization outcome, and an
+//! only client-input error this API models, an ARN no price list has is
+//! `NotFoundException` while a format a price list is not published in is an
+//! eligibility refusal, an unpublished currency is an authorization outcome, and an
 //! unissued `NextToken` is refused with this API's own invariant message.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_pricing_awspricelistservice::scaffolded::wire_http_status;
 
 use super::pricing_support::{
     all_offer_documents, attribute_values, err, error_message, list_member, offer_attribute,
@@ -750,7 +752,7 @@ async fn an_input_constraint_violation_is_an_invalid_parameter_exception() {
 }
 
 #[tokio::test]
-async fn a_price_list_file_that_resolves_to_nothing_is_not_found() {
+async fn a_price_list_file_that_resolves_to_nothing_is_refused() {
     let router = router();
 
     // A known (ARN, format) pair, for the rows below to contrast with.
@@ -771,10 +773,10 @@ async fn a_price_list_file_that_resolves_to_nothing_is_not_found() {
         .expect("a listed price list carries its ARN")
         .to_string();
 
-    // An (ARN, FileFormat) pair that resolves to no price-list file is refused with the
-    // modelled NotFoundException (HTTP 400), not the 404 ResourceNotFoundException this
-    // operation also models; the message is built from the ARN and the format asked
-    // for. The rows differ in which half of the pair is unresolvable.
+    // An ARN no price list in the catalog has names a RESOURCE that does not resolve: the
+    // modelled NotFoundException (HTTP 400), not the ResourceNotFoundException this
+    // operation also models; the message is built from the ARN and the format asked for.
+    // The rows differ in which part of the ARN is unresolvable.
     let cases: &[(&str, &str, &str)] = &[
         (
             "an ARN no price list has",
@@ -791,8 +793,6 @@ async fn a_price_list_file_that_resolves_to_nothing_is_not_found() {
             "arn:aws:pricing:::price-list/aws/NotAService/USD/20230101000000/us-east-1",
             "json",
         ),
-        ("a known ARN in a format it is not published in", &known_arn, "parquet"),
-        ("a known ARN in another unpublished format", &known_arn, "xml"),
     ];
 
     for (case, arn, file_format) in cases.iter().copied() {
@@ -811,8 +811,35 @@ async fn a_price_list_file_that_resolves_to_nothing_is_not_found() {
         );
     }
 
+    // A price list that DOES resolve, asked for in a format it is not published in, is the
+    // other outcome: `FileFormat` is documented as a value "obtained from the
+    // ListPriceLists response", so a format outside the set that response listed is a file
+    // the caller is not entitled to — an authorization outcome whose fixed sentence
+    // carries no request data. The rows differ in the unpublished format asked for.
+    for file_format in ["parquet", "xml", "PARQUET", "txt"] {
+        let parsed = err(
+            &router,
+            "GetPriceListFileUrl",
+            &json!({ "PriceListArn": known_arn, "FileFormat": file_format }),
+            400,
+            "AccessDeniedException",
+        )
+        .await;
+        let message = error_message(&parsed);
+        assert_eq!(
+            message, "Caller is not eligible to retrieve the provided price list",
+            "case the format {file_format}: expected the API's fixed sentence, got \
+             {message:?}"
+        );
+        assert!(
+            !message.contains(&known_arn) && !message.contains(file_format),
+            "case the format {file_format}: the sentence must carry no request data, got \
+             {message:?}"
+        );
+    }
+
     // Every format the entry DOES list resolves: `FileFormat` is documented as a value
-    // "obtained from the ListPriceLists response", so the refusal above is reached only
+    // "obtained from the ListPriceLists response", so the refusals above are reached only
     // for a pair the service never listed.
     let listed_formats: Vec<String> = list_member(&listed, "PriceLists")
         .first()
@@ -853,7 +880,9 @@ async fn a_currency_the_api_does_not_publish_is_an_authorization_refusal() {
 
     // A pattern-valid ISO-4217 code the Price List API publishes no price lists in is
     // an authorization outcome, with a fixed sentence carrying no request data — not a
-    // bad parameter. The rows differ in which unpublished currency is asked for.
+    // bad parameter. The status is the one this awsJson service puts on a client fault
+    // (`wire_http_status`), whatever `@httpError` the shape declares. The rows differ in
+    // which unpublished currency is asked for.
     for currency in ["ZZZ", "EUR", "GBP", "JPY", "AUD"] {
         let parsed = err(
             &router,
@@ -863,7 +892,7 @@ async fn a_currency_the_api_does_not_publish_is_an_authorization_refusal() {
                 "CurrencyCode": currency,
                 "EffectiveDate": JAN_1_2024,
             }),
-            401,
+            wire_http_status(401),
             "AccessDeniedException",
         )
         .await;

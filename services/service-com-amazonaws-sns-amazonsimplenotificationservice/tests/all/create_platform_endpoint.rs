@@ -31,9 +31,10 @@ use std::collections::HashMap;
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::{
     attribute_flag, custom_user_data_refusal, endpoint_token_conflict_refusal,
     mobile_push_unknown_attribute_refusal, platform_application_arn, platform_endpoint_arn,
-    ATTRIBUTES_MEMBER, CHANNEL_ENDPOINT_ATTRIBUTE_NAMES, ENDPOINT_CUSTOM_USER_DATA_ATTRIBUTE,
-    ENDPOINT_ENABLED_ATTRIBUTE, ENDPOINT_TOKEN_ATTRIBUTE, MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES,
-    PLATFORM_APPLICATION_DOES_NOT_EXIST, PLATFORM_NAMES, PLATFORM_WITH_CHANNEL_ENDPOINTS,
+    AttributeMember, ATTRIBUTES_MEMBER, CHANNEL_ENDPOINT_ATTRIBUTE_NAMES,
+    ENDPOINT_CUSTOM_USER_DATA_ATTRIBUTE, ENDPOINT_ENABLED_ATTRIBUTE, ENDPOINT_TOKEN_ATTRIBUTE,
+    MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES, PLATFORM_APPLICATION_DOES_NOT_EXIST, PLATFORM_NAMES,
+    PLATFORM_WITH_CHANNEL_ENDPOINTS,
 };
 
 use super::create_platform_application::{attribute_params, registered_application};
@@ -769,13 +770,13 @@ async fn bad_arguments_are_refused_as_bad_input() {
         );
     }
 
-    // The user data's published size bound, on each side of it: "less than 2KB"
-    // (`CreatePlatformEndpointInput$CustomUserData` doc), so the most an endpoint holds
-    // is one byte under 2 KiB — the bound itself is accepted and one byte past it is not.
+    // The user data's size bound, on each side of it: the service's own refusal names 2048
+    // bytes of UTF-8 as the ceiling and accepts a value of exactly that size, so the bound
+    // itself is accepted and one byte past it is not.
     assert_eq!(
         MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES,
-        2 * 1024 - 1,
-        "the published bound is one byte under 2 KiB, got {MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES}"
+        2 * 1024,
+        "the ceiling the service names is 2 KiB, got {MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES}"
     );
     let at_bound = "u".repeat(MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES);
     let past_bound = "u".repeat(MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES + 1);
@@ -808,13 +809,15 @@ async fn bad_arguments_are_refused_as_bad_input() {
         &[],
     )
     .await;
-    // The size refusal, pinned as literal text: the member, the published ceiling and
-    // the size the request offered.
-    let message = "Invalid parameter: CustomUserData - at most 2047 bytes: 2048";
+    // The size refusal, pinned as literal text: the attribute whose value was measured, the
+    // published ceiling and the encoding the bytes are counted in. This call carried the
+    // data in its own member, so the sentence carries no `Attributes` frame.
+    let message = "Invalid parameter: Invalid value for attribute: CustomUserData: must be at \
+                  most 2048 bytes long in UTF-8 encoding";
     assert_eq!(
-        custom_user_data_refusal(&past_bound).as_deref(),
+        custom_user_data_refusal(&past_bound, AttributeMember::Named).as_deref(),
         Some(message),
-        "the size refusal must state the member, the ceiling and the size offered"
+        "the size refusal must state the attribute, the ceiling and the encoding"
     );
     refused(
         "user data one byte past the published bound",

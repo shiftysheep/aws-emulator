@@ -240,7 +240,7 @@ pub fn next_hub_content_version(greatest: &str) -> String {
 /// (`DescribeHubContent$HubContentDependencies`) — i.e. what the document declares under
 /// this member, each entry carrying the two members the modelled `HubContentDependency`
 /// has.
-const DOCUMENT_DEPENDENCIES: &str = "Dependencies";
+pub const DOCUMENT_DEPENDENCIES: &str = "Dependencies";
 
 /// The dependencies `document` declares, as `DescribeHubContent` reports them.
 ///

@@ -73,6 +73,11 @@ pub fn engine_log_type(wire: EngineWire) -> &'static str {
     match wire {
         EngineWire::Postgres => POSTGRESQL_LOG_TYPE,
         EngineWire::MySql => MYSQL_ERROR_LOG_TYPE,
+        // The SQL Server engines publish their own error log under the same name as the MySQL
+        // family's — one value, named for the LOG rather than for either engine
+        // (`crate::state::instance_log_exports`, whose value list for these engines is `agent`
+        // and `error`).
+        EngineWire::Tds => MYSQL_ERROR_LOG_TYPE,
     }
 }
 
@@ -200,7 +205,7 @@ impl Severity {
                     .unwrap_or(Self::Warning);
                 self.log_rank() >= floor.log_rank()
             }
-            EngineWire::MySql => {
+            EngineWire::MySql | EngineWire::Tds => {
                 matches!(self, Self::Warning | Self::Error | Self::Fatal | Self::Panic)
             }
         }
@@ -271,6 +276,13 @@ pub fn rendered(facts: &SessionFacts, at: SystemTime, line: &LogLine) -> String 
             facts.connection_id,
             mysql_label(line.severity),
         ),
+        // The SQL Server error log writes the instant and the session the line belongs to
+        // (`spid<id>`) in front of the message.
+        EngineWire::Tds => format!(
+            "{} spid{} {message}",
+            instant_to_the_second(at),
+            facts.connection_id,
+        ),
     }
 }
 
@@ -285,11 +297,17 @@ fn truncated(message: &str) -> String {
 /// The instant as PostgreSQL's `%t` prints it: the date and time to the second, with the
 /// time zone the server logs in, which is UTC here.
 fn postgres_instant(at: SystemTime) -> String {
+    format!("{} UTC", instant_to_the_second(at))
+}
+
+/// The instant as the date and time to the second, with no zone suffix: the form the SQL
+/// Server error log writes in front of the session a line belongs to, and the form the
+/// PostgreSQL prefix above is built from.
+fn instant_to_the_second(at: SystemTime) -> String {
     let rendered = super::pg_server::timestamptz_text(epoch_seconds(at));
-    let to_the_second = rendered
+    rendered
         .split_once('.')
-        .map_or(rendered.as_str(), |(whole, _)| whole);
-    format!("{to_the_second} UTC")
+        .map_or(rendered.clone(), |(whole, _)| whole.to_string())
 }
 
 /// The instant as the MySQL error log prints it: the ISO 8601 UTC form its

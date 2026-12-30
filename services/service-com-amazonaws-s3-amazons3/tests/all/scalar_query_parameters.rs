@@ -197,10 +197,16 @@ async fn a_bucket_page_bound_that_bounds_no_page_is_refused_by_naming_the_parame
     }
 }
 
-/// One object listing: the operation, and the query that addresses it.
+/// One object listing: the operation, the query that addresses it, and the `<ArgumentName>` /
+/// `<Message>` pair it refuses a page bound OUTSIDE the bounds with.
 struct Listing {
     call: &'static str,
     address: &'static str,
+    /// What the `<ArgumentName>` of that refusal names, and the sentence it carries: recorded
+    /// behaviour per operation — the listings of a bucket's CURRENT objects name the modelled
+    /// member and state the bounds, the version listing names the query parameter and says it
+    /// cannot be negative.
+    out_of_bounds: (&'static str, &'static str),
 }
 
 /// The three listings that bind a `max-keys`
@@ -210,14 +216,23 @@ const LISTINGS: &[Listing] = &[
     Listing {
         call: "ListObjects",
         address: "",
+        out_of_bounds: (
+            "maxKeys",
+            "Argument maxKeys must be an integer between 0 and 2147483647",
+        ),
     },
     Listing {
         call: "ListObjectsV2",
         address: "list-type=2",
+        out_of_bounds: (
+            "maxKeys",
+            "Argument maxKeys must be an integer between 0 and 2147483647",
+        ),
     },
     Listing {
         call: "ListObjectVersions",
         address: "versions",
+        out_of_bounds: ("max-keys", "max-keys cannot be negative"),
     },
 ];
 
@@ -261,17 +276,13 @@ async fn an_object_page_bound_that_bounds_no_page_is_refused_by_naming_the_param
             );
         }
 
-        // An integer BELOW the bound a page of objects may be asked for. The two surfaces word
-        // it differently — recorded behavior: the original listings name the QUERY parameter
-        // and say it cannot be negative, while the V2 listing names the MODELLED member in a
-        // sentence that states the published bounds. Neither states the value.
-        let (argument, message) = match listing.call {
-            "ListObjectsV2" => (
-                "maxKeys",
-                "Argument maxKeys must be an integer between 0 and 2147483647",
-            ),
-            _ => ("max-keys", "max-keys cannot be negative"),
-        };
+        // An integer BELOW the bound a page of objects may be asked for. WHICH sentence and
+        // which `<ArgumentName>` the refusal carries is settled by the OPERATION that served it
+        // — recorded behaviour, carried in the table above: the listings of what a bucket
+        // currently holds name the MODELLED member in a sentence stating the published bounds,
+        // while the version listing names the QUERY parameter and says it cannot be negative.
+        // Neither sentence states the value, which the envelope echoes beside it.
+        let (argument, message) = listing.out_of_bounds;
         for (why, value) in [
             ("one below the minimum", "-1"),
             ("far below the minimum", "-1000"),

@@ -21,7 +21,9 @@
 //!    rules the model does NOT express — a resource policy that is not a JSON document,
 //!    and a cross-account source role in the investigation account — are worded as the
 //!    service words those error classes instead, and are pinned by
-//!    `tests/all/service_worded_refusals.rs`.
+//!    `tests/all/service_worded_refusals.rs`; a pagination token a listing cannot resume
+//!    from states no clause at all and is pinned by
+//!    `tests/all/pagination_token_refusal_wording.rs`.
 //! 2. A `ResourceNotFoundException` message names the modelled RESOURCE TYPE that is
 //!    absent — `<Resource> does not exist.` — and carries nothing of the identifier
 //!    that named it. The rows span the six operations that read or write a group by
@@ -34,8 +36,8 @@
 //!    request did not carry is the only `Value null` subject, and a violation raised on
 //!    a value whose bytes are withheld — a `@sensitive` member's — is stated as every
 //!    other present-but-invalid member is. The rows span the two subjects, the
-//!    constraint classes a withheld value can break, and both layers that word one (the
-//!    boundary walk and a handler's own rule).
+//!    constraint classes a withheld value can break, and the refusal a handler states
+//!    itself for the same withheld member, which carries no clause and no value either.
 
 use std::sync::Arc;
 
@@ -439,18 +441,6 @@ async fn a_validation_refusal_names_the_member_and_its_constraint_and_echoes_no_
             )]),
         ),
         (
-            "a page token this operation never issued",
-            "GET",
-            "/investigationGroups?nextToken=not-a-token".to_string(),
-            None,
-            "not-a-token".to_string(),
-            envelope(&[clause(
-                "nextToken",
-                "Member must be a pagination token returned by a previous \
-                 ListInvestigationGroups call",
-            )]),
-        ),
-        (
             "an identifier outside its pattern",
             "GET",
             format!("/investigationGroups/{}", label("bad identifier")),
@@ -701,10 +691,12 @@ type SubjectCase = (
     String,
 );
 
-/// The requirement the HANDLER states for a page token it did not issue — the layer
-/// below the boundary walk, which words the same member without a value either.
-const PAGE_TOKEN_REQUIREMENT: &str =
-    "Member must be a pagination token returned by a previous ListInvestigationGroups call";
+/// The sentence the PAGINATION layer refuses a token it cannot resume from with — the
+/// layer below the boundary walk, which names the operation and what the token's own
+/// payload left unreadable, and states no clause about the member at all.
+fn page_token_refusal(token: &str) -> String {
+    state::pagination_token_message("ListInvestigationGroups", token)
+}
 
 #[tokio::test]
 async fn a_withheld_sensitive_value_is_named_as_a_present_member_and_only_absence_is_null() {
@@ -755,7 +747,7 @@ async fn a_withheld_sensitive_value_is_named_as_a_present_member_and_only_absenc
             format!("/investigationGroups?nextToken={at_the_bound}"),
             None,
             Some(at_the_bound.clone()),
-            envelope(&[clause("nextToken", PAGE_TOKEN_REQUIREMENT)]),
+            page_token_refusal(&at_the_bound),
         ),
         (
             "a short withheld page token no page issued",
@@ -763,7 +755,7 @@ async fn a_withheld_sensitive_value_is_named_as_a_present_member_and_only_absenc
             "/investigationGroups?nextToken=not-a-token".to_string(),
             None,
             Some("not-a-token".to_string()),
-            envelope(&[clause("nextToken", PAGE_TOKEN_REQUIREMENT)]),
+            page_token_refusal("not-a-token"),
         ),
         (
             "a required member the request never carried, the one absent subject",

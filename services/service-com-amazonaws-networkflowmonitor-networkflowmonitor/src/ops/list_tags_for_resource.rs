@@ -156,14 +156,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // changes the clock already owes, exactly as `GetScope`/`GetMonitor` do.
         state.settle(::std::time::SystemTime::now());
 
-        // `resourceArn` is only constrained to be SOME ARN by the model, so whether
-        // it names a resource of this service is this handler's to enforce: there
-        // are no tags to report for a resource that does not exist.
+        // `resourceArn` is only constrained to be SOME ARN by the model, and the front
+        // door has already refused one naming another vendor
+        // (`crate::service::front_door`), so what is left for this handler is whether the
+        // ARN names a resource this store holds: there are no tags to report for a
+        // resource that does not exist. The refusal is the TAGGING layer's own, raised
+        // through the channel that carries it (`crate::scaffolded::Scaffolded::tagging`),
+        // because this surface was asked for no resource class of this service.
         let Some(tags) = state.tags_by_arn(&input.resource_arn) else {
-            return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
-                crate::state::not_found(crate::state::TAGGED_RESOURCE, &input.resource_arn),
-            )
-            .into());
+            return Err(crate::scaffolded::Scaffolded::tagging(
+                ::service_common::tagging_refusal::TaggingRefusal::not_found(),
+            ));
         };
 
         Ok(ListTagsForResourceOutput {

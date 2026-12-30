@@ -736,21 +736,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         }
 
         // `ServerSideEncryption` is an enum member whose value is withheld from the codec when
-        // it is outside the published set, so this is where such a value is answered, the way
-        // `PutObject`'s own does. "Unrecognized or unsupported values won't write a destination
-        // object and will receive a 400 Bad Request response"
-        // (`CopyObjectRequest$ServerSideEncryption`), which is the
-        // `InvalidArgument` S3 publishes for an encryption method it does not support —
-        // answered through the one envelope every write and the boundary itself refuse such a
-        // value with ([`crate::service::object_write::rejected_encryption_method`]), and
-        // after the class, the tag set and the redirect above, which S3 answers for a copy
-        // carrying both.
-        if let Some(refusal) = crate::service::object_write::rejected_encryption_method(
-            ctx.parts(),
-            super::types::COPY_OBJECT_INPUT_SCHEMA,
-        ) {
-            return Err(refusal);
-        }
+        // it is outside the published set, so such a value is read back off the request itself
+        // and answered with the other encryption asks below. "Unrecognized or unsupported values
+        // won't write a destination object and will receive a 400 Bad Request response"
+        // (`CopyObjectRequest$ServerSideEncryption`), which is the `InvalidArgument` S3
+        // publishes for an encryption method it does not support — answered after the class, the
+        // tag set and the redirect above, which S3 answers for a copy carrying both.
 
         // WHETHER the destination bucket serves a CUSTOMER-PROVIDED key at all comes first: a
         // DIRECTORY bucket does not, so the ASK is refused with the restriction that kind of
@@ -778,97 +769,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             }
         }
 
-        // The CUSTOMER-PROVIDED key this copy asks the DESTINATION object to be stored under,
-        // read off the three members that carry it through the one rule every call of this
-        // service reads such a key by ([`crate::state::requested_customer_key`]): the algorithm
-        // S3 serves, a key of the length it takes, and the client's own digest of that key,
-        // which is the integrity check the third member exists for. The same reading
-        // `PutObject` judges its own members by, so a copy and a one-shot write naming the same
-        // key are judged alike — and any of the three that does not hold is a value S3 cannot
-        // use, refused before anything is read or written. WHETHER the destination bucket
-        // serves that encryption form at all is that bucket's own answer, above. Judged before
-        // the destination bucket is RESOLVED, deliberately and as `PutObject` orders its own:
-        // the members are unusable whatever bucket they address, so a malformed key is refused
-        // for the key rather than for the bucket it named.
-        // The members that QUALIFY an SSE-KMS write — the encryption context and the S3 Bucket
-        // Key — are judged BEFORE the key the request supplies itself, through the one place
-        // that precedence lives
-        // ([`crate::service::object_write::kms_qualifier_member_refusal`]): neither names an
-        // encryption method of its own, so a request carrying one without
-        // `x-amz-server-side-encryption: aws:kms` is answered about the header it is MISSING
-        // whatever else it carried (recorded response), where the KMS KEY, which does name such
-        // a method, is answered with this copy's other encryption asks below.
-        if let Some(refusal) = crate::service::object_write::kms_qualifier_member_refusal(
-            input.server_side_encryption.as_deref(),
-            input.ssekms_encryption_context.as_deref(),
-            input.bucket_key_enabled,
-        ) {
-            return Err(refusal);
-        }
-
-        let customer_key = crate::state::requested_customer_key(
-            input.sse_customer_algorithm.as_deref(),
-            input.sse_customer_key.as_deref(),
-            input.sse_customer_key_md5.as_deref(),
-            crate::state::ManagedEncryptionAsk {
+        // The ENCRYPTION this copy asks the DESTINATION object to be stored under, judged whole
+        // and in the order S3 answers these members in, through the one place that order lives
+        // for every write of this service
+        // ([`crate::service::object_write::asked_encryption`]): the CUSTOMER-PROVIDED key the
+        // three SSE-C members carry, the encryption CONTEXT's own encoding, a member only
+        // SSE-KMS has stated without an SSE-KMS algorithm, and last a method S3 does not
+        // implement — the same reading `PutObject` judges its own members by, so a copy and a
+        // one-shot write naming the same headers are answered alike, and nothing is read or
+        // written under an encryption any of them refuses. WHETHER the destination bucket serves
+        // a customer-provided key at all is that bucket's own answer, above. Judged before the
+        // destination bucket is RESOLVED, deliberately and as `PutObject` orders its own: the
+        // members are unusable whatever bucket they address, so a malformed key is refused for
+        // the key rather than for the bucket it named.
+        //
+        // "If the encryption setting in your request is different from the default encryption
+        // configuration of the destination bucket, the encryption setting in your request takes
+        // precedence"; a copy that names none of these members inherits the DESTINATION bucket's
+        // default instead, resolved below.
+        let crate::service::object_write::AskedEncryption {
+            customer_key,
+            requested,
+        } = crate::service::object_write::asked_encryption(
+            crate::service::object_write::StatedEncryption {
                 algorithm: input.server_side_encryption.as_deref(),
                 kms_key_id: input.ssekms_key_id.as_deref(),
-            },
-        )
-        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
-
-        // The encryption configuration this copy ASKED for, taken from the modelled
-        // members the request carried. "If the encryption setting in your request is
-        // different from the default encryption configuration of the destination bucket,
-        // the encryption setting in your request takes precedence"; a request that names
-        // none of them inherits the DESTINATION bucket's default instead, resolved
-        // below.
-        //
-        // A customer-provided key and an S3-managed one are alternatives, which the reading
-        // above already refused; what is left here is which of the two this copy records — the
-        // key's algorithm and DIGEST for the one, and the S3-managed members for the other,
-        // exactly as `PutObject` records them.
-        let requested = match &customer_key {
-            Some(key) => crate::state::customer_key_encryption(key),
-            None => crate::state::ObjectEncryption {
-                sse_algorithm: input.server_side_encryption.clone(),
-                kms_key_id: input.ssekms_key_id.clone(),
-                kms_encryption_context: input.ssekms_encryption_context.clone(),
+                encryption_context: input.ssekms_encryption_context.as_deref(),
                 bucket_key_enabled: input.bucket_key_enabled,
-                ..crate::state::ObjectEncryption::default()
-            }
-            // An S3 Bucket Key asked for beside no algorithm at all qualifies nothing this
-            // request named, so it is not part of what this copy asked for
-            // ([`crate::state::ObjectEncryption::ignoring_an_unqualified_bucket_key`]) and the
-            // copy inherits the destination bucket's default encryption as one naming no member
-            // does.
-            .ignoring_an_unqualified_bucket_key(),
-        };
-        // "This parameter is allowed if and only if SSEAlgorithm is set to aws:kms or
-        // aws:kms:dsse" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`) — each of
-        // the three names something only SSE-KMS has, so one beside another algorithm, or
-        // beside none at all, is a parameter that is not valid for this request. The sentence
-        // such a write earns is decided where every write that binds these members decides it
-        // ([`crate::service::object_write::kms_only_member_refusal`], which the two qualifying
-        // members of such a copy have already been judged by above), so this copy and a
-        // `PutObject` of the same headers are refused identically.
-        if let Some(refusal) = crate::service::object_write::kms_only_member_refusal(&requested) {
-            return Err(refusal);
-        }
-
-        // And the context has to be the MAP that member carries, judged by the one rule every
-        // write that accepts the header is judged by
-        // ([`crate::state::sse_kms::malformed_encryption_context`]), so nothing is stored
-        // under a context no reader could decode.
-        if let Some(value) = crate::state::sse_kms::malformed_encryption_context(
-            requested.kms_encryption_context.as_deref(),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                crate::state::sse_kms::ENCRYPTION_CONTEXT_HEADER,
-                Some(value),
-                crate::state::sse_kms::ENCRYPTION_CONTEXT_MESSAGE,
-            ));
-        }
+                customer_algorithm: input.sse_customer_algorithm.as_deref(),
+                customer_key: input.sse_customer_key.as_deref(),
+                customer_key_md5: input.sse_customer_key_md5.as_deref(),
+            },
+            ctx.parts(),
+            super::types::COPY_OBJECT_INPUT_SCHEMA,
+        )?;
 
         // The Object Lock this copy asks for the DESTINATION version to be stored with — the
         // LAST argument a write states, so a value no mode or hold names is answered here, in

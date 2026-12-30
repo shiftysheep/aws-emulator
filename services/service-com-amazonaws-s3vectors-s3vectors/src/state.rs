@@ -1163,6 +1163,30 @@ pub fn encryption_view(record: &EncryptionRecord) -> EncryptionConfiguration {
     }
 }
 
+/// A stored instant as the timestamp a read of this service reports: the whole second
+/// the reading falls in, with the sub-second part of the clock dropped.
+///
+/// Every timestamp this service models — `VectorBucket$creationTime`,
+/// `VectorBucketSummary$creationTime`, `Index$creationTime` and
+/// `IndexSummary$creationTime` — targets `Timestamp` and carries no
+/// `@timestampFormat` override, so under this service's `restJson1` protocol the member
+/// goes onto the wire as an epoch-seconds NUMBER, and the service reports a creation
+/// instant at second resolution: a sub-second fraction is a form no recorded response
+/// carries, and a client whose deserializer reads the member as an integer cannot read
+/// one. The truncation lives here, in ONE function every view calls, so a single-resource
+/// read and an element of a paged listing report the same instant in the same form rather
+/// than each view deciding for itself.
+///
+/// Reporting only: the stored instant keeps the resolution it was stamped with, so nothing
+/// a read does changes what a later caller sees.
+pub fn reported_instant(at: SystemTime) -> ::aws_smithy_types::DateTime {
+    // `DateTime::from` splits the reading into whole seconds and a NON-NEGATIVE
+    // sub-second remainder, so keeping the seconds is the whole second the instant
+    // falls in, on either side of the epoch; dropping the remainder cannot overflow.
+    let reading = ::aws_smithy_types::DateTime::from(at);
+    ::aws_smithy_types::DateTime::from_secs(reading.secs())
+}
+
 /// The stored bucket as the modelled `VectorBucket` shape GetVectorBucket returns.
 ///
 /// `defaultIndexMode` is reported by every read: the service assigns it when the
@@ -1171,7 +1195,7 @@ pub fn bucket_view(record: &VectorBucketRecord) -> VectorBucket {
     VectorBucket {
         vector_bucket_name: record.name.clone(),
         vector_bucket_arn: record.arn.clone(),
-        creation_time: ::aws_smithy_types::DateTime::from(record.creation_time),
+        creation_time: reported_instant(record.creation_time),
         encryption_configuration: Some(encryption_view(&record.encryption)),
         default_index_mode: Some(record.default_index_mode.clone()),
     }
@@ -1182,7 +1206,7 @@ pub fn bucket_summary_view(record: &VectorBucketRecord) -> VectorBucketSummary {
     VectorBucketSummary {
         vector_bucket_name: record.name.clone(),
         vector_bucket_arn: record.arn.clone(),
-        creation_time: ::aws_smithy_types::DateTime::from(record.creation_time),
+        creation_time: reported_instant(record.creation_time),
     }
 }
 
@@ -1195,7 +1219,7 @@ pub fn index_view(record: &VectorIndexRecord) -> Index {
         vector_bucket_name: record.bucket_name.clone(),
         index_name: record.name.clone(),
         index_arn: record.arn.clone(),
-        creation_time: ::aws_smithy_types::DateTime::from(record.creation_time),
+        creation_time: reported_instant(record.creation_time),
         data_type: record.data_type.clone(),
         dimension: record.dimension,
         distance_metric: record.distance_metric.clone(),
@@ -1248,7 +1272,7 @@ pub fn index_summary_view(record: &VectorIndexRecord) -> IndexSummary {
         vector_bucket_name: record.bucket_name.clone(),
         index_name: record.name.clone(),
         index_arn: record.arn.clone(),
-        creation_time: ::aws_smithy_types::DateTime::from(record.creation_time),
+        creation_time: reported_instant(record.creation_time),
     }
 }
 

@@ -789,9 +789,13 @@ async fn a_synchronous_repeat_of_a_live_execution_name_runs_nothing_again() {
             String::from_utf8_lossy(&read.body)
         );
 
-        // A repeat of the same name carrying a DIFFERENT payload is no repeat of that
-        // execution at all: it is the modelled 409.
-        let refused = invoke(
+        // A repeat of the same name carrying a DIFFERENT payload starts no duplicate either:
+        // the name addresses the one execution already started, so the repeat is answered that
+        // execution rather than running anything again — recorded behaviour, corpus
+        // `simparity-behavioral-aws-v1`, traces
+        // `lambda.invoke-with-a-paused-execution-name-returns-it-and-starts-none` and
+        // `lambda.invoke-with-paused-execution-name-returns-existing-execution`.
+        let other = invoke(
             &router,
             function,
             "",
@@ -801,36 +805,19 @@ async fn a_synchronous_repeat_of_a_live_execution_name_runs_nothing_again() {
         )
         .await;
         assert_eq!(
-            refused.status,
-            409,
-            "case {:?}: expected 409 for a repeat whose payload differs, got {} {}",
+            (other.status, other.header(DURABLE_EXECUTION_ARN_HEADER)),
+            (200, Some(arn.clone())),
+            "case {:?}: expected the execution already started, got {} {}",
             row.case,
-            refused.status,
-            String::from_utf8_lossy(&refused.body)
+            other.status,
+            String::from_utf8_lossy(&other.body)
         );
-        assert_eq!(
-            refused.error_code(),
-            "DurableExecutionAlreadyStartedException",
-            "case {:?}: expected the modelled refusal, got {}",
-            row.case,
-            refused.error_code()
-        );
-        let message = refused
-            .string("Message")
-            .or_else(|| refused.string("message"))
-            .unwrap_or_default();
-        assert!(
-            message.contains(row.execution),
-            "case {:?}: expected the refusal to name the execution {:?}, got {message:?}",
-            row.case,
-            row.execution
-        );
-        // The refusal started nothing either.
+        // The repeat started and ran nothing either.
         let history = get_history(&router, &arn).await;
         assert_eq!(
             starts(&history),
             1,
-            "case {:?}: a refused repeat must start nothing, got {}",
+            "case {:?}: a de-duplicated repeat must start nothing, got {}",
             row.case,
             String::from_utf8_lossy(&history.body)
         );

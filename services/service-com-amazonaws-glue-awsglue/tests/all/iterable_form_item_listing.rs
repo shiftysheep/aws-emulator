@@ -43,7 +43,8 @@ use service_com_amazonaws_glue_awsglue::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, catalog_refusal_document, constraint_message, emulator, emulator_on, error_code,
+    call, carried_catalog_answer, catalog_refusal_document, constraint_message, emulator,
+    emulator_on, error_code,
     error_message, ok, written_as_reported, ACCOUNT_ID, REGION,
 };
 
@@ -240,8 +241,9 @@ fn assert_refusal(case: &str, status: u16, body: &Value, code: &str, stated: &st
     );
     assert_eq!(
         constraint_message(body),
-        sentence,
-        "case {case}: the sentence an SDK reads first must be the wording itself, got {body}"
+        carried_catalog_answer(Some(sentence)),
+        "case {case}: the answer an SDK reads first must be the document the catalog wrote \
+         around {sentence:?}, got {body}"
     );
 }
 

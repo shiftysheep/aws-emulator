@@ -197,6 +197,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides this call before anything of this service is read or written
+        // (`crate::service::authorization`): the alias NAME the request asks for is what the
+        // decision is taken against, so a grant scoped to a name — or to a prefix of names —
+        // decides it, and a caller the policies do not allow is refused before the registry is
+        // reached, which leaves the name unused.
+        crate::service::authorization::authorize_alias(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::request_region(ctx.parts()),
+            &input.alias_name,
+        )
+        .map_err(CreateAliasErrorModeled::AccessDeniedException)?;
         // `AliasName`'s `^alias/[a-zA-Z0-9/_-]+$` pattern and 7..256 length, and
         // `KeyArn`'s own pattern and 70..150 length, are modelled, so the centralized
         // walk has already refused a malformed name or ARN before this body runs.
@@ -206,18 +219,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The model leaves `KeyArn` optional on the input shape, but this operation's
-        // own documentation states the rule the service applies: "You can't create an
-        // alias without a key." A request that names none is therefore refused here,
-        // which the model cannot express.
-        let Some(key_arn) = input.key_arn.clone() else {
-            return Err(CreateAliasErrorModeled::ValidationException(ValidationException {
-                message: Some(
-                    "KeyArn is required: an alias cannot be created without a key".to_string(),
-                ),
-            })
-            .into());
-        };
+        // `KeyArn` is OPTIONAL on the input shape, so a request that names none is a
+        // request this operation serves: the alias is created with no binding, exactly
+        // as `UpdateAlias` leaves one that names no key. The prose "You can't create an
+        // alias without a key" describes the association an alias is for, and only
+        // `@required` makes a member mandatory.
+        let key_arn = input.key_arn.clone();
 
         let mut store = state.lock();
         // An alias name is unique in the account and region — this operation's own
@@ -237,16 +244,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        // An alias may only be bound to a key that exists. Checked before the store's
-        // own capacity, so the error a request earns does not depend on how full the
-        // store happens to be.
-        if !store.keys.contains_key(&key_arn) {
-            return Err(
-                CreateAliasErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    resource_id: Some(key_arn),
-                })
-                .into(),
-            );
+        // An alias may only be BOUND to a key that exists — a request that names one is
+        // refused when the store holds no such key, the same check `UpdateAlias` makes.
+        // Checked before the store's own capacity, so the error a request earns does not
+        // depend on how full the store happens to be.
+        if let Some(named) = &key_arn {
+            if !store.keys.contains_key(named) {
+                return Err(CreateAliasErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        resource_id: Some(named.clone()),
+                    },
+                )
+                .into());
+            }
         }
         if store.aliases.len() >= crate::state::MAX_ALIASES {
             return Err(
@@ -262,9 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        store
-            .aliases
-            .insert(input.alias_name.clone(), Some(key_arn));
+        store.aliases.insert(input.alias_name.clone(), key_arn);
 
         // Answered from the binding that was just stored, not from the request.
         let stored = store.aliases.get(&input.alias_name).cloned().flatten();

@@ -979,15 +979,14 @@ fn cap_rows() -> Vec<CapRow> {
 }
 
 /// RULE: `inferenceConfig.maxTokens` is the maximum number of tokens to ALLOW in
-/// the generated response — a ceiling, not a target — so a turn whose completion
-/// finishes with budget to spare stops on `end_turn` however modest that ceiling
-/// is, and `max_tokens` is reported by a turn generation ran into the ceiling of:
-/// one with more left to say whose served tokens use the whole ceiling up. Either
-/// way the output count never exceeds the ceiling.
+/// the generated response — a ceiling, not a target — so a turn whose whole
+/// completion fits inside that ceiling stops on `end_turn`, and `max_tokens` is
+/// reported by a turn generation ran into the ceiling of: one with more left to
+/// say when the budget ran out, which spends the ceiling in full. Either way the
+/// output count never exceeds the ceiling.
 #[tokio::test]
 async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off() {
     let router = emulator();
-    let floor = i64::from(state::count_text_tokens(state::EMULATED_COMPLETION_FLOOR));
     let messages = serde_json::json!([{
         "role": "user",
         "content": [{"text": "Reply with only the lowercase English word for the result of 2+3."}],
@@ -995,6 +994,31 @@ async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off()
 
     for row in cap_rows() {
         let case = row.case;
+        // The whole completion this model answers these messages with, served under a
+        // ceiling no completion can run into: the length the row's own cap is judged
+        // against, since generation runs into a ceiling exactly when the whole completion
+        // does not fit inside it.
+        let whole = {
+            let call = post_json(
+                &router,
+                &format!("/model/{}/converse", row.model_id),
+                &serde_json::json!({
+                    "messages": messages,
+                    "inferenceConfig": {"maxTokens": 4096, "temperature": 0.0},
+                }),
+            )
+            .await;
+            assert_eq!(
+                call.status,
+                200,
+                "case {case:?}: expected 200 for the uncapped control, got {} / {}",
+                call.status,
+                String::from_utf8_lossy(&call.body)
+            );
+            call.json()["usage"]["outputTokens"]
+                .as_i64()
+                .unwrap_or_default()
+        };
         let mut request = serde_json::json!({ "messages": messages });
         if let Some(cap) = row.max_tokens {
             request["inferenceConfig"] = serde_json::json!({ "maxTokens": cap, "temperature": 0.0 });
@@ -1029,20 +1053,17 @@ async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off()
             output,
             "case {case:?}: expected outputTokens to be the tokens of {text:?}, got {output}"
         );
-        // Generation ran into the ceiling when the completion still had something
-        // to say and the ceiling was spent in full — which a ceiling at or below
-        // the shortest completion always is, since the clauses that follow that
-        // sentence cannot fit beside it. A larger ceiling leaves budget unspent,
-        // so the turn stopped because it was finished.
+        // Generation ran into the ceiling when the whole completion does not fit inside
+        // it; a ceiling it does fit inside leaves the turn finished.
         let expected = match row.max_tokens {
-            Some(cap) if cap <= floor => "max_tokens",
+            Some(cap) if cap < whole => "max_tokens",
             _ => "end_turn",
         };
         assert_eq!(
             body["stopReason"].as_str(),
             Some(expected),
             "case {case:?}: expected stopReason {expected} for maxTokens={:?} against a \
-             {floor}-token shortest completion, got {:?} with text {text:?}",
+             {whole}-token whole completion, got {:?} with text {text:?}",
             row.max_tokens,
             body["stopReason"]
         );
@@ -1064,17 +1085,19 @@ async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off()
 
 /// RULE (same ceiling rule, on the `InvokeModel` surface): the generation cap a
 /// model family's own request body carries is a ceiling too, so a body whose cap
-/// leaves the completion budget to spare is answered with that family's completed
-/// stop reason, and its length stop reason is reported for a turn whose served
-/// tokens spend the whole cap with more left to say.
+/// the whole completion fits inside is answered with that family's completed stop
+/// reason, and its length stop reason is reported for a turn generation ran into
+/// that cap, which spends the cap in full.
 #[tokio::test]
 async fn invoke_model_reports_a_length_stop_only_for_a_completion_the_cap_cut_off() {
     let router = emulator();
     let floor = state::count_text_tokens(state::EMULATED_COMPLETION_FLOOR);
 
-    // One row per family, each sent with caps at, just above and below the
-    // shortest completion and one far above it. The cap member per family is the
-    // one `state::body_max_token_pointers` documents.
+    // One row per family, each sent with caps at, just above and just below the
+    // shortest completion — none of which the WHOLE completion fits inside, so
+    // generation runs into every one of them — and one far above any completion,
+    // which it does fit inside. The cap member per family is the one
+    // `state::body_max_token_pointers` documents.
     let rows: &[(&str, state::ModelFamily, &str, &str, &str)] = &[
         (
             "anthropic messages",
@@ -1123,7 +1146,7 @@ async fn invoke_model_reports_a_length_stop_only_for_a_completion_the_cap_cut_of
     for (case, family, model_id, template, stop_pointer) in rows {
         for (cap, cut_off) in [
             (floor, true),
-            (floor + 1, false),
+            (floor + 1, true),
             (floor - 1, true),
             (1, true),
             (512, false),

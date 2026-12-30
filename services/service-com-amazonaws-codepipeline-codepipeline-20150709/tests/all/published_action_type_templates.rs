@@ -386,9 +386,9 @@ fn declaration_of(row: &LinkRow, name: &str) -> (Value, usize) {
 
 /// RULE at the other end of the same text: the link an action's state reports is the page the
 /// catalog publishes for its action type with every substitution point resolved — the console
-/// point to the management console of the partition the Region read for belongs to, the Region
-/// point to that Region, and each `{Config:<property>}` to the action's own value — so the two
-/// ends carry one text and only this end resolves it.
+/// point to the endpoint the read reached this emulator at, the Region
+/// point to the Region read for, and each `{Config:<property>}` to the action's own value — so
+/// the two ends carry one text and only this end resolves it.
 ///
 /// The page is read back out of `ListActionTypes` rather than written out here, so what is
 /// asserted is that one text is published and the other resolved from it.
@@ -451,11 +451,16 @@ async fn an_action_states_link_resolves_the_page_the_catalog_publishes() {
             .to_string();
 
         // The link the published page resolves to for this action: the console point becomes
-        // this Region's partition console, the Region point the Region read for, and the
+        // the endpoint this read arrived at, the Region point the Region read for, and the
         // action's own configuration is filled in.
         let console = console_base(row.region);
-        let expected =
-            crate::reported_action_links::reported_from(&page, &row.configuration, row.region);
+        let origin = crate::reported_action_links::announced_origin(None, Some(row.host));
+        let expected = crate::reported_action_links::reported_from(
+            &page,
+            &row.configuration,
+            row.region,
+            &origin,
+        );
         assert!(
             !expected.contains('{') && !expected.contains('}'),
             "case {:?}: the published page's references are all resolved by this end, \
@@ -481,15 +486,16 @@ async fn an_action_states_link_resolves_the_page_the_catalog_publishes() {
              ({expected:?}), got {reported:?} in {state}",
             row.case
         );
-        // And the authority the REPORTED link opens at is this Region's console wherever the
-        // published page names the console, never the endpoint this read arrived at.
+        // And the authority the REPORTED link opens at is the endpoint this read arrived at
+        // wherever the published page names the console, never a console host of AWS's own.
         assert!(
             !page.starts_with("{Console}")
                 || reported.is_some_and(|link| {
-                    link.starts_with(&console) && !link.contains(row.host)
+                    link.starts_with(&origin) && !link.contains(&console)
                 }),
-            "case {:?}: a page named on the console is reported on this partition's console \
-             ({console}) and on no endpoint of this emulator's, got {reported:?}",
+            "case {:?}: a page named on the console is reported on the endpoint this read \
+             arrived at ({origin}) and on no console host of AWS's own ({console}), got \
+             {reported:?}",
             row.case
         );
     }

@@ -16,7 +16,11 @@
 //! name the job as well, so an analysis is reclaimed with the definition it observes.
 
 use super::*;
-use crate::ops::types::AutoUpgradeMetadata;
+use crate::ops::types::{
+    AutoUpgradeMetadata, GetJobUpgradeAnalysisOutput, UpgradeAnalysisEncryptionSettings,
+    UpgradeAnalysisLogConfiguration, UpgradeAnalysisRunConfiguration,
+    UpgradeAnalysisValidationConfigurations,
+};
 
 /// The lifecycle status of an analysis that is OBSERVING the job: "the current auto-upgrade
 /// lifecycle status" (`AutoUpgradeMetadata$Status`), the state an assessment of a job that has
@@ -115,6 +119,55 @@ pub const JOB_UPGRADE_ANALYSIS_UPGRADES_FOR: Duration = JOB_RUN_SETTLES_AFTER;
 /// (`AnalysisType`), which is the only kind this service's auto channel produces.
 pub const ANALYSIS_TYPE_AUTO_UPGRADE: &str = "AUTO_UPGRADE";
 
+/// The data quality check an assessment of a job on the automatic release channel validates the
+/// upgrade it proposes against.
+///
+/// RECORDED: every read of such an analysis answers the validation block with this value. The
+/// check is a property of the analysis's CONFIGURATION, and nothing on this surface configures
+/// one — neither the write that begins an analysis nor the call that resumes it names a check —
+/// so every analysis this service begins runs under the one the service applies when none is
+/// asked for ([`JobUpgradeAnalysis::to_upgrade_analysis_report`]).
+pub const DATA_QUALITY_CHECK_TYPE_NONE: &str = "NONE";
+
+/// The job argument that names where a job's own artefacts are written: "specifies an Amazon S3
+/// path to a bucket that can be used as a temporary directory for the job" (the `--TempDir`
+/// special job parameter), which is the location a definition states for the service to write
+/// under.
+pub const JOB_TEMP_DIR_ARGUMENT: &str = "--TempDir";
+
+/// The location a DEFINITION states for the service to write its artefacts under, which an
+/// assessment of it writes its results under too, or `None` when the definition states none.
+///
+/// "Specifies an Amazon S3 path to a bucket that can be used as a temporary directory for the
+/// job" (the `--TempDir` special job parameter, [`JOB_TEMP_DIR_ARGUMENT`]) is where the service
+/// writes for a job that states one. The arguments are the definition's EFFECTIVE ones, resolved
+/// the one way this crate resolves them ([`effective_job_run_arguments`]), so the directory a run
+/// of the job is given and the one its assessment writes under cannot disagree.
+#[must_use]
+pub fn stated_upgrade_analysis_result_path(job: &JobEntry) -> Option<String> {
+    effective_job_run_arguments(job, None)
+        .get(JOB_TEMP_DIR_ARGUMENT)
+        .map(|location| location.trim().to_string())
+        .filter(|location| !location.is_empty())
+}
+
+/// Where an assessment the automatic release channel runs BY ITSELF writes its results, for the
+/// analysis `analysis_id` read in `region`.
+///
+/// CHOSEN, not documented: Glue publishes no location for the results of an assessment nobody
+/// asked for — nothing on this surface configures one, neither the write that begins an analysis
+/// nor the call that resumes it names a path — so this is the emulator's own: the service's
+/// assets prefix for the account every resource here belongs to
+/// ([`::engine::emulator_account_id`]) and the Region the endpoint serves, under the analysis's
+/// own id, so the location is unique to the analysis and the same at every read of it.
+#[must_use]
+pub fn managed_upgrade_analysis_result_path(region: &str, analysis_id: &str) -> String {
+    format!(
+        "s3://aws-glue-assets-{}-{region}/upgrade-analysis/{analysis_id}/",
+        ::engine::emulator_account_id()
+    )
+}
+
 /// The marker every `AnalysisId` this service mints begins with, as
 /// `StartJobUpgradeAnalysisRequest$AnalysisId` publishes the form
 /// (`^ja-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, `length 39`): the
@@ -177,6 +230,11 @@ pub struct JobUpgradeAnalysis {
     pub status: String,
     /// Server-set: the instant the write that began this analysis was made.
     pub began_at: SystemTime,
+    /// Server-set: the instant this analysis last CHANGED — the write that began it, the
+    /// decision that was recorded against it, the transition the clock made due, or the end it
+    /// came to. Held on the record rather than read off the clock at a read, so two reads of
+    /// one analysis report the same instant and a report changes nothing.
+    pub last_changed_at: SystemTime,
     /// The instant this analysis is DUE to stop observing the job and ask for the caller's
     /// decision on the upgrade it proposes ([`JOB_UPGRADE_ANALYSIS_OBSERVES_FOR`]), and `None`
     /// once it has left `OBSERVING`.
@@ -186,6 +244,16 @@ pub struct JobUpgradeAnalysis {
     pub completes_at: Option<SystemTime>,
     /// Server-set: the instant this analysis ENDED, and `None` while it has not.
     pub ended_at: Option<SystemTime>,
+    /// Where this analysis writes its results, as the DEFINITION stated it when the analysis
+    /// began ([`stated_upgrade_analysis_result_path`]), and `None` for a definition that stated
+    /// no location — whose assessment writes under the service's own
+    /// ([`managed_upgrade_analysis_result_path`]).
+    ///
+    /// Read when the analysis BEGINS and kept here, so a later write to the definition does not
+    /// move the results of an assessment already under way, two reads of one analysis report the
+    /// same location, and an analysis whose definition a delete removed still reports where its
+    /// results went.
+    pub result_path: Option<String>,
 }
 
 impl JobUpgradeAnalysis {
@@ -194,18 +262,27 @@ impl JobUpgradeAnalysis {
     ///
     /// It begins OBSERVING: the service watches the job on the channel before it proposes an
     /// upgrade, which is the state `AutoUpgradeMetadata$Status` names first, and asks for the
-    /// caller's decision one window later ([`JOB_UPGRADE_ANALYSIS_OBSERVES_FOR`]).
+    /// caller's decision one window later ([`JOB_UPGRADE_ANALYSIS_OBSERVES_FOR`]). `result_path`
+    /// is the location the definition stated for the service to write under
+    /// ([`stated_upgrade_analysis_result_path`]).
     #[must_use]
-    pub fn begin(target_version: String, source_version: Option<String>, now: SystemTime) -> Self {
+    pub fn begin(
+        target_version: String,
+        source_version: Option<String>,
+        result_path: Option<String>,
+        now: SystemTime,
+    ) -> Self {
         Self {
             analysis_id: new_analysis_id(),
             target_version,
             source_version,
             status: AUTO_UPGRADE_STATUS_OBSERVING.to_string(),
             began_at: now,
+            last_changed_at: now,
             waits_for_consent_at: now.checked_add(JOB_UPGRADE_ANALYSIS_OBSERVES_FOR),
             completes_at: None,
             ended_at: None,
+            result_path,
         }
     }
 
@@ -215,6 +292,15 @@ impl JobUpgradeAnalysis {
         self.status = AUTO_UPGRADE_STATUS_UPGRADING.to_string();
         self.waits_for_consent_at = None;
         self.completes_at = now.checked_add(JOB_UPGRADE_ANALYSIS_UPGRADES_FOR);
+        self.record_change_at(now);
+    }
+
+    /// Record that this analysis CHANGED at `at`.
+    ///
+    /// Never earlier than the change before it: the instants a record reports run forward, so
+    /// the analysis is never last modified before it was created, however the clock behaved.
+    fn record_change_at(&mut self, at: SystemTime) {
+        self.last_changed_at = at.max(self.last_changed_at);
     }
 
     /// Finish the upgrade this analysis asked about, if the span it takes had passed by `now`.
@@ -249,6 +335,9 @@ impl JobUpgradeAnalysis {
         }
         self.waits_for_consent_at = None;
         self.status = AUTO_UPGRADE_STATUS_WAITING_FOR_CONSENT.to_string();
+        // The change was owed at the instant it became DUE, not at the call that materialised
+        // it, so the instant this record reports is the same however late the next call comes.
+        self.record_change_at(due);
     }
 
     /// Whether this analysis is still in progress rather than having been ended: one the
@@ -271,6 +360,7 @@ impl JobUpgradeAnalysis {
         self.waits_for_consent_at = None;
         self.completes_at = None;
         self.ended_at = Some(now);
+        self.record_change_at(now);
         true
     }
 
@@ -284,6 +374,75 @@ impl JobUpgradeAnalysis {
             target_version: Some(self.target_version.clone()),
             source_version: self.source_version.clone(),
             status: Some(auto_upgrade_status_of(&self.status).to_string()),
+        }
+    }
+
+    /// The release the job this assessment observes is RUNNING.
+    ///
+    /// "The source Glue runtime version the job was running before auto-version was enabled"
+    /// (`AutoUpgradeMetadata$SourceVersion`) is the release the job keeps for as long as the
+    /// upgrade this assessment proposes has not been carried out — one still observing the job,
+    /// one waiting for the caller's decision and one that ENDED all leave the job where it was —
+    /// and the TARGET release once that upgrade has succeeded, which is what the upgrade moved it
+    /// to. That is the reading the definition's own current release is made by
+    /// ([`JobEntry::current_glue_version`]), stated over the analysis's own record so an analysis
+    /// whose definition a delete removed reports it as well. An assessment that names no release
+    /// it came from would upgrade the job from nothing, and reports none.
+    #[must_use]
+    pub fn current_version(&self) -> Option<&str> {
+        if self.status == AUTO_UPGRADE_STATUS_SUCCEEDED {
+            return Some(&self.target_version);
+        }
+        self.source_version.as_deref()
+    }
+
+    /// This analysis as a READ of it answers (`GetJobUpgradeAnalysis`), under the job name it
+    /// belongs to and in the Region the endpoint serving the read is in.
+    ///
+    /// The answer is the WHOLE stored record: the identity and status members beside the
+    /// instants it was created and last changed at, the release the job is running
+    /// ([`Self::current_version`]), the location its artefacts are written at
+    /// ([`Self::result_path`], else the service's own for the Region the read came in on) and the
+    /// configuration blocks it runs under — the
+    /// encryption, logging and run settings an assessment the channel runs by itself states none
+    /// of its own, and the data quality check it validates the upgrade against
+    /// ([`DATA_QUALITY_CHECK_TYPE_NONE`]).
+    ///
+    /// The two SUMMARIES are what an evaluation of the job's own scripts produced, and the error
+    /// message what an upgrade that failed ended on. This emulator runs no such evaluation and no
+    /// analysis here has failed, so none of the three is reported rather than a summary nothing
+    /// produced.
+    #[must_use]
+    pub fn to_upgrade_analysis_report(
+        &self,
+        job_name: String,
+        region: &str,
+    ) -> GetJobUpgradeAnalysisOutput {
+        GetJobUpgradeAnalysisOutput {
+            job_name,
+            analysis_id: self.analysis_id.clone(),
+            status: self.status.clone(),
+            source_version: self.source_version.clone(),
+            target_version: self.target_version.clone(),
+            // "The type of upgrade analysis. For auto-upgrade jobs, this value is
+            // `AUTO_UPGRADE`" (`AnalysisType`), which is the only kind the automatic release
+            // channel produces.
+            analysis_type: Some(ANALYSIS_TYPE_AUTO_UPGRADE.to_string()),
+            auto_upgrade_evaluation_summary: None,
+            error_message: None,
+            auto_upgrade_eligibility_summary: None,
+            created_on: Some(to_date_time(self.began_at)),
+            last_modified_on: Some(to_date_time(self.last_changed_at)),
+            current_version: self.current_version().map(str::to_string),
+            result_path: Some(self.result_path.clone().unwrap_or_else(|| {
+                managed_upgrade_analysis_result_path(region, &self.analysis_id)
+            })),
+            encryption_settings: Some(UpgradeAnalysisEncryptionSettings {}),
+            log_configuration: Some(UpgradeAnalysisLogConfiguration {}),
+            run_configuration: Some(UpgradeAnalysisRunConfiguration {}),
+            validation_configurations: Some(UpgradeAnalysisValidationConfigurations {
+                data_quality_check_type: Some(DATA_QUALITY_CHECK_TYPE_NONE.to_string()),
+            }),
         }
     }
 }
@@ -418,9 +577,11 @@ impl JobEntry {
         // asks for once it has observed the job for its window
         // ([`JOB_UPGRADE_ANALYSIS_OBSERVES_FOR`]), and the upgrade an approval starts.
         let target_version = effective_glue_version(&self.glue_version).to_string();
+        let result_path = stated_upgrade_analysis_result_path(self);
         self.record_upgrade_analysis(JobUpgradeAnalysis::begin(
             target_version,
             Some(source_version),
+            result_path,
             now,
         ));
     }
@@ -671,7 +832,7 @@ mod tests {
         ];
         for (case, read_at, reported) in cases {
             let mut analysis =
-                JobUpgradeAnalysis::begin("6.0".to_string(), Some("4.0".to_string()), began);
+                JobUpgradeAnalysis::begin("6.0".to_string(), Some("4.0".to_string()), None, began);
             analysis.ask_for_consent_if_due(read_at);
             assert_eq!(
                 analysis.status, reported,
@@ -691,7 +852,7 @@ mod tests {
             AUTO_UPGRADE_STATUS_UPGRADING,
         ] {
             let mut analysis =
-                JobUpgradeAnalysis::begin("6.0".to_string(), None, began);
+                JobUpgradeAnalysis::begin("6.0".to_string(), None, None, began);
             assert!(
                 analysis.end(status, due),
                 "case {status}: the first end is what ended it"

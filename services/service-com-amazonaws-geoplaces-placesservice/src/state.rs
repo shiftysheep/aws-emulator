@@ -35,6 +35,8 @@ use crate::ops::types::{
     FilterCircle, FoodType, Highlight, OpeningHours, PhonemeDetails, Region, StreetComponents,
     SubRegion, TimeZone, ValidationException, ValidationExceptionField,
 };
+mod categories;
+pub use categories::*;
 mod cross_references;
 pub use cross_references::*;
 mod naming;
@@ -4300,6 +4302,8 @@ const PRICED_OPERATIONS: [(&str, &str); 7] = [
 const EASTERN: (&str, i64) = ("America/New_York", -18_000);
 /// See [`EASTERN`].
 const CENTRAL: (&str, i64) = ("America/Chicago", -21_600);
+/// See [`EASTERN`].
+const MOUNTAIN: (&str, i64) = ("America/Denver", -25_200);
 /// See [`EASTERN`].
 const PACIFIC: (&str, i64) = ("America/Los_Angeles", -28_800);
 /// See [`EASTERN`].

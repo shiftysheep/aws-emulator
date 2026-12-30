@@ -15,10 +15,12 @@
 //!   listings, exactly as the sizes a family is offered in and the releases that offer it are,
 //!   and not derived from the family's instance class or from where its data sits. The
 //!   recorded listings carry the dedicated-coordinator role for the general-purpose line, for
-//!   the compute-optimized line and for most of the memory-optimized one, publish one
-//!   memory-optimized generation for the data tier alone, and carry the two hot-tier roles
-//!   alone on a size above the published coordinator ceiling of a family that publishes the
-//!   role on its smaller sizes. What IS a rule about them, and is asserted here over whole
+//!   the compute-optimized line and for most of the memory-optimized one, publish the
+//!   NVMe-backed memory-optimized generations of the current fleet for the data tier alone,
+//!   and carry the two hot-tier roles alone on a size above the coordinator ceiling that
+//!   family's own entry publishes while another family carries the role on its largest size
+//!   ([`super::published_generation_half_and_role_ceiling`] holds that ceiling). What IS a
+//!   rule about them, and is asserted here over whole
 //!   listings, is that the set belongs to the family up to that ceiling: every published size
 //!   of a family at or below it reports the same set, every release that offers the family
 //!   reports it, and a larger size reports that set less the coordinator role;
@@ -80,12 +82,14 @@ const RELEASES: [&str; 5] = [
 
 /// One row per published role set and per class of the catalog, each naming a different
 /// family and a different published size. Source of the sets: the recorded listings of this
-/// operation, which carry the coordinator role for the general-purpose line, for the
-/// compute-optimized line and for the EBS-backed and Graviton3 NVMe-backed memory families,
-/// withhold it from the Graviton2 NVMe-backed one, publish the Graviton4 NVMe-backed memory
-/// family for the data tier alone, and withhold it from a size above the published ceiling
-/// (`c7i.16xlarge.search`, whose own family publishes it on every smaller size).
-const ROLE_TABLE: [(&str, &[&str]); 19] = [
+/// operation, which carry the coordinator role for the general-purpose line, for both
+/// processor halves of the compute-optimized line and for the EBS-backed memory families,
+/// withhold it from the Graviton2 NVMe-backed one, publish the NVMe-backed memory families
+/// of the current fleet for the data tier alone, carry it on the largest size of the
+/// memory-optimized Graviton3 family, and withhold it from a size above the published
+/// ceiling of the compute-optimized Intel family (`c7i.16xlarge.search`, whose own family
+/// publishes it on every smaller size).
+const ROLE_TABLE: [(&str, &[&str]); 21] = [
     // General purpose, every processor line of it: the role is published for all of them.
     ("m7i.2xlarge.search", DATA_MASTER_COORDINATOR),
     ("m8g.xlarge.search", DATA_MASTER_COORDINATOR),
@@ -96,12 +100,16 @@ const ROLE_TABLE: [(&str, &[&str]); 19] = [
     ("r8g.2xlarge.search", DATA_MASTER_COORDINATOR),
     ("r8gd.2xlarge.search", DATA_ONLY),
     ("r7g.xlarge.search", DATA_MASTER_COORDINATOR),
-    ("r7gd.4xlarge.search", DATA_MASTER_COORDINATOR),
+    // The largest size that family is offered in, which the recorded listing carries the
+    // role on: the coordinator ceiling is published per family.
+    ("r7g.16xlarge.search", DATA_MASTER_COORDINATOR),
+    ("r7gd.4xlarge.search", DATA_ONLY),
     ("r6g.4xlarge.search", DATA_MASTER_COORDINATOR),
     ("r6gd.16xlarge.search", DATA_AND_MASTER),
     // Compute optimized, which the role is published for on every processor line of it — and
     // the size above the ceiling of one of those families, which publishes it no longer.
     ("c8g.12xlarge.search", DATA_MASTER_COORDINATOR),
+    ("c7g.2xlarge.search", DATA_MASTER_COORDINATOR),
     ("c7i.2xlarge.search", DATA_MASTER_COORDINATOR),
     ("c7i.16xlarge.search", DATA_AND_MASTER),
     ("c6g.2xlarge.search", DATA_MASTER_COORDINATOR),
@@ -129,12 +137,12 @@ const GRAVITON_STORAGE_LADDER: [&str; 6] = [
 ];
 
 /// Values that name a family of the compute service the SEARCH catalog does not publish, so
-/// they name no instance type at all: two sizes of the Graviton3 compute-optimized family,
-/// which the recorded listings of the current releases carry at none of their positions, and
-/// a burstable Graviton size the catalog publishes no entry for.
+/// they name no instance type at all: two sizes of the sixth-generation Intel line, which
+/// this service publishes no family of, and a burstable Graviton size the catalog publishes
+/// no entry for.
 const OUTSIDE_THE_CATALOG: [&str; 3] = [
-    "c7g.12xlarge.search",
-    "c7g.8xlarge.search",
+    "m6i.2xlarge.search",
+    "c6i.8xlarge.search",
     "t4g.2xlarge.search",
 ];
 

@@ -210,6 +210,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(CreateDBClusterParameterGroupError::invalid_parameter_value)?;
         crate::state::check_tags(input.tags.as_deref().unwrap_or_default())
             .map_err(CreateDBClusterParameterGroupError::validation)?;
+        // The reserved namespaces `Tag$Key` and `Tag$Value` publish bind the caller that
+        // named these tags, so a key or value under one refuses the whole request and no
+        // group is created ([`crate::state::check_reserved_tag_namespace`]).
+        crate::state::check_reserved_tag_namespace(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(CreateDBClusterParameterGroupError::invalid_parameter_value)?;
         // `DBClusterParameterGroupName`: "This value is stored as a lowercase string."
         let name = input.db_cluster_parameter_group_name.to_ascii_lowercase();
 

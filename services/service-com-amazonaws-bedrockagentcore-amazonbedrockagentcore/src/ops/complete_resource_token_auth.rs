@@ -15,16 +15,24 @@
 //!    when this plane cannot accept it, earns the modelled `UnauthorizedException` (401) that
 //!    class is worded with;
 //! 2. the `sessionUri` is resolved against the sessions this account had issued and the user
-//!    had AUTHORIZED for that user
+//!    had AUTHORIZED for that user, together with the `completionCode` the request presents
 //!    ([`crate::state::ResourceTokenAuthSessions::confirm`]). A URI this plane never handed
-//!    out, a session whose window the clock has closed, one handed out for another user, and
+//!    out, a session whose window the clock has closed, one handed out for another user,
 //!    one whose user has not authorized it at the address the initiation handed out
-//!    ([`crate::state::resource_token_auth_consent`]) are one refusal class:
+//!    ([`crate::state::resource_token_auth_consent`]), and one asked for with a completion code
+//!    that is not the one its authorization issued are one refusal class:
 //!    `AccessDeniedException` (403) with the fixed sentence of that gate
 //!    ([`crate::state::INVALID_OR_EXPIRED_SESSION_MESSAGE`]), which quotes nothing of the
 //!    request — so an unrecognized session is never read as a completed authorization, holding
 //!    a session's handle is not the user's consent, and a caller learns nothing about the
 //!    sessions this account has open.
+//!
+//! The `completionCode` is the single-use code the user's authorization issued for the session,
+//! which this plane appended to the redirect the flow's own return address received and
+//! published nowhere else, so the request presenting it is one that received that redirect. A
+//! session whose flow named no address to return to was issued no code, which is why the member
+//! is optional: such a session is confirmed with none, while a code it was never issued confirms
+//! nothing.
 //!
 //! What this call does NOT do is authorize anything on the user's behalf: it CONFIRMS an
 //! authorization the user already gave, so a session nobody has authorized is refused and
@@ -81,6 +89,10 @@
 //!
 //! ## Input
 //!
+//! * `completionCode` (CompletionCode, len ..128, pattern ^[A-Za-z0-9_-]+$) — The single-use
+//!   code issued for this authorization session. AgentCore Identity appends this code to the
+//!   authorization redirect as the completion_code query parameter. Read the value from the
+//!   redirect that your application endpoint received, and pass that value through unchanged. …
 //! * `sessionUri` (RequestUri, len 1..1024, pattern
 //!   ^urn:ietf:params:oauth:request_uri:[a-zA-Z0-9-._~]+$) **required** — Unique identifier
 //!   for the user's authentication session for retrieving OAuth2 tokens. This ID tracks the
@@ -204,11 +216,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // Confirming the session is what this operation DOES, so the confirmation is written —
         // and only for a session this plane handed out, inside its own window, for that very
-        // user, and that the user has AUTHORIZED at the address the initiation handed out.
-        // Everything else is the one refusal class of this gate, which writes nothing.
+        // user, that the user has AUTHORIZED at the address the initiation handed out, and
+        // asked for with the completion code that authorization issued. Everything else is the
+        // one refusal class of this gate, which writes nothing.
         store
             .resource_token_auth_sessions
-            .confirm(&input.session_uri, &user_id, now)
+            .confirm(
+                &input.session_uri,
+                &user_id,
+                input.completion_code.as_deref(),
+                now,
+            )
             .ok_or_else(invalid_or_expired_session)?;
 
         Ok(CompleteResourceTokenAuthOutput {})
@@ -243,10 +261,12 @@ fn user_of<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
 }
 
 /// How this operation answers a session URI no pending authorization of this account stands
-/// behind: the modelled authorization verdict on the session the request asked to complete,
-/// with the one fixed sentence of that gate. The presented URI is NOT quoted back — it is the
-/// handle a pending authorization is completed with, and one sentence for every way a session
-/// fails to resolve is what keeps the refusal from telling a caller which way it failed.
+/// behind, and a completion code that is not the one the session's authorization issued: the
+/// modelled authorization verdict on the session the request asked to complete, with the one
+/// fixed sentence of that gate. Neither the presented URI nor the presented code is quoted back
+/// — they are the handles a pending authorization is completed with, and one sentence for every
+/// way a session fails to resolve is what keeps the refusal from telling a caller which way it
+/// failed.
 fn invalid_or_expired_session() -> CompleteResourceTokenAuthError {
     CompleteResourceTokenAuthErrorModeled::AccessDeniedException(AccessDeniedException {
         message: Some(crate::state::INVALID_OR_EXPIRED_SESSION_MESSAGE.to_string()),

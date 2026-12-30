@@ -45,6 +45,14 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// How this service refuses a request whose MEMBERS are outside the bounds its model declares:
+/// in the modelled `ValidationException`, which carries the `reason` and `errors` a client of
+/// this interface is documented to act on.
+mod field_constraints;
+
+/// The error CLASS this interface names on an answer it refuses, beside the body that names it.
+mod error_class;
+
 /// The first URI path segments requests to this service carry.
 ///
 /// This model is `awsJson1_1`, so every operation is `POST` with the operation named by
@@ -95,6 +103,10 @@ fn claims_own_key_and_path(parts: &http::request::Parts, route_key: &str) -> boo
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The front every modelled operation is served through, which refuses a request whose
+    /// members break a bound the model declares in the modelled `ValidationException`
+    /// ([`field_constraints`]) and hands every other request to the generated walk.
+    field_constraints: field_constraints::FieldConstraints,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -104,6 +116,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            field_constraints: field_constraints::FieldConstraints,
         }
     }
 }
@@ -142,12 +155,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
+        // Every modelled operation is served through the field-constraint front: a request
+        // whose members break a bound the model declares is answered in the modelled
+        // `ValidationException`, which carries the `reason` and the `errors` this service
+        // documents a client to act on and which the framework's own refusal cannot
+        // ([`field_constraints`]). The front hands every other request to the generated
+        // routing table, so nothing else about routing changes.
         let _ = req;
-        None
+        Some(&self.field_constraints)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

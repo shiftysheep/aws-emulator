@@ -180,6 +180,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.db_subnet_group_description,
         )
         .map_err(CreateDBSubnetGroupError::invalid_parameter_value)?;
+        // `Tags` are STORED on the group, so the published tag bounds are checked before
+        // anything is stored, and the reserved namespaces `Tag$Key` and `Tag$Value` publish
+        // bind the caller that named them: a key or value under one refuses the whole request
+        // and creates no group, while the in-process path a resource is provisioned for a
+        // stack on still carries the records AWS writes there itself
+        // ([`crate::state::check_created_tags`]).
+        crate::state::check_created_tags(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(CreateDBSubnetGroupError::invalid_parameter_value)?;
 
         // The `SubnetIds` list a DB subnet group can be made of is the same list
         // whichever operation carries it, so the published allowance for one group, the

@@ -183,11 +183,23 @@ async fn an_option_of_a_cluster_engine_reports_the_engine_modes_of_its_own_versi
                         option.xml
                     )
                 });
-                assert!(
-                    !expected.is_empty(),
-                    "case {case:?}: the engine-version report must publish a mode for the \
-                     version an option is offered for, got {expected:?}"
-                );
+                if expected.is_empty() {
+                    // A record of a SIBLING control plane's engine carries no engine-mode list:
+                    // the door publishes on such a record the member set that control plane
+                    // renders
+                    // (`describe_db_engine_versions::record_is_the_document_control_planes`),
+                    // and
+                    // that report declares none. The OPTION is then the only report publishing
+                    // the modes the combination is ordered in, so what this rule asserts for
+                    // such an engine is that the option publishes them.
+                    assert!(
+                        !texts(&reported[0], "member").is_empty(),
+                        "case {case:?}: an option of a cluster engine reports the engine modes \
+                         it is ordered in, got {}",
+                        option.xml
+                    );
+                    continue;
+                }
                 assert_eq!(
                     &texts(&reported[0], "member"),
                     expected,

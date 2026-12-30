@@ -55,6 +55,10 @@ emulator-core-build-support = { workspace = true }
 # is picked up by being added.
 automod = { workspace = true }
 sha2 = { workspace = true }
+# Amazon SNS, mounted beside this plane in the fragment-notification suite: a stream's
+# `NotificationConfiguration` names a topic of that service, and the notification a
+# persisted fragment owes is asserted where a consumer sees it — on that topic.
+service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # IAM and the token service, mounted beside this one in the authorization suite's harness:
 # the policies a media call is authorized against are IAM's and the identity a credential
 # speaks for is STS's, so the gate is driven end to end against the services that own them.

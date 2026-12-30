@@ -60,11 +60,16 @@ const PROCESSOR_LAMBDA: &str = "arn:aws:lambda:us-east-1:111122223333:function:r
 
 /// The `Message` a callback for a message no channel flow is processing is refused with.
 ///
-/// Stated here independently of the service's own constant, on purpose: the sentence is what
+/// Stated here independently of the service's own rendering, on purpose: the sentence is what
 /// the service owes its callers, so a suite that read it from the implementation could not
-/// tell a changed sentence from an unchanged one.
-const NOT_IN_FLOW_PROCESSING: &str =
-    "The specified channel message is not being processed by a channel flow.";
+/// tell a changed sentence from an unchanged one. The three identifiers are the ones the
+/// request carried — the `CallbackId`, the `ChannelMessage.MessageId` and the `ChannelArn`.
+fn non_pending_message_refusal(callback_id: &str, message_id: &str, channel_arn: &str) -> String {
+    format!(
+        "Unable to complete processing of non-pending message for callback id: {callback_id}, \
+         message id: {message_id}, and channel arn: {channel_arn}"
+    )
+}
 /// The `Message` a `CallbackId` reused for a DIFFERENT answer is refused with.
 const CALLBACK_ID_CONFLICT: &str =
     "The provided CallbackId is already associated with an existing channel flow callback.";
@@ -679,14 +684,15 @@ async fn a_replayed_callback_id_answers_the_first_callback() {
     }
 }
 
-/// RULE: a callback answers a channel flow's PROCESSING of a message, so a message no flow is
-/// processing has nothing for it to answer and is refused with the modelled
-/// `ConflictException` — and nothing of the answer is applied.
+/// RULE: a callback completes a channel flow's PROCESSING of a message, so a message no flow
+/// is processing has no processing for it to complete and is refused with the modelled
+/// `BadRequestException`, stating the callback id, the message id and the channel arn the
+/// request carried — and nothing of the answer is applied.
 ///
 /// The rows span the ways a message can be in no processing: never put through a flow at all,
 /// and already answered for by a processor.
 #[tokio::test]
-async fn a_callback_for_a_message_no_flow_is_processing_conflicts() {
+async fn a_callback_for_a_message_no_flow_is_processing_is_a_bad_request() {
     let emulator = Emulator::new();
 
     // A channel with NO channel flow: its messages are SENT from the start.
@@ -731,25 +737,27 @@ async fn a_callback_for_a_message_no_flow_is_processing_conflicts() {
         ),
     ];
     for (case, channel, message_id, expected_content) in rows {
+        let late_callback = callback_id(&format!("late{case}").replace(' ', ""));
         let refused = channel_flow_callback(
             &emulator,
             &channel,
             &json!({
-                "CallbackId": callback_id(&format!("late{case}").replace(' ', "")),
+                "CallbackId": late_callback,
                 "ChannelMessage": { "MessageId": message_id, "Content": "too late to matter" },
             }),
         )
         .await;
         assert_eq!(
-            refused.status, 409,
-            "case {case:?}: a callback for a message no flow is processing must be refused 409, \
+            refused.status, 400,
+            "case {case:?}: a callback for a message no flow is processing must be refused 400, \
              got {} {:?}",
             refused.status, refused.body
         );
         assert_eq!(
             message_of(&refused),
-            NOT_IN_FLOW_PROCESSING,
-            "case {case:?}: expected the not-being-processed sentence, got {:?}",
+            non_pending_message_refusal(&late_callback, &message_id, &channel),
+            "case {case:?}: expected the non-pending sentence naming the request's own callback \
+             id, message id and channel arn, got {:?}",
             refused.body
         );
         let read = emulator.get_message(&channel, &message_id).await;
@@ -835,8 +843,8 @@ async fn an_unanswered_message_settles_the_way_its_flow_declares() {
         )
         .await;
         assert_eq!(
-            late.status, 409,
-            "case {case:?}: a callback after the processing settled must be refused 409, got {} {:?}",
+            late.status, 400,
+            "case {case:?}: a callback after the processing settled must be refused 400, got {} {:?}",
             late.status, late.body
         );
     }
@@ -1168,7 +1176,7 @@ async fn a_callback_cannot_put_metadata_on_a_control_message() {
 /// dropped is refused with.
 ///
 /// Stated here independently of the service's own constant, for the reason
-/// [`NOT_IN_FLOW_PROCESSING`] is: the sentence is what the service owes its callers.
+/// [`non_pending_message_refusal`] is: the sentence is what the service owes its callers.
 const REDACTED_MESSAGE_PAYLOAD: &str =
     "The specified channel message was redacted and its content cannot be restored.";
 

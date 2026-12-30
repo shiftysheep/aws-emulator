@@ -90,10 +90,7 @@ struct SubnetCase {
 
 #[test]
 fn eks_reports_a_peer_refusal_wrapped_and_names_the_input_the_peer_refused() {
-    std::thread::Builder::new()
-        .name("eks-wrapped-peer-refusals".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-wrapped-peer-refusals", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -418,8 +415,5 @@ fn eks_reports_a_peer_refusal_wrapped_and_names_the_input_the_peer_refused() {
                     }
                 }
             }
-        })
-        .expect("spawn the eks wrapped-peer-refusals thread")
-        .join()
-        .expect("every peer refusal must be reported wrapped, naming the refused input");
+    });
 }

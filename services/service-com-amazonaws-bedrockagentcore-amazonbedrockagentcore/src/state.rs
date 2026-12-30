@@ -998,6 +998,29 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         self.resolve_session(memory_id, actor_id, session_id).ok()
     }
 
+    /// Whether the actor `actor_id` has an event of id `event_id` in the memory container
+    /// `memory_id`, in ANY session of it.
+    ///
+    /// What a reference to an event the request did not address answers: a `Branch`'s
+    /// `rootEventId` names the event a thread forks at, and the fork point is an event of the
+    /// actor's own conversation rather than of the one session the request names, so a
+    /// reference is resolved over the actor's sessions. An event of another ACTOR is not one
+    /// of them: an actor's conversation is its own.
+    #[must_use]
+    pub fn holds_event(&self, memory_id: &str, actor_id: &str, event_id: &str) -> bool {
+        self.memories
+            .get(memory_id)
+            .and_then(|memory| memory.actors.get(actor_id))
+            .is_some_and(|actor| {
+                actor.sessions.values().any(|session| {
+                    session
+                        .events
+                        .iter()
+                        .any(|event| event.event_id == event_id)
+                })
+            })
+    }
+
     /// This plane's INDEX of what has been written into the memory container `memory_id`
     /// names (either spelling [`normalize_memory_id`] accepts), or `None` when nothing has
     /// been written into it yet.
@@ -2849,6 +2872,34 @@ pub fn resource_not_found_message(resource: NotFoundResource, identifier: &str) 
 /// The wire name of the member an idempotency token arrives in, as a `fieldList` entry names
 /// one.
 pub const CLIENT_TOKEN_MEMBER: &str = "clientToken";
+
+/// The JSON TEXT one modelled `Document` is written in, through this tree's one reading of a
+/// document ([`::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::document_to_json`])
+/// and the maintained serializer: the text a json payload item carries, which is what this
+/// plane counts the size of and what an extraction of such an item reads.
+///
+/// That reading is bounded by the nesting it walks and writes a document's members in sorted
+/// order, so the same document is always written as the same text.
+#[must_use]
+pub fn json_document_text(document: &::aws_smithy_types::Document) -> String {
+    ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::document_to_json(
+        document,
+    )
+    .to_string()
+}
+
+/// How this service words the refusal of a `Branch` whose `rootEventId` names no event the
+/// container holds: the words this service states for an event id that resolves to nothing
+/// ([`NotFoundResource::EventRead`]), carrying the fork point the branch asked for.
+///
+/// The identifier is the sentence's only variable part and is the one that failed to resolve,
+/// so a client reads which value to correct; the refusal itself is the modelled
+/// `ValidationException`, which is what the recorded service answers a branch rooted at an
+/// event it holds none of.
+#[must_use]
+pub fn branch_root_event_not_found(root_event_id: &str) -> String {
+    resource_not_found_message(NotFoundResource::EventRead, root_event_id)
+}
 
 /// How this service words the refusal of a request whose idempotency token was already spent
 /// on a request with OTHER parameters: the token names a resource that already exists, and

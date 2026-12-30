@@ -190,16 +190,25 @@ async fn a_not_found_refusal_answers_the_client_error_status_for_every_operation
 async fn every_reachable_client_error_class_answers_the_one_client_error_status() {
     let router = router();
 
-    // ValidationException (@httpError 400): `CreateAlias`' own documentation says "You
-    // can't create an alias without a key".
+    // ValidationException (@httpError 400): a key's usage names the cryptographic
+    // function it performs, and an algorithm of another family cannot key that function,
+    // so the attribute set describes no key the service can mint.
     let (status, parsed) = call(
         &router,
-        "CreateAlias",
-        &json!({"AliasName": "alias/no-key-at-all"}),
+        "CreateKey",
+        &json!({
+            "KeyAttributes": {
+                "KeyUsage": "TR31_V1_IBM3624_PIN_VERIFICATION_KEY",
+                "KeyClass": "SYMMETRIC_KEY",
+                "KeyAlgorithm": "HMAC_SHA384",
+                "KeyModesOfUse": {"Generate": true, "Verify": true},
+            },
+            "Exportable": true,
+        }),
     )
     .await;
     assert_client_refusal(
-        "CreateAlias without a key",
+        "CreateKey with an algorithm the usage cannot be keyed by",
         status,
         &parsed,
         "ValidationException",
@@ -429,9 +438,9 @@ async fn every_alias_refusal_answers_the_client_error_status_whatever_class_it_n
                 "ConflictException",
             ),
             (
-                "binds a free name to no key at all",
+                "binds a name that is no alias name at all",
                 "CreateAlias",
-                json!({"AliasName": free}),
+                json!({"AliasName": "no-alias-prefix", "KeyArn": other_key}),
                 "ValidationException",
             ),
             (

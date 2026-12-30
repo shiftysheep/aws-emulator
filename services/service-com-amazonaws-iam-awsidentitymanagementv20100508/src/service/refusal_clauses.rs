@@ -222,6 +222,12 @@ fn names_a_collection(path: &str) -> bool {
 /// single-homed in the framework. `None` when the framework's clause does not open with the
 /// half this would remove, which is how a clause that already states no value is left alone.
 fn without_the_value(violation: &Violation) -> Option<String> {
+    // A `@sensitive` member's clause is written with no value half at all — the framework
+    // withholds it rather than echoing it — so there is nothing to remove and the clause is
+    // already the one this states.
+    if violation.sensitive {
+        return Some(violation.message());
+    }
     let value_half = match violation.value.as_deref() {
         Some(stored) => format!("Value '{stored}' "),
         // How the framework writes a member that was not there at all.
@@ -256,7 +262,12 @@ const COLLECTION_STEP: &str = "member";
 /// through a list, while `arn` and `outboundSigner.x509.accountId` are not: a member reached
 /// through a structure or a union is a member the request supplied for the input itself, one
 /// nesting level down.
-fn names_a_value_outside_a_collection(path: &str) -> bool {
+///
+/// Read by [`super::self_taken_sentence`] as well: the sentences IAM states for a published
+/// FORM name the member they are about, and a value reached inside a collection is reported
+/// at the collection member over the element shape's whole set
+/// ([`super::element_clauses`]) rather than at a member of its own.
+pub(super) fn names_a_value_outside_a_collection(path: &str) -> bool {
     !path.split('.').any(|segment| segment == COLLECTION_STEP)
 }
 

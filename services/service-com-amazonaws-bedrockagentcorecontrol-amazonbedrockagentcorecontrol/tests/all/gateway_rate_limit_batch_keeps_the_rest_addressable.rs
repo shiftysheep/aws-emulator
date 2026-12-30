@@ -497,7 +497,7 @@ fn rows() -> Vec<Row> {
                         json!({"$.context.jwt.sub": "user-17"}),
                         "tokens",
                         500.0,
-                        "second",
+                        "minute",
                     )],
                 },
                 Limit {
@@ -553,7 +553,7 @@ fn rows() -> Vec<Row> {
                     json!({"$.context.jwt.sub": "user-18"}),
                     "tokens",
                     750.0,
-                    "second",
+                    "minute",
                 )],
                 vec![entry(
                     json!({"targetName": "billing", "toolName": "invoice"}),

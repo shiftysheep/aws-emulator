@@ -35,10 +35,9 @@
 //! the suite lives here: a crate-local suite can only ever see one side of it.
 //!
 //! What the neighbours pin and this one does not repeat: `lambda_in_function_sqs_authorization`
-//! drives the table of policy shapes a QUEUE call is decided by,
+//! drives the table of policy shapes a QUEUE call is decided by, and
 //! `lambda_python_runtime_bundles_the_aws_sdk` that every managed Python runtime carries the
-//! SDK at all, and `lambda_handler_fans_out_to_sns_sqs_and_eventbridge` one handler reaching
-//! three services over three protocols. What only this suite reaches is the TABLE of
+//! SDK at all. What only this suite reaches is the TABLE of
 //! identity-document shapes one in-function publication is decided by, and the rule's target
 //! as the place each decision is read back — which is what a least-privilege publisher's
 //! execution role is written for.

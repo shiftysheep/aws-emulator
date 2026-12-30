@@ -709,17 +709,24 @@ pub fn large_payload_protocol_refusal(topic: &TopicRecord, protocol: &str) -> Op
     })
 }
 
+/// The reason SNS refuses an archive policy document carrying a member it defines nothing
+/// for: the retention period is the policy's ONE member, so a second key names a setting the
+/// archive has no meaning for. Entirely fixed text — the reader states that the document
+/// carried a field it does not define, and names neither the field nor the document.
+const ARCHIVE_POLICY_INVALID_FIELD_REASON: &str = "JSON contains invalid field";
+
 /// The sentence an archive policy document is refused with, or `None` when the document
 /// configures an archive SNS can keep.
 ///
 /// "ArchivePolicy – The policy that sets the retention period for messages stored in the
 /// message archive of an Amazon SNS FIFO topic" (`SetTopicAttributesInput$AttributeName`
-/// doc), and that period is the document's one member: a policy whose
-/// `MessageRetentionPeriod` states no period an archive can have
+/// doc), and that period is the document's one member: a policy carrying a member BESIDE
+/// it ([`ARCHIVE_POLICY_INVALID_FIELD_REASON`]) states a setting the archive has none of,
+/// and a policy whose `MessageRetentionPeriod` states no period an archive can have
 /// ([`super::retention_days`] — a value that is not a whole count of days, or one outside
-/// the published range) configures an archive that cannot exist, so it is refused and the
-/// topic keeps the policy it holds. The sentence NAMES the attribute and the member at
-/// fault and reproduces none of the value: there is one thing for the caller to fix
+/// the published range) configures an archive that cannot exist. Either way it is refused
+/// and the topic keeps the policy it holds. The sentence NAMES the attribute and the member
+/// at fault and reproduces none of the value: there is one thing for the caller to fix
 /// whichever way the member was wrong.
 ///
 /// A document that states NO retention period is not that fault: it is the policy a caller
@@ -732,6 +739,15 @@ fn archive_policy_refusal(name: &str, value: &str, member: AttributeMember) -> O
              an archive policy document: a JSON object"
         ));
     };
+    // The document's members are a CLOSED set of one, so a key the policy does not define is
+    // refused before the period it does define is read: a caller that spelled a setting the
+    // archive has none of has that to fix whatever the period says.
+    if members
+        .keys()
+        .any(|key| key != super::MESSAGE_RETENTION_PERIOD_MEMBER)
+    {
+        return Some(member.refusal(name, ARCHIVE_POLICY_INVALID_FIELD_REASON));
+    }
     let stated = members.get(super::MESSAGE_RETENTION_PERIOD_MEMBER)?;
     super::retention_days(stated).is_none().then(|| {
         member.refusal(

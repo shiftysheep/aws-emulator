@@ -195,10 +195,10 @@ fn claim(token: &str, name: &str) -> String {
 
 #[test]
 fn a_cognito_authorizer_admits_a_token_minted_on_the_endpoint_its_holder_reached() {
-    std::thread::Builder::new()
-        .name("cognito-authorizer-issuer-endpoint".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "cognito-authorizer-issuer-endpoint",
+        BOOT_STACK_SIZE,
+        || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .expect("build a current-thread runtime");
@@ -412,8 +412,6 @@ fn a_cognito_authorizer_admits_a_token_minted_on_the_endpoint_its_holder_reached
                     }
                 }
             });
-        })
-        .expect("spawn the sized thread")
-        .join()
-        .expect("the suite thread must not panic");
+        },
+    );
 }

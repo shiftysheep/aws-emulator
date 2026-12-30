@@ -39,6 +39,7 @@ pub mod identity_provider_metadata;
 pub mod input_formats;
 pub mod member_forms;
 pub mod mfa_devices;
+pub mod minted_identifier_alphabet;
 pub mod open_id_connect_provider_urls;
 pub mod outbound_web_identity_federation;
 pub mod outbound_web_identity_keys;
@@ -46,6 +47,7 @@ pub mod password_history;
 pub mod permissions_boundary;
 pub mod policy_arn_identity;
 pub mod policy_document_reports;
+pub mod policy_document_size;
 pub mod policy_element_order;
 pub mod policy_grammar;
 pub mod policy_statement_grammar;
@@ -111,6 +113,7 @@ pub use identity_provider_metadata::*;
 pub use input_formats::*;
 pub use member_forms::*;
 pub use mfa_devices::*;
+pub use minted_identifier_alphabet::*;
 pub use open_id_connect_provider_urls::*;
 pub use outbound_web_identity_federation::*;
 pub use outbound_web_identity_keys::*;
@@ -118,6 +121,7 @@ pub use password_history::*;
 pub use permissions_boundary::*;
 pub use policy_arn_identity::*;
 pub use policy_document_reports::*;
+pub use policy_document_size::*;
 pub use policy_element_order::*;
 pub use policy_grammar::*;
 pub use policy_language_version::*;
@@ -573,29 +577,32 @@ const SAML_KEY_USE_SIGNING: &str = "signing";
 /// takes a fixed number of steps however deeply a document nests anything else around it.
 const SAML_KEY_DESCRIPTOR_ANCESTRY: usize = 4;
 
-/// How many characters a minted `SAMLPrivateKey$KeyId` carries.
+/// How many characters an identifier of `privateKeyIdType` carries — the type
+/// `SAMLPrivateKey$KeyId` and `GetSAMLProvider$SAMLProviderUUID` both target.
 ///
-/// `privateKeyIdType` — which that member and `GetSAMLProvider$SAMLProviderUUID` both target
-/// — publishes nothing of its values but a length and an alphabet (len 22..64, pattern
-/// `^[A-Z0-9]+$`, `smithy_query(query="shape", shape="privateKeyIdType")`), and AWS
+/// That type publishes nothing of its values but a length and an alphabet (len 22..64,
+/// pattern `^[A-Z0-9]+$`, `smithy_query(query="shape", shape="privateKeyIdType")`), and AWS
 /// publishes no entity-type prefix for it the way the "IAM identifiers" page of the IAM User
-/// Guide does for a user, a role or a certificate. So a key id of this type is OPAQUE: every
-/// character is base32 ([`BASE32_ALPHABET`], uppercase alphanumerics), none of them spelling
-/// out what minted the value, and the count is the type's minimum length.
+/// Guide does for a user, a role or a certificate. So an id of this type is OPAQUE: every
+/// character is one of the uppercase alphanumerics the type admits
+/// ([`ALPHANUMERIC_ALPHABET`]), none of them spelling out what minted the value, and the
+/// count is the type's minimum length.
 ///
-/// `SAMLPrivateKey$KeyId` names the value nothing but "the unique identifier for the SAML
-/// private key", so nothing narrows its characters below the type's own alphabet: an id whose
-/// characters were narrowed to the sixteen a digest is written in would publish the shape of
-/// a value COMPUTED over the resource's inputs rather than of one the service MINTED, and
-/// telling those two apart is exactly what a client keying off an opaque id does. The other
-/// member of this type names its value a uuid, which is a narrower family: see
-/// [`uuid_hex_from_counter`].
+/// Neither member promises anything narrower. `SAMLPrivateKey$KeyId` is "the unique
+/// identifier for the SAML private key" and `GetSAMLProvider$SAMLProviderUUID` is "the unique
+/// identifier assigned to the SAML provider" (`smithy_query(query="doc",
+/// shape="GetSAMLProviderResponse", member="SAMLProviderUUID")`), so nothing narrows either
+/// value's characters below the type's own alphabet — not even the second member's SPELLING,
+/// which names no format its type does not. An id whose characters were narrowed to the
+/// sixteen a digest is written in would publish the shape of a value COMPUTED over the
+/// resource's inputs rather than of one the service MINTED, and telling those two apart is
+/// exactly what a client keying off an opaque id does.
 pub const PRIVATE_KEY_ID_CHARACTERS: usize = 22;
 
 /// What the counter behind a minted `SAMLProviderUUID` is keyed with, so the provider uuids
 /// and the private key ids — two id families of one opaque type, each counted from its own
 /// sequence — are drawn from independent mixes and a key id is never a provider uuid
-/// ([`opaque_id`], [`uuid_hex_from_counter`]). Keying the counter is what a visible prefix
+/// ([`alphanumeric_id`]). Keying the counter is what a visible prefix
 /// would otherwise have to do, and it leaves no trace of the family in the value.
 const SAML_PROVIDER_UUID_FAMILY_KEY: u64 = 0x5A4D_4C50_524F_5649;
 
@@ -881,6 +888,8 @@ pub const MARKER_SCOPE_SERVICE_LAST_ACCESSED_ENTITIES: &str = "service-last-acce
 
 /// The alphabet the suffix is drawn from: RFC 4648 base32, every character of
 /// which is an uppercase alphanumeric and so inside `idType`'s `^[\w]+$`.
+///
+/// Narrower than [`ALPHANUMERIC_ALPHABET`], the whole set an `^[A-Z0-9]+$` id type publishes.
 const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /// The FORM of credential a service issues to an IAM user: the two shapes the
@@ -3842,58 +3851,19 @@ fn unique_id(prefix: &str, seq: u64) -> String {
 /// [`unique_id`] over a suffix of `suffix_len` characters, for an id whose modelled
 /// length constraint asks for more or fewer than [`UNIQUE_ID_SUFFIX_LEN`].
 ///
-/// Unique for the same reason: the first [`BASE32_CHARACTERS_PER_WORD`] characters
-/// carry all 64 bits of the bijectively mixed counter, and every further word is
-/// keyed to its own position so no two positions repeat one word's characters.
+/// [`spell_counter`] over the base32 alphabet — the same speller every other minted id of
+/// this account is written by — so it is unique for the same reason: the first
+/// [`BASE32_CHARACTERS_PER_WORD`] characters carry all 64 bits of the bijectively mixed
+/// counter, and every further word is keyed to its own position so no two positions repeat
+/// one word's characters.
 fn unique_id_of_length(prefix: &str, seq: u64, suffix_len: usize) -> String {
-    // The same golden-ratio odd constant SplitMix64's step adds, used here to key each
-    // word to the position it fills.
-    const WORD_KEY: u64 = 0x9E37_79B9_7F4A_7C15;
-
-    let mut id = String::with_capacity(prefix.len() + suffix_len);
-    id.push_str(prefix);
-    let mut word = 0;
-    for i in 0..suffix_len {
-        if i.is_multiple_of(BASE32_CHARACTERS_PER_WORD) {
-            let position = (i / BASE32_CHARACTERS_PER_WORD) as u64;
-            word = splitmix64(seq ^ position.wrapping_mul(WORD_KEY));
-        }
-        id.push(BASE32_ALPHABET[(word & 31) as usize] as char);
-        word >>= 5;
-    }
-    id
-}
-
-/// An OPAQUE identifier at position `seq` of the id family keyed by `family`:
-/// `characters` base32 characters and nothing else.
-///
-/// What an id type publishes only as a length and an alphabet is minted with no prefix at
-/// all — a prefix would spell out which operation minted the value, which is a property of
-/// this emulator rather than of the identifier family AWS guarantees. Uniqueness comes from
-/// the same place [`unique_id`]'s does: `seq` is bijectively mixed into the first
-/// [`BASE32_CHARACTERS_PER_WORD`] characters, and `family` keys the counter so two families
-/// counted from their own sequences do not spell one id twice.
-fn opaque_id(family: u64, seq: u64, characters: usize) -> String {
-    unique_id_of_length("", seq ^ family, characters)
-}
-
-/// The uuid at position `seq` of the id family keyed by `family`, spelled as the 32 hex
-/// digits of its 128 bits in upper case and nothing else.
-///
-/// An identifier member whose name says the value is a UUID carries a uuid, so its value is
-/// 128 bits written in hex ([`uuid_from_counter`]'s spelling); where the member's type admits
-/// no `-` (`GetSAMLProvider$SAMLProviderUUID` targets `privateKeyIdType`, pattern
-/// `^[A-Z0-9]+$`, `smithy_query(query="shape", shape="privateKeyIdType")`) the separators are
-/// dropped and the digits are upper-cased, which is the only spelling that is both a uuid and
-/// a value of the type — 32 characters, inside its len 22..64.
-///
-/// Unique for the same reason [`opaque_id`] is: `seq` is bijectively mixed into the value and
-/// `family` keys the counter, so two families counted from their own sequences do not spell
-/// one id twice.
-fn uuid_hex_from_counter(family: u64, seq: u64) -> String {
-    uuid_from_counter(seq ^ family)
-        .replace('-', "")
-        .to_ascii_uppercase()
+    spell_counter(
+        prefix,
+        seq,
+        suffix_len,
+        BASE32_ALPHABET,
+        BASE32_CHARACTERS_PER_WORD,
+    )
 }
 
 /// SplitMix64's finalizer: a bijection on `u64` that scatters consecutive inputs.

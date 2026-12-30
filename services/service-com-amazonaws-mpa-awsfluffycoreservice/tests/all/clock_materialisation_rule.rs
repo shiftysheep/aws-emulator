@@ -435,7 +435,7 @@ fn is_operation_name(token: &str) -> bool {
 
 /// An operation name as this crate spells its module: `ListPolicyVersions` ->
 /// `list_policy_versions`.
-fn snake_case(name: &str) -> String {
+pub(crate) fn snake_case(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
     for (index, c) in name.chars().enumerate() {
         if c.is_ascii_uppercase() && index > 0 {
@@ -447,7 +447,7 @@ fn snake_case(name: &str) -> String {
 }
 
 /// Every handler module of this crate, as `(file name, source)`.
-fn handler_modules() -> Vec<(String, String)> {
+pub(crate) fn handler_modules() -> Vec<(String, String)> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ops");
     let entries = std::fs::read_dir(&directory)
         .unwrap_or_else(|error| panic!("reading {}: {error}", directory.display()));

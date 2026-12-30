@@ -121,7 +121,7 @@ fn access_method_oid(method: &AccessMethod) -> Option<ObjectIdentifier> {
         .as_deref()
         .filter(|identifier| !identifier.is_empty())
     {
-        return ObjectIdentifier::new(custom).ok();
+        return parse_object_identifier(custom);
     }
     Some(match method.access_method_type.as_deref()? {
         "CA_REPOSITORY" => super::oid::CA_REPOSITORY_ACCESS_METHOD,

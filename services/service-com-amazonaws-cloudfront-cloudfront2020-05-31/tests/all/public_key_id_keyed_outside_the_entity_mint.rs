@@ -12,17 +12,19 @@
 //! com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so ONE code and ONE status cover two
 //! condition and the MESSAGE is what tells them apart. Which sentence that code carries is
 //! settled by the NAMESPACE the SUBMITTED VALUE claims within the mint a public key's own
-//! identifiers are issued from, and by nothing else:
+//! identifiers are issued from, and — for a value that claims none of it — by the RECORD this
+//! account really holds under it:
 //! the identifier the route
 //! reports it cannot READ is the answer to a value written under a namespace letter of that mint
-//! a public key does not own, whether or not this account holds such a record under it.
+//! a public key does not own, whether or not this account holds such a record under it, and to a
+//! value this account really HOLDS another kind's record under, which NAMES that record and so was
+//! never issued as a public key's.
 //! EVERY other value is resolved against the public key store, where the key the
 //! account
 //! holds none under is the key reported ABSENT — the UUID the kinds keyed OUTSIDE that mint have
-//! their identifiers issued in included, because such a value claims no namespace of it at all:
-//! these routes resolve a value in the public key
-//! namespace and nowhere else, and an identifier issued for another kind names that kind's record
-//! and no key, which is a lookup that MISSES.
+//! their identifiers issued in that no record of this account answers to included, because such a
+//! value claims no namespace of this mint and names no record of another kind, so nothing says
+//! which kind could have answered to it.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -124,14 +126,15 @@ fn assert_refusal(answer: &Answer, case: &str, expected: &str, id: &str) {
 
 /// RULE: an identifier of a kind keyed OUTSIDE this service's entity mint is written in the UUID
 /// form those kinds have their identifiers issued in, which claims no namespace of the ENTITY mint
-/// a public key's own identifier is issued under — so a public key route reads nothing in such a
-/// value against a key, carries it through to the key store and reports the key that is ABSENT for
-/// every one of them: an id this account really holds a
-/// key group or a policy under, one AWS publishes to every account, and one nobody was ever
-/// issued alike, since what another kind's records hold is no part of what these routes read. A
+/// a public key's own identifier is issued under — so nothing in the way such a value is WRITTEN
+/// says which kind could have answered to it, and what settles the sentence is the RECORD: an id
+/// this account really holds a key group or a policy under NAMES that record, so no public key was
+/// ever issued it and the route reports the identifier it cannot READ, while one AWS publishes to
+/// every account (a record this account holds none of) and one nobody was ever issued are carried
+/// through to the key store and reported ABSENT. A
 /// value written under a namespace letter of the ENTITY mint a public key does not own is the
 /// identifier the route cannot READ, and a
-/// value written as a public key's own identifier is likewise the KEY STORE's to answer for and is
+/// value written as a public key's own identifier is the KEY STORE's to answer for and is
 /// the key that is ABSENT.
 #[tokio::test]
 async fn an_identifier_keyed_outside_the_entity_mint_is_resolved_against_the_key_store() {
@@ -241,12 +244,12 @@ async fn an_identifier_keyed_outside_the_entity_mint_is_resolved_against_the_key
         (
             "a key group id this account really holds".to_string(),
             group_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a response headers policy id this account really holds".to_string(),
             headers_policy_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the id of a cache policy AWS publishes to every account".to_string(),

@@ -246,6 +246,13 @@ impl Rows {
 /// published host to this machine: whatever it resolves to has to be a loopback address, or it
 /// is no endpoint of this emulator.
 async fn connect(address: &str, port: u16) -> Client {
+    Box::new(connect_tcp(address, port).await)
+}
+
+/// The same dial, as the SOCKET itself: what a suite that hands the connection to a client
+/// library of its own opens ([`crate::sqlserver_instance_tds_session`], whose TDS client takes
+/// the stream and speaks the protocol on it).
+pub(crate) async fn connect_tcp(address: &str, port: u16) -> TcpStream {
     let host = service_common::data_plane_addressing::host_only(address);
     let port = service_common::data_plane_addressing::addressed_port(Some(address))
         .and_then(|own| u16::try_from(own).ok())
@@ -268,12 +275,11 @@ async fn connect(address: &str, port: u16) -> Client {
     );
     // So the dial goes to the address the name resolved to: this machine's loopback
     // interface, with the published port.
-    let stream = TcpStream::connect(("127.0.0.1", port))
+    TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap_or_else(|error| {
             panic!("the published endpoint {address}:{port} must accept a connection, got {error}")
-        });
-    Box::new(stream)
+        })
 }
 
 /// Run the client side of a TLS handshake on `conn`.
@@ -2082,10 +2088,12 @@ async fn a_requested_port_is_recorded_while_the_published_port_is_the_listener_s
 async fn an_engine_this_emulator_serves_no_wire_for_publishes_no_listener() {
     let router = emulator();
     // The rows span the engine families this emulator runs no engine for, which keep the
-    // DNS-form endpoint and the engine's documented default port.
+    // DNS-form endpoint and the engine's documented default port. The SQL Server engines are
+    // NOT among them any more: their endpoint is a listener this emulator answers the engine's
+    // own protocol on ([`crate::sqlserver_instance_tds_session`]).
     let cases = [
         ("oracle-se2", "1521"),
-        ("sqlserver-ex", "1433"),
+        ("oracle-ee", "1521"),
         ("db2-se", "50000"),
         ("aurora-postgresql", "5432"),
     ];

@@ -15,8 +15,8 @@
 //!   size of the usage it prices;
 //! * every filter the request carries narrows the result, and a rate that is not
 //!   dimensioned by the property a filter names cannot satisfy it;
-//! * the search answers with a resumable cursor whenever it returned anything,
-//!   and paging yields the result set once, in order.
+//! * the search answers with a resumable cursor whenever the page it served came
+//!   back full, and paging yields the result set once, in order.
 //!
 //! Everything goes through the same `MultiServiceRouter` the emulator boots, so
 //! what is pinned is the HTTP behaviour. The harness (`Emulator`, `text`) is the
@@ -727,10 +727,10 @@ async fn each_filter_narrows_the_search() {
     }
 }
 
-/// The rate search answers with a resumable cursor: it carries one while matches
-/// remain past the page it served, each page is a distinct window of the result,
-/// resuming loses and repeats nothing, and the walk ends on the page with no
-/// more results to return.
+/// The rate search answers with a resumable cursor: it carries one whenever the
+/// page it served came back full, each page is a distinct window of the result,
+/// resuming loses and repeats nothing, and the walk ends on the first page that
+/// came back short.
 #[tokio::test]
 async fn the_rate_search_answers_with_a_resumable_cursor() {
     let emulator = Emulator::new();
@@ -825,19 +825,20 @@ async fn the_rate_search_answers_with_a_resumable_cursor() {
             );
         }
         let first = walked.first().expect("a walk answers at least one page");
-        let expected_pages = expected.len().div_ceil(usize::try_from(max_results).unwrap_or(1)).max(1);
+        let page_size = usize::try_from(max_results).unwrap_or(1).max(1);
+        let expected_pages = expected.len() / page_size + 1;
         assert_eq!(
             first.1.is_some(),
-            expected_pages > 1,
-            "case {case:?}: a first answer carries the cursor to resume at only while matches \
-             remain past its page ({} matches at {max_results} a page), got {:?}",
+            expected.len() >= page_size,
+            "case {case:?}: a first answer carries the cursor to resume at exactly when its page \
+             came back full ({} matches at {max_results} a page), got {:?}",
             expected.len(),
             first.1
         );
         assert_eq!(
             walked.len(),
             expected_pages,
-            "case {case:?}: a walk that ends on the page exhausting its {} matches takes \
+            "case {case:?}: a walk that ends on the first short page of its {} matches takes \
              {expected_pages} calls at {max_results} a page, got {}",
             expected.len(),
             walked.len()

@@ -174,8 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // documented retention has run out has left the store.
         let now = ::std::time::Instant::now();
         let (token_key, summaries) = {
-            let mut store = state.lock();
-            store.materialise_due_transitions(now);
+            let store = crate::state::settled_store(&state, now);
             let summaries: Vec<(String, PartnerAvailabilitySearchSummary)> = store
                 .searches_in(&region)
                 .map(|(id, stored)| {

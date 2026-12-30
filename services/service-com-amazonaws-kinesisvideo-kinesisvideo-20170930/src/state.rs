@@ -17,6 +17,9 @@ pub mod announced_channel_endpoint;
 pub mod data_endpoint;
 /// What answers at an announced data endpoint, and over which transport.
 pub mod data_plane_serving;
+/// What a stream's `NotificationConfiguration` owes once a fragment of it has been
+/// persisted — see the module's own header.
+pub mod fragment_notification;
 /// The `*NameCondition` filter every name-filtered listing of this service reads and
 /// applies its condition through — see the module's own header.
 pub mod name_condition;
@@ -35,6 +38,9 @@ mod media_storage_predicate;
 mod remint_rule;
 
 pub use announced_channel_endpoint::announced_channel_endpoint_authority;
+pub use fragment_notification::{
+    enabled_destination, persisted_fragment_notification, FragmentNotification, PersistedFragment,
+};
 pub use name_condition::{name_prefix, ConditionWithoutComparisonValue, NamePrefix};
 pub use page_token::{
     page_bound, untruncated_listing_start, NotThisListingsToken, Page, PageTokenCodec,

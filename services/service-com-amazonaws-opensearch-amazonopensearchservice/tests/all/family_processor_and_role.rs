@@ -112,8 +112,13 @@ const ROLE_ROWS: [(&str, &[&str]); 8] = [
 ///
 /// The narrowed read is made the way the service requires it
 /// ([`super::instance_type_catalog::list_type`]): naming an instance type asks for that
-/// type's Availability Zone information, which the retrieve-AZ flag has to enable.
-async fn published_roles(emulator: &Emulator, release: &str, instance_type: &str) -> Vec<String> {
+/// type's Availability Zone information, which the retrieve-AZ flag has to enable. Shared
+/// with the sibling suites that read one type's roles back.
+pub(crate) async fn published_roles(
+    emulator: &Emulator,
+    release: &str,
+    instance_type: &str,
+) -> Vec<String> {
     let case = format!("{instance_type} on {release}");
     let answer = list_type(emulator, release, instance_type).await;
     assert_eq!(

@@ -215,7 +215,9 @@ fn packet_header_is_read(statement: Option<&PathStatement>) -> bool {
 
 /// Whether both ends of `path` carry only packet-header members this walk reads.
 fn path_packet_is_read(path: &AccessScopePath) -> bool {
-    packet_header_is_read(path.source.as_ref()) && packet_header_is_read(path.destination.as_ref())
+    packet_header_is_read(path.source.as_ref())
+        && packet_header_is_read(path.destination.as_ref())
+        && access_scope_packet_is_read(path)
 }
 
 /// Whether `path` carries a PACKET header at all, on either end.
@@ -252,6 +254,14 @@ fn path_names_a_resource(path: &AccessScopePath) -> bool {
 /// names none. A path that names no protocol this trace reads asks about TCP, the protocol a
 /// security group rule and a network ACL entry are written for by default, and a path that
 /// names no port asks about every port — which is what the trace reads a `None` port as.
+///
+/// An entry of that port list is "a port number, or a port range written as two port numbers in
+/// order" ([`is_access_scope_port_specification`]), so BOTH forms name the port the walk
+/// evaluates, read through the one parse of them
+/// ([`access_scope_port_specification`]): a range names its FIRST port, that being the lowest
+/// port the scope asked about, and a range or a list of more than one port asks about more
+/// packets than one walk evaluates, which the analysis says in its `WarningMessage`
+/// ([`access_scope_packet_is_read`]).
 fn access_scope_packet(path: &AccessScopePath) -> (&'static str, Option<i32>) {
     let headers = [path.destination.as_ref(), path.source.as_ref()]
         .into_iter()
@@ -273,12 +283,35 @@ fn access_scope_packet(path: &AccessScopePath) -> (&'static str, Option<i32>) {
             .as_deref()
             .unwrap_or_default()
             .iter()
-            .find_map(|port| port.parse::<i32>().ok());
+            .find_map(|port| access_scope_port_specification(port).map(|(first, _)| first));
         if protocol.is_some() || port.is_some() {
             return (protocol.unwrap_or(IP_PROTOCOL_TCP), port);
         }
     }
     (IP_PROTOCOL_TCP, None)
+}
+
+/// Whether the PORTS the path's packet header statements name are the one port this walk
+/// evaluates.
+///
+/// The walk evaluates ONE packet per pair of ends, so a statement asks about exactly what it
+/// walks only when it names ONE port: a range of several ports, and a list of several entries,
+/// each ask about more packets than one walk evaluates. Such a path is still walked — with the
+/// first port the statement names, the lowest the scope asked about — and the analysis says its
+/// report is PARTIAL rather than reporting the answer for one port as the answer for them all.
+fn access_scope_packet_is_read(path: &AccessScopePath) -> bool {
+    [path.destination.as_ref(), path.source.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|statement| statement.packet_header_statement.as_ref())
+        .all(|header| {
+            let named = header.destination_ports.as_deref().unwrap_or_default();
+            named.len() <= 1
+                && named.iter().all(|value| {
+                    access_scope_port_specification(value)
+                        .is_some_and(|(first, last)| first == last)
+                })
+        })
 }
 
 /// What one analysis of a Network Access Scope found.

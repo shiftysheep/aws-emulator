@@ -885,13 +885,12 @@ pub struct ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState {
     /// Alias name -> the `KeyArn` it is bound to, if any. A `BTreeMap` for the same
     /// reason.
     ///
-    /// The binding is an `Option` because an alias can outlive its binding:
-    /// `UpdateAlias` rebinds or clears one and `DeleteAlias` removes it, while
-    /// `CreateAlias` — which always stores a bound alias, because the operation's own
-    /// documentation says an alias cannot be created without a key — is the only writer
-    /// that ADDS an entry. An entry is present exactly while the alias exists, so a
-    /// name's PRESENCE here is what `CreateAlias` refuses a duplicate of and what
-    /// `GetAlias` and `ListAliases` report.
+    /// The binding is an `Option` because an alias can exist without one: `CreateAlias`
+    /// stores a binding when the request names a key and none when it does not — `KeyArn`
+    /// is optional on its input — `UpdateAlias` rebinds or clears one, and `DeleteAlias`
+    /// removes the entry. `CreateAlias` is the only writer that ADDS an entry. An entry
+    /// is present exactly while the alias exists, so a name's PRESENCE here is what
+    /// `CreateAlias` refuses a duplicate of and what `GetAlias` and `ListAliases` report.
     pub aliases: BTreeMap<String, Option<String>>,
     /// The account's default key replication regions: the regions a key created
     /// without a replication configuration of its own is replicated to.
@@ -1360,12 +1359,15 @@ pub fn generated_key_class(key_algorithm: &str) -> &'static str {
 /// service generates, or `None` when they agree.
 ///
 /// `KeyAttributes`' own documentation points the caller at "Understanding key
-/// attributes" for the valid combinations; what is enforced here is the rule the three
-/// members state directly: each of them already says whether the key is a single
-/// secret or an asymmetric pair — the usage through the TR-31 key block usage it names
-/// ([`key_usage_class`]), the algorithm through its family ([`generated_key_class`]) —
-/// and all of them have to say the same thing. A request where they disagree describes
-/// no key at all and is refused with the modelled `ValidationException`.
+/// attributes" for the valid combinations; what is enforced here is the rule those
+/// combinations follow. A key's `KeyUsage` names one cryptographic function, and a
+/// function is keyed only by the algorithm family it is built on
+/// ([`key_usage_algorithm_families`]) — so an algorithm of another family describes a
+/// key that could not perform the function its usage declares. The class then has to
+/// agree with the algorithm too ([`generated_key_class`]): each of the three members
+/// already says whether the key is a single secret or an asymmetric pair. A request
+/// where they disagree describes no key at all and is refused with the modelled
+/// `ValidationException`.
 fn attribute_rejection(attributes: &KeyAttributes) -> Option<String> {
     if let Some(why) = key_usage_rejection(attributes) {
         return Some(why);
@@ -1376,38 +1378,106 @@ fn attribute_rejection(attributes: &KeyAttributes) -> Option<String> {
 /// Why a key's `KeyUsage` cannot describe a key of its `KeyAlgorithm`, or `None` when
 /// the two agree.
 ///
+/// A key's `KeyUsage` names the cryptographic function the key performs, and each
+/// function is keyed by ONE family of algorithms ([`key_usage_algorithm_families`]): a
+/// request naming an algorithm of another family describes a key that could not perform
+/// the function its usage declares, so it is refused rather than minted.
+///
 /// The refusal is worded the way the service words an attribute combination it does
 /// not accept: the member that is not valid, then the member it is not valid for.
 fn key_usage_rejection(attributes: &KeyAttributes) -> Option<String> {
-    let by_algorithm = generated_key_class(&attributes.key_algorithm);
     let unusable = format!(
         "KeyAlgorithm {} is not valid for the KeyUsage {}.",
         attributes.key_algorithm, attributes.key_usage
     );
-    let Some(by_usage) = key_usage_class(&attributes.key_usage) else {
+    let (Some(family), Some(admitted)) = (
+        key_algorithm_family(&attributes.key_algorithm),
+        key_usage_algorithm_families(&attributes.key_usage),
+    ) else {
         return Some(unusable);
     };
-    (by_usage != by_algorithm).then_some(unusable)
+    (!admitted.contains(&family)).then_some(unusable)
 }
 
-/// The `KeyClass` the key block usage `key_usage` names: one secret, or one half of an
-/// asymmetric pair.
+/// The cryptographic primitive one `KeyAlgorithm` keys.
 ///
-/// The TR-31 key block usages `KeyUsage` enumerates ("as defined in section A.5.2 of
-/// the TR-31 spec", that member's own documentation) each name a key of one kind: the
-/// four asymmetric usages name a key pair — data encryption under a public key, key
-/// agreement, digital signature and the TR-34 asymmetric key — and every other usage
-/// names a symmetric key. The table names each modelled value
-/// (`smithy_query(query="shape",shape="KeyUsage")`) rather than matching the spelling
-/// of a member, the same rule [`material_len`] and [`default_kcv_algorithm`] follow, so
-/// a usage the model gains later answers `None` and the create is refused instead of
-/// being classified by a name prefix.
-pub fn key_usage_class(key_usage: &str) -> Option<&'static str> {
-    let class = match key_usage {
-        "TR31_D1_ASYMMETRIC_KEY_FOR_DATA_ENCRYPTION"
-        | "TR31_K2_TR34_ASYMMETRIC_KEY"
-        | "TR31_K3_ASYMMETRIC_KEY_FOR_KEY_AGREEMENT"
-        | "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE" => KEY_CLASS_ASYMMETRIC_PAIR,
+/// A key's algorithm names both a primitive and a size, and what a key can be used for
+/// follows from the primitive alone: a block cipher encrypts and derives, an HMAC hash
+/// keys a MAC, and RSA and the NIST curves are the two public-key families. The sizes
+/// within a family differ in strength, not in what the key can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlgorithmFamily {
+    /// Triple DES, the 64-bit block cipher.
+    Tdes,
+    /// AES, the 128-bit block cipher.
+    Aes,
+    /// An HMAC construction over a SHA-2 hash.
+    Hmac,
+    /// RSA.
+    Rsa,
+    /// Elliptic curve cryptography over a NIST prime curve.
+    Ecc,
+}
+
+impl AlgorithmFamily {
+    /// Whether a key of this family is one secret rather than half of a pair.
+    pub fn is_symmetric(self) -> bool {
+        matches!(self, Self::Tdes | Self::Aes | Self::Hmac)
+    }
+}
+
+/// The family a key of `key_algorithm` belongs to, or `None` when the algorithm is one
+/// this service knows no family for.
+///
+/// The table names each modelled value
+/// (`smithy_query(query="shape",shape="KeyAlgorithm")`) exactly rather than matching the
+/// spelling of a member, the same rule [`material_len`] and [`default_kcv_algorithm`]
+/// follow, so an algorithm the model gains later answers `None` and the create is
+/// refused instead of being classified by a name prefix.
+pub fn key_algorithm_family(key_algorithm: &str) -> Option<AlgorithmFamily> {
+    let family = match key_algorithm {
+        "TDES_2KEY" | "TDES_3KEY" => AlgorithmFamily::Tdes,
+        "AES_128" | "AES_192" | "AES_256" => AlgorithmFamily::Aes,
+        "HMAC_SHA224" | "HMAC_SHA256" | "HMAC_SHA384" | "HMAC_SHA512" => AlgorithmFamily::Hmac,
+        "RSA_2048" | "RSA_3072" | "RSA_4096" => AlgorithmFamily::Rsa,
+        "ECC_NIST_P256" | "ECC_NIST_P384" | "ECC_NIST_P521" => AlgorithmFamily::Ecc,
+        _ => return None,
+    };
+    Some(family)
+}
+
+/// The families that key a function a block cipher performs — encrypting, deriving,
+/// wrapping, and the CBC-MAC and CMAC constructions.
+const BLOCK_CIPHER_FAMILIES: &[AlgorithmFamily] = &[AlgorithmFamily::Tdes, AlgorithmFamily::Aes];
+/// The family that keys an HMAC.
+const HMAC_FAMILIES: &[AlgorithmFamily] = &[AlgorithmFamily::Hmac];
+/// The family of a key pair data is encrypted under or a key block is exchanged under.
+const RSA_FAMILIES: &[AlgorithmFamily] = &[AlgorithmFamily::Rsa];
+/// The family of a key pair two parties agree a shared key with.
+const ECC_FAMILIES: &[AlgorithmFamily] = &[AlgorithmFamily::Ecc];
+/// The families a digital signature can be made under.
+const SIGNATURE_FAMILIES: &[AlgorithmFamily] = &[AlgorithmFamily::Rsa, AlgorithmFamily::Ecc];
+
+/// The algorithm families that can key the function `key_usage` names, or `None` when
+/// the usage is one this service holds no key under.
+///
+/// `KeyAttributes`' own documentation points the caller at "Understanding key
+/// attributes" for the valid combinations; the rule those combinations follow is that
+/// the TR-31 key block usages `KeyUsage` enumerates ("as defined in section A.5.2 of
+/// the TR-31 spec", that member's own documentation) each name one cryptographic
+/// function, and a function can only be keyed by the primitive it is built on: the
+/// MAC usage built on HMAC takes an HMAC hash and nothing else, the usages built on a
+/// block cipher take Triple DES or AES, data encryption under a public key and the
+/// TR-34 asymmetric key take RSA, key agreement takes a NIST curve, and a digital
+/// signature key may be of either public-key family.
+///
+/// Each modelled value (`smithy_query(query="shape",shape="KeyUsage")`) is named
+/// exactly, as in [`key_algorithm_family`], so a usage the model gains later is refused
+/// here rather than admitted against any algorithm at all. The split this table records
+/// is also what says whether a usage names one secret or a pair
+/// ([`key_usage_class`]), so the two answers cannot drift apart.
+pub fn key_usage_algorithm_families(key_usage: &str) -> Option<&'static [AlgorithmFamily]> {
+    let families = match key_usage {
         "TR31_11_ZKA_MASTER_KEY"
         | "TR31_B0_BASE_DERIVATION_KEY"
         | "TR31_C0_CARD_VERIFICATION_KEY"
@@ -1424,12 +1494,37 @@ pub fn key_usage_class(key_usage: &str) -> Option<&'static str> {
         | "TR31_M1_ISO_9797_1_MAC_KEY"
         | "TR31_M3_ISO_9797_3_MAC_KEY"
         | "TR31_M6_ISO_9797_5_CMAC_KEY"
-        | "TR31_M7_HMAC_KEY"
         | "TR31_P0_PIN_ENCRYPTION_KEY"
         | "TR31_P1_PIN_GENERATION_KEY"
         | "TR31_V1_IBM3624_PIN_VERIFICATION_KEY"
-        | "TR31_V2_VISA_PIN_VERIFICATION_KEY" => KEY_CLASS_SYMMETRIC,
+        | "TR31_V2_VISA_PIN_VERIFICATION_KEY" => BLOCK_CIPHER_FAMILIES,
+        "TR31_M7_HMAC_KEY" => HMAC_FAMILIES,
+        "TR31_D1_ASYMMETRIC_KEY_FOR_DATA_ENCRYPTION" | "TR31_K2_TR34_ASYMMETRIC_KEY" => {
+            RSA_FAMILIES
+        }
+        "TR31_K3_ASYMMETRIC_KEY_FOR_KEY_AGREEMENT" => ECC_FAMILIES,
+        "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE" => SIGNATURE_FAMILIES,
         _ => return None,
+    };
+    Some(families)
+}
+
+/// The `KeyClass` the key block usage `key_usage` names: one secret, or one half of an
+/// asymmetric pair.
+///
+/// Read off the families that key the usage's own function
+/// ([`key_usage_algorithm_families`]) rather than from a second list, so one table says
+/// both which algorithms a usage admits and which class a key of it carries: the four
+/// asymmetric usages name a key pair — data encryption under a public key, key
+/// agreement, digital signature and the TR-34 asymmetric key — and every other usage
+/// names a symmetric key. A usage the model gains later answers `None` and the create is
+/// refused instead of being classified by a name prefix.
+pub fn key_usage_class(key_usage: &str) -> Option<&'static str> {
+    let families = key_usage_algorithm_families(key_usage)?;
+    let class = if families.iter().all(|family| family.is_symmetric()) {
+        KEY_CLASS_SYMMETRIC
+    } else {
+        KEY_CLASS_ASYMMETRIC_PAIR
     };
     Some(class)
 }
@@ -2192,14 +2287,14 @@ mod tests {
     use cmac::Cmac;
 
     /// A `CreateKey` request for `key_algorithm`, with the class that algorithm is
-    /// generated as and a key usage of the same class — a PIN encryption key for a
-    /// symmetric algorithm, a digital signature key for an asymmetric one — so the
-    /// three attributes describe one key.
+    /// generated as and a key usage its own family can key — an HMAC key for an HMAC
+    /// hash, a PIN encryption key for a block cipher, a digital signature key for an
+    /// asymmetric algorithm — so the three attributes describe one key.
     fn request(key_algorithm: &str) -> NewKey {
-        let key_usage = if is_symmetric_algorithm(key_algorithm) {
-            "TR31_P0_PIN_ENCRYPTION_KEY"
-        } else {
-            "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE"
+        let key_usage = match key_algorithm_family(key_algorithm) {
+            Some(AlgorithmFamily::Hmac) => "TR31_M7_HMAC_KEY",
+            Some(AlgorithmFamily::Tdes | AlgorithmFamily::Aes) => "TR31_P0_PIN_ENCRYPTION_KEY",
+            _ => "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE",
         };
         NewKey {
             key_attributes: KeyAttributes {
@@ -2365,6 +2460,56 @@ mod tests {
                 panic!(
                     "case {key_usage}: the key block usage {code} is already {taken}'s, so a \
                      header carrying it names two usages"
+                );
+            }
+        }
+    }
+
+    /// RULE: every modelled `KeyAlgorithm` belongs to exactly one algorithm family, and
+    /// every modelled `KeyUsage` can be keyed by at least one family and only by families
+    /// whose keys are of the class that usage names — so no modelled combination is
+    /// judged against a table that has no entry for it.
+    ///
+    /// Driven over the generated value lists rather than over hand lists, so a value the
+    /// model GAINS fails here instead of being refused at a create the real service
+    /// serves, or admitted against every usage at once.
+    #[test]
+    fn every_modelled_algorithm_and_usage_names_a_family() {
+        for key_algorithm in crate::ops::types::KEY_ALGORITHM_VALUES {
+            let family = key_algorithm_family(key_algorithm).unwrap_or_else(|| {
+                panic!("case {key_algorithm}: expected the algorithm to name a family, got none")
+            });
+            assert_eq!(
+                family.is_symmetric(),
+                is_symmetric_algorithm(key_algorithm),
+                "case {key_algorithm}: the family {family:?} and the modelled symmetric list \
+                 must agree on whether the key is one secret"
+            );
+        }
+
+        for key_usage in crate::ops::types::KEY_USAGE_VALUES {
+            let families = key_usage_algorithm_families(key_usage).unwrap_or_else(|| {
+                panic!("case {key_usage}: expected the usage to admit a family, got none")
+            });
+            assert!(
+                !families.is_empty(),
+                "case {key_usage}: expected at least one family, got none"
+            );
+            let class = key_usage_class(key_usage)
+                .unwrap_or_else(|| panic!("case {key_usage}: expected the usage to name a class"));
+            for family in families {
+                assert_eq!(
+                    family.is_symmetric(),
+                    class == KEY_CLASS_SYMMETRIC,
+                    "case {key_usage}: the family {family:?} and the class {class} must agree \
+                     on whether the key is one secret"
+                );
+                // The family names a key a create can actually ask for.
+                assert!(
+                    crate::ops::types::KEY_ALGORITHM_VALUES
+                        .iter()
+                        .any(|algorithm| key_algorithm_family(algorithm) == Some(*family)),
+                    "case {key_usage}: the family {family:?} names no modelled KeyAlgorithm"
                 );
             }
         }

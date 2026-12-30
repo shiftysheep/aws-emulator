@@ -63,6 +63,25 @@ pub struct ServiceLastAccessedJob {
     /// service data ("if you don't include this optional parameter, the operation
     /// generates service data"), which is [`USAGE_GRANULARITY_SERVICE_LEVEL`].
     pub granularity: String,
+    /// The ARN of the principal that GENERATED this report
+    /// ([`super::authorization::caller_principal_arn`]).
+    ///
+    /// A report job belongs to the principal that asked for it: "you can generate a report
+    /// for … your account" and then "retrieve the generated report" with the job id the
+    /// generate answered with, so the id names a report OF THE GENERATOR'S and nobody
+    /// else's. Any other principal reading it is told there is no such job
+    /// ([`super::report_job_not_found`]) rather than handed another principal's access
+    /// report.
+    pub principal: String,
+    /// The permissions policies in force on [`Self::arn`] AT THE INSTANT this job was
+    /// generated, collected by [`ComAmazonawsIamAwsidentitymanagementv20100508State::report_resource_policies`].
+    ///
+    /// "The report is generated … when you make the request", and then "when the report is
+    /// complete, you can retrieve the generated report": the report is a point-in-time
+    /// ARTEFACT, so what it covers is decided once, here, and a policy attached or detached
+    /// afterwards changes a later report rather than this one. A caller comparing two reports
+    /// to see what changed is comparing two instants.
+    pub policies: Vec<SourcedPolicy>,
     /// "The date and time, in ISO 8601 date-time format, when the report job was
     /// created" (`GetServiceLastAccessedDetails$JobCreationDate`).
     pub created: ::aws_smithy_types::DateTime,
@@ -1376,26 +1395,32 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// Unique and stable for the same reason [`next_user_id`](Self::next_user_id) is: the
     /// counter is bijectively mixed into the value, and the id is minted once and then
     /// stored with the provider, so nothing of the request the provider was created from
-    /// enters it. The member names the value a uuid, so it is one: the 32 hex digits of 128
-    /// bits, upper-cased and with the separators its type's `^[A-Z0-9]+$` admits none of
-    /// dropped ([`uuid_hex_from_counter`]). It carries no entity-type prefix —
-    /// `privateKeyIdType` publishes none.
+    /// enters it. "The unique identifier assigned to the SAML provider" is all the member
+    /// publishes of the value, and its type publishes only a length and an alphabet, so the
+    /// id is an [`alphanumeric_id`] over that whole alphabet at the type's own width
+    /// ([`PRIVATE_KEY_ID_CHARACTERS`]) — the same form as the other member of the type
+    /// ([`next_saml_private_key_id`](Self::next_saml_private_key_id)), drawn from its own
+    /// counter under its own family key so a provider uuid is never a key id. It carries no
+    /// entity-type prefix — `privateKeyIdType` publishes none.
     pub fn next_saml_provider_uuid(&mut self) -> String {
         self.saml_provider_uuid_seq += 1;
-        uuid_hex_from_counter(SAML_PROVIDER_UUID_FAMILY_KEY, self.saml_provider_uuid_seq)
+        alphanumeric_id(
+            SAML_PROVIDER_UUID_FAMILY_KEY,
+            self.saml_provider_uuid_seq,
+            PRIVATE_KEY_ID_CHARACTERS,
+        )
     }
 
     /// Mint the next uploaded SAML private key's `KeyId`.
     ///
     /// The same id TYPE as
     /// [`next_saml_provider_uuid`](Self::next_saml_provider_uuid) — both members target
-    /// `privateKeyIdType` — but its own family: the member names the value nothing but a
-    /// unique identifier, so it is an [`opaque_id`] over the type's own alphabet rather than
-    /// a uuid, drawn from its own counter under its own family key, so a key id is never a
-    /// provider uuid.
+    /// `privateKeyIdType` — and so the same opaque form, but its own family: the value is an
+    /// [`alphanumeric_id`] over the type's own alphabet, drawn from its own counter under its
+    /// own family key, so a key id is never a provider uuid.
     pub fn next_saml_private_key_id(&mut self) -> String {
         self.saml_private_key_id_seq += 1;
-        opaque_id(
+        alphanumeric_id(
             SAML_PRIVATE_KEY_ID_FAMILY_KEY,
             self.saml_private_key_id_seq,
             PRIVATE_KEY_ID_CHARACTERS,
@@ -2488,6 +2513,27 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
             },
             document: self.default_version_document(arn),
         }])
+    }
+
+    /// The service-last-accessed report job `job_id` names when `principal` is the
+    /// principal that generated it, and `None` both for an id the account holds no job
+    /// under and for a job ANOTHER principal generated.
+    ///
+    /// A report job is private to its generator ([`ServiceLastAccessedJob::principal`]), so
+    /// the two reads of one answer a principal that did not generate it exactly as they
+    /// answer an id nothing was ever recorded under: an id another principal holds a report
+    /// under is not this caller's to read, and telling the two apart would report that
+    /// another principal has a report at all.
+    ///
+    /// A READ: it only consults the store.
+    pub fn service_last_accessed_job_of(
+        &self,
+        job_id: &str,
+        principal: &str,
+    ) -> Option<&ServiceLastAccessedJob> {
+        self.service_last_accessed_reports
+            .get(job_id)
+            .filter(|job| job.principal == principal)
     }
 
     /// What the inline policies embedded in the user keyed by `user_key` take up,

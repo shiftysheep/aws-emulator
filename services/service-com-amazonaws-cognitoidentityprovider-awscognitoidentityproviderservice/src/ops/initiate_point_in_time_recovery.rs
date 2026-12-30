@@ -271,9 +271,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The recovery point itself: at least 15 minutes in the past, inside the
         // recovery period of the pool's plan and not earlier than the pool
-        // ([`crate::state::UserPool::recovery_point_refusal`]).
-        if let Some(message) = pool.recovery_point_refusal(recovery_point, now) {
-            return Err(invalid_parameter(message));
+        // ([`crate::state::UserPool::recovery_point_refusal`]). A point only a
+        // DEARER plan recovers to is refused as the plan limitation it is, which
+        // is the class the model gives a feature "that isn't included in your
+        // user pool's current feature plan".
+        match pool.recovery_point_refusal(recovery_point, now) {
+            Some(crate::state::RecoveryPointRefusal::FeatureUnavailableInTier(message)) => {
+                return Err(feature_unavailable_in_tier(message));
+            }
+            Some(crate::state::RecoveryPointRefusal::InvalidParameter(message)) => {
+                return Err(invalid_parameter(message));
+            }
+            None => {}
         }
 
         // "You can't initiate a recovery while a user import job is in progress

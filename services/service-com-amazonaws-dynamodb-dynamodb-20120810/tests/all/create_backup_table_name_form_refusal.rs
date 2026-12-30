@@ -9,12 +9,11 @@
 //! per `smithy_query(query="operation", operation="CreateBackup")`) — so a value no spelling
 //! of it can be is refused at the lowerCamel path the request validator builds (`tableName`)
 //! with the submitted value quoted, by the rules of that form it broke in the form's own order
-//! — the length bounds, then the characters. HOW MANY of them one refusal states follows the
-//! layer that answered: a value the MEMBER's own bound turns down is refused ahead of the
-//! handler, where each member contributes ONE violation, so the empty value states the floor
-//! and nothing of the expression it is also outside of; a value that bound admits reaches the
-//! operation's own resolution of the name, which states every rule of the form the value broke
-//! (`tests/all/table_name_form_clause_count_by_operation.rs` drives that half per operation).
+//! — the length bounds, then the characters. ONE refusal states EVERY rule of that form the
+//! value broke, whichever layer answered: the form is the whole shape the value has to have, so
+//! the empty value states the floor AND the expression it is also outside of
+//! (`tests/all/table_name_form_clause_count_by_operation.rs` drives the handler's half per
+//! operation).
 //! Which rules those are follows from the two spellings:
 //!
 //! * no spelling reaches below the 3 characters a table name must have, nor spells a bare name
@@ -96,9 +95,12 @@ async fn a_name_outside_the_form_is_refused_by_the_rules_its_layer_states() {
     let names: Vec<(&str, &str, Vec<String>)> = vec![
         (
             "no name at all: below the floor AND outside the pattern, which admits no empty \
-             value, and refused ahead of the handler by the floor alone",
+             value, so both rules are stated",
             "",
-            vec![clause("", &below_the_floor())],
+            vec![
+                clause("", &below_the_floor()),
+                clause("", &outside_the_pattern()),
+            ],
         ),
         (
             "one character below the floor",
@@ -111,8 +113,8 @@ async fn a_name_outside_the_form_is_refused_by_the_rules_its_layer_states() {
             // A value the MEMBER's own bound ADMITS reaches the operation's own resolution of
             // the name, which states every rule of the form the value broke, in the FORM's
             // order — the length bounds, then the characters. The empty value above is below
-            // that bound, so the validating walk raises it and that refusal states the first
-            // rule alone; neither layer states the expression first.
+            // that bound, so the validating walk raises it, and that refusal states the form's
+            // rules in the same order; neither layer states the expression first.
             vec![
                 clause("a!", &below_the_floor()),
                 clause("a!", &outside_the_pattern()),

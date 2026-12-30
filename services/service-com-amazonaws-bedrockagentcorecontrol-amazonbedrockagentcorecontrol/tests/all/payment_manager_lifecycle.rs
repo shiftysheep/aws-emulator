@@ -614,8 +614,9 @@ async fn create_payment_manager_refuses_a_request_outside_the_rules_the_model_st
 /// the request, but doesn't return an error" (`smithy_query doc
 /// shape=CreatePaymentManagerRequest member=clientToken`).
 ///
-/// The rows differ along what the replay carries beside the token — the same body, a
-/// different name, a different authorizer — because the token, not the body, decides.
+/// The rows differ along what the repeat carries beside the token — the same body, a
+/// different name, a different authorizer: only the first is a replay, and the other two
+/// ask for a manager this service never created under that token.
 #[tokio::test]
 async fn a_replayed_client_token_answers_with_the_manager_it_first_created() {
     let router = router();
@@ -634,9 +635,9 @@ async fn a_replayed_client_token_answers_with_the_manager_it_first_created() {
     );
     let id = text(&created, "paymentManagerId");
 
-    // (case, the replayed body)
-    let rows: [(&str, Value); 3] = [
-        ("the same request again", first.clone()),
+    // (case, the body sent again, the status it is answered with)
+    let rows: [(&str, Value, u16); 3] = [
+        ("the same request again", first.clone(), 202),
         (
             "the same token with a different name",
             json!({
@@ -645,6 +646,7 @@ async fn a_replayed_client_token_answers_with_the_manager_it_first_created() {
                 "roleArn": ROLE_ARN,
                 "clientToken": token
             }),
+            409,
         ),
         (
             "the same token with a different authorizer",
@@ -655,15 +657,19 @@ async fn a_replayed_client_token_answers_with_the_manager_it_first_created() {
                 "roleArn": ROLE_ARN,
                 "clientToken": token
             }),
+            409,
         ),
     ];
 
-    for (case, body) in rows {
+    for (case, body, expected) in rows {
         let (status, replayed) = create_manager(&router, &body).await;
         assert_eq!(
-            status, 202,
-            "case {case:?}: a replayed token is not an error, got {status} ({replayed})"
+            status, expected,
+            "case {case:?}: expected HTTP {expected}, got {status} ({replayed})"
         );
+        if expected != 202 {
+            continue;
+        }
         assert_eq!(
             text(&replayed, "paymentManagerId"),
             id,

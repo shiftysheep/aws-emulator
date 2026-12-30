@@ -239,10 +239,10 @@ fn authorization_details(
 /// made on, the effect that decided it, and the documents in force on the session.
 #[test]
 fn a_pod_identity_refusal_points_at_authorization_details_that_resolve() {
-    std::thread::Builder::new()
-        .name("eks-pod-identity-denial-details".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "eks-pod-identity-denial-details",
+        BOOT_STACK_SIZE,
+        || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -502,8 +502,6 @@ fn a_pod_identity_refusal_points_at_authorization_details_that_resolve() {
                 minted.len(),
                 "expected every refusal to name its own authorization id, got {minted:?}"
             );
-        })
-        .expect("spawn the eks pod-identity denial-details thread")
-        .join()
-        .expect("the eks pod-identity denial-details thread");
+        },
+    );
 }

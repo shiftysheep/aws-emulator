@@ -81,6 +81,36 @@ pub fn capacity_provider_configuration_violation(
     }
 }
 
+/// The member a managed-instances launch template states the identity its instances run as in,
+/// as the API spells it.
+pub const EC2_INSTANCE_PROFILE_ARN_MEMBER: &str = "ec2InstanceProfileArn";
+
+/// Whether a managed-instances launch template's `ec2InstanceProfileArn` STATES a value that is
+/// no instance profile: an ARN naming any IAM resource other than an instance profile.
+///
+/// `InstanceLaunchTemplate$ec2InstanceProfileArn` is "the Amazon Resource Name (ARN) of the
+/// instance profile that Amazon ECS applies to Amazon ECS Managed Instances" — an Amazon EC2
+/// instance runs as an instance PROFILE, never as a role directly ("an instance profile can
+/// contain only one role", `AddRoleToInstanceProfile`) — so a value naming another IAM resource
+/// names nothing Amazon ECS could apply to an instance. Which values ARE instance-profile ARNs
+/// is the tree's one reading of that resource
+/// (`::service_common::iam_role::instance_profile_name`), so the role ARN a caller mistypes for
+/// a profile is read as the profile it is not in one place.
+///
+/// `false` for a member the request LEAVES OUT, which an update may (such an update leaves the
+/// template's own profile where it stands,
+/// `InstanceLaunchTemplateUpdate$ec2InstanceProfileArn`), and for one spelling nothing at all,
+/// which STATES no profile rather than a wrong one and carries its own refusal
+/// ([`crate::service::refusal_wording`], where both are worded).
+///
+/// Shared by the create and the update of such a provider, since both carry the member.
+pub fn managed_instances_profile_arn_violation(ec2_instance_profile_arn: Option<&str>) -> bool {
+    let Some(stated) = ec2_instance_profile_arn.map(str::trim) else {
+        return false;
+    };
+    !stated.is_empty() && ::service_common::iam_role::instance_profile_name(stated).is_none()
+}
+
 /// The `autoScalingGroupProvider` a provider is left bound onto by an update of it.
 ///
 /// The group itself is carried over from the stored binding: the update has no member for it

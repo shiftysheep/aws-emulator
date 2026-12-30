@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The REGION ADMISSION in front of every operation this service serves: whether the Region
-//! a request is signed for performs this API's actions at all.
+//! a request is signed for performs the action it named at all.
 //!
-//! AWS performs every ECR Public action in ONE Region ([`crate::state::API_REGION`]) and
-//! answers `UnsupportedCommandException` ("The action isn't supported in this Region",
-//! client, HTTP 400) to a caller signed for any other — a Region that merely publishes an
-//! `api.ecr-public` endpoint ([`crate::state::ENDPOINT_REGIONS`]) included. So a request
-//! signed for such a Region is REFUSED before anything of it is read: before its input is
-//! validated against the model, before the IAM decision, and before any handler resolves the
-//! registry, the repository or the upload it names.
+//! AWS performs ECR Public's actions where it publishes a front door of this API
+//! ([`crate::state::ENDPOINT_REGIONS`]) and answers `UnsupportedCommandException` ("The
+//! action isn't supported in this Region", client, HTTP 400) to a caller signed for a Region
+//! that publishes none — such a caller never reached this API there at all. Its
+//! account-global control action, the registry-catalog write that rebrands the account's
+//! single public registry, is performed at the primary front door alone
+//! ([`crate::state::API_REGION`], [`crate::state::REGION_SCOPED_OPERATIONS`]), so even the
+//! other published Region is refused that one. A request a Region does not perform is
+//! REFUSED before anything of it is read: before its input is validated against the model,
+//! before the IAM decision, and before any handler resolves the registry, the repository or
+//! the upload it names.
 //!
 //! WHY IT IS ONE WRAPPER round the dispatch rather than a line in each handler: the
-//! admission is a fact of the REGION the request was signed for and not of the operation it
-//! named or of what that operation carries, so it is owed the same answer whichever layer
+//! admission is a fact of the REGION the request was signed for and of the ACTION it named,
+//! and not of what that action carries, so it is owed the same answer whichever layer
 //! would otherwise have built one. A handler-level check cannot give it: the framework reads
 //! and validates a request's input BEFORE a handler runs, so a malformed member would be
 //! answered `InvalidParameterException` where AWS answers the Region refusal, and the caller
@@ -47,7 +51,7 @@ use ::std::sync::Arc;
 const UNSUPPORTED_COMMAND: &str = "UnsupportedCommandException";
 
 /// Serves the modelled operation this service's routing table names, for a request whose
-/// Region performs it; refuses every other request for its Region.
+/// Region performs that action; refuses a request whose Region does not perform it.
 ///
 /// The operation a request named is resolved from the service's own routing table at
 /// dispatch, so this one wrapper fronts every modelled operation at once rather than holding
@@ -113,9 +117,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RegionAdmitted<Eng> {
     }
 }
 
-/// How this service states a call `operation` asked for from a Region that does not perform
-/// it, or `None` when that Region performs it ([`crate::state::unsupported_in_region`]) and
-/// when the request is this process calling itself ([`is_in_process_call`]).
+/// How this service states a call of `operation` asked for from a Region that does not
+/// perform it, or `None` when that Region performs it
+/// ([`crate::state::unsupported_in_region`]) and when the request is this process calling
+/// itself ([`is_in_process_call`]).
 fn refusal_for_region(operation: &str, ctx: &OperationContext<'_>) -> Option<Refused> {
     if is_in_process_call(ctx.parts()) {
         return None;

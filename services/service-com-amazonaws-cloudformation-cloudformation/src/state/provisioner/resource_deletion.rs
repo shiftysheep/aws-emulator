@@ -1066,6 +1066,13 @@ impl Provisioner {
             Self::EksIdentityProviderConfig => {
                 delete_eks_identity_provider_config(ctx, region, resource).await
             }
+            // Each addressed by the cluster that holds it and its own identity — the
+            // capability's name, or the id Amazon EKS minted for the certificate authority —
+            // the cluster half of which is on the resource's own declaration.
+            Self::EksCapability => delete_eks_capability(ctx, region, resource).await,
+            Self::EksCertificateAuthority => {
+                delete_eks_certificate_authority(ctx, region, resource).await
+            }
             Self::ApiGatewayDomainName => {
                 delete_apigateway_domain_name(ctx, region, physical_resource_id).await
             }

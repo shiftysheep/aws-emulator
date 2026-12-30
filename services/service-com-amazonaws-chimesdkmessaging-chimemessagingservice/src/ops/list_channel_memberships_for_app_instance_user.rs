@@ -172,19 +172,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every ARN this request carries must name the KIND of resource its member
         // addresses, before any identity is resolved: the `ChimeArn` pattern says only
-        // that a value is an ARN, so an `AppInstanceUserArn` that names no app instance
-        // identity — or an `x-amz-chime-bearer` that names none — is refused on the INPUT
-        // rather than answered with the empty page an identity with no memberships owes.
+        // that a value is an ARN, so an `x-amz-chime-bearer` that names no app instance
+        // identity is refused on the INPUT rather than answered with the empty page an
+        // identity with no memberships owes.
         if let Some(refusal) = crate::state::input_arn_refusal(&[
             crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
         ]) {
             return Err(input_arn_refused(refusal));
         }
         if let Some(user_arn) = input.app_instance_user_arn.as_deref() {
-            if let Some(refusal) =
-                crate::state::input_arn_refusal(&[crate::state::ArnMember::Identity(user_arn)])
-            {
-                return Err(input_arn_refused(refusal));
+            // The identity this listing is SCOPED to is not an input the request acts on:
+            // this read discloses nothing about an identity it cannot report for, so a value
+            // that names none is refused the way an identity whose channels are not the
+            // caller's to read is ([`crate::state::scoped_identity_refusal`]).
+            if let Some(message) = crate::state::scoped_identity_refusal(user_arn) {
+                return Err(forbidden(message));
             }
         }
 

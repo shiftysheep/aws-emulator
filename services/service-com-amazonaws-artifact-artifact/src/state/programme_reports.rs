@@ -111,7 +111,7 @@ pub(super) const SEED: &[SeedReport<'static>] = &[
                       technology that this audience often ask. This document is reviewed \
                       and updated regularly with the latest information.",
         series: "AWS Services",
-        category: "Alignment Documents",
+        category: ALIGNMENT_CATEGORY,
         acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
         document_object: "AWS-Outposts-Rack-Information-Security-FAQ.pdf",
         term_object: "AWS-Outposts-Rack-Information-Security-FAQ-Term.txt",
@@ -250,7 +250,7 @@ pub(super) const SEED: &[SeedReport<'static>] = &[
                       provides technical and governance measures to secure and protect \
                       personal health data.",
         series: "Healthcare",
-        category: "Alignment Documents",
+        category: ALIGNMENT_CATEGORY,
         // `EXPLICIT`, as the recorded entry keyed `…/report/report-6tWXUYrEgWzLlxAR:10`
         // reports this report's acceptance: the entry the listing keys carries an
         // `acceptanceType` that is not `PASSTHROUGH`, and `AcceptanceType` is an enum of
@@ -599,7 +599,7 @@ pub(super) const SEED: &[SeedReport<'static>] = &[
                       Circular No. 285 issued by the Bank of Italy on December 17th, 2013 \
                       (\u{201C}Circular 285\u{201D}), as amended from time to time.",
         series: "Laws and Regulations",
-        category: "Alignment Documents",
+        category: ALIGNMENT_CATEGORY,
         acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
         document_object: "AWS-User-Guide-to-EBA-Guidelines-and-Bank-of-Italy-Circular-285.pdf",
         term_object: "AWS-User-Guide-to-EBA-Guidelines-and-Bank-of-Italy-Circular-285-Term.txt",

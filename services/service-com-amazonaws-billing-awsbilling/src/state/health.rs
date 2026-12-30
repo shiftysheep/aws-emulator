@@ -190,14 +190,19 @@ impl ComAmazonawsBillingAwsbillingState {
     /// The health of `view`, derived from the standing of its owner and from the
     /// views it draws from, down the whole chain of them.
     ///
-    /// The walk expands each view at most once and keeps what it resolved, so a
-    /// chain this store holds costs one visit per view and per association
-    /// however many views share a source; it holds no recursion, so no stored
-    /// chain can size the stack. A source on the walk that is not resolved yet —
-    /// which is only a view whose own source chain leads back to it, the state
-    /// every writer of a source list refuses to create (see
-    /// [`ComAmazonawsBillingAwsbillingState::draws_from`]) — contributes nothing
-    /// rather than looping.
+    /// Every view is finalised only after each view it draws from has been
+    /// resolved, so what the walk reports depends on the stored shape alone and
+    /// never on the order the sources of a view happen to be queued in: a view
+    /// two branches of the walk both draw from is resolved before either of them
+    /// is finalised. The walk expands each view at most once and keeps what it
+    /// resolved, so a chain this store holds costs one visit per view and per
+    /// association however many views share a source; it holds no recursion, so
+    /// no stored chain can size the stack. The one source that is still
+    /// unresolved when the view drawing from it is finalised is a view already on
+    /// the path it was reached by — a view whose own source chain leads back to
+    /// it, the state every writer of a source list refuses to create (see
+    /// [`ComAmazonawsBillingAwsbillingState::draws_from`]) — which contributes
+    /// nothing rather than looping.
     ///
     /// Every view on the walk is resolved against the views this account HAS at
     /// the instant of the read — the stored records and the projected
@@ -214,13 +219,20 @@ impl ComAmazonawsBillingAwsbillingState {
         now: SystemTime,
     ) -> ViewHealth {
         let mut resolved: BTreeMap<&str, ViewHealth> = BTreeMap::new();
-        let mut expanded: BTreeSet<&str> = BTreeSet::new();
+        // The views this walk has pushed the sources of and has not finalised
+        // yet: the path from `view` down to the entry being visited, so a source
+        // that is on it is one this view's own source chain leads back to.
+        let mut expanding: BTreeSet<&str> = BTreeSet::new();
         // Each entry is a view to visit and whether the views it draws from have
         // been pushed already: a view is finalised only once they have, so every
         // source it reads is one this walk has resolved.
         let mut pending: Vec<(&str, bool)> = vec![(view.arn.as_str(), false)];
-        expanded.insert(view.arn.as_str());
         while let Some((arn, sources_pushed)) = pending.pop() {
+            if !sources_pushed && resolved.contains_key(arn) {
+                // Another branch of the walk resolved this view already, and one
+                // resolution is what every view drawing from it reads.
+                continue;
+            }
             let Some(current) = self.visible_view(arn, billing_group_views) else {
                 continue;
             };
@@ -229,14 +241,25 @@ impl ComAmazonawsBillingAwsbillingState {
                 continue;
             }
             if !sources_pushed {
+                if !expanding.insert(current.arn.as_str()) {
+                    // The view is on the path this entry was reached by, so
+                    // expanding it again is the cycle the doc above describes.
+                    continue;
+                }
+                // A source is queued whenever this walk has not resolved it yet,
+                // even when another branch queued it too: the view drawing from
+                // it is finalised below its sources, so each of them is resolved
+                // by the time it is read, and the second entry for a source some
+                // branch resolved first is passed over above.
                 pending.push((current.arn.as_str(), true));
                 for source in &current.source_views {
-                    if expanded.insert(source.as_str()) {
+                    if !resolved.contains_key(source.as_str()) {
                         pending.push((source.as_str(), false));
                     }
                 }
                 continue;
             }
+            expanding.remove(current.arn.as_str());
             let health = self.own_health(
                 current,
                 billing_group_views,
@@ -290,6 +313,11 @@ impl ComAmazonawsBillingAwsbillingState {
                 .map(|health| health.status_code.as_str())
             {
                 Some(BILLING_VIEW_STATUS_UNHEALTHY) => source_unhealthy = true,
+                // A source the walk resolved as sound contributes nothing, and so
+                // does the one kind of source it leaves unresolved: a view this
+                // one's own source chain leads back to — see
+                // [`ComAmazonawsBillingAwsbillingState::view_health`], which
+                // finalises every other source before the view drawing from it.
                 Some(BILLING_VIEW_STATUS_HEALTHY) | None => {}
                 // Every other `BillingViewStatus` (`UPDATING`, `CREATING`) is a
                 // source still settling, whichever of them it is.

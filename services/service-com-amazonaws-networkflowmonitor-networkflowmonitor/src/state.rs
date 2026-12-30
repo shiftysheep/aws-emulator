@@ -95,10 +95,14 @@ pub const MAX_PAGE_SIZE: i32 = 25;
 /// allowed to answer with.
 pub const MAX_TAGS: usize = 200;
 
-/// What a `resourceArn` names in the modelled errors of the tagging operations:
-/// they address a scope or a monitor through one member, so the refusal names the
-/// taggable resource rather than either store.
-pub const TAGGED_RESOURCE: &str = "resource";
+// What the ARN-ADDRESSED tagging surface refuses a `resourceArn` it holds no resource under
+// with: nothing of this service's own, which is why no constant of it stands here.
+//
+// That surface is asked for no resource class of this service — one member addresses a
+// scope, a monitor and a performance monitor alike — so its refusals carry the class, the
+// status and the fixed wording of the layer that serves it, which the fleet keeps in one
+// place (`service_common::tagging_refusal`). Nothing of them is spelled in this crate; the
+// renderers below are for the operations that ARE asked for one named class.
 
 /// The most scopes one account holds in one Region — Network Flow Monitor's
 /// published quota for the `scope` resource, which is ONE.
@@ -1832,32 +1836,17 @@ pub fn state_unavailable() -> InternalServerException {
     }
 }
 
-/// The modelled 404 for an id that names nothing in the store and names no
-/// resource this service mints an ARN for.
-///
-/// The ARN-qualified forms below are for the resources this service DOES mint an
-/// ARN for — a monitor ([`monitor_not_found`]) and a scope ([`scope_not_found`]) —
-/// and a `queryId` has its own renderer ([`query_not_found`]). This generic form is
-/// what is left: the tagging operations' `resourceArn`, which the caller already
-/// addressed BY its ARN, so the id this message carries is that ARN.
-pub fn not_found(resource_type: &str, id: &str) -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        message: Some(refusal_message(format!(
-            "{} [{id}] doesn't exist",
-            capitalized(resource_type)
-        ))),
-    }
-}
-
-/// `word` with its first character upper-cased, so the ARN resource type doubles
-/// as the label a message opens with (`monitor` -> `Monitor`).
-fn capitalized(word: &str) -> String {
-    let mut characters = word.chars();
-    match characters.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
-        None => String::new(),
-    }
-}
+// The modelled 404 for an id that names nothing in the store and names no resource this
+// service mints an ARN for.
+//
+// The ARN-qualified forms below are for the resources this service DOES mint an ARN for — a
+// monitor (`monitor_not_found`) and a scope (`scope_not_found`) — and a `queryId` has its own
+// renderer (`query_not_found`).
+//
+// The ARN-ADDRESSED TAGGING surface has none of its own: it is asked for no resource class of
+// this service, so an ARN it resolves to nothing is refused under the class, status and fixed
+// sentence of the layer that serves it (`service_common::tagging_refusal`, reached through
+// `crate::scaffolded::Scaffolded::tagging`) rather than through any renderer here.
 
 /// The modelled 404 for a `monitorName` this store holds no monitor under.
 ///

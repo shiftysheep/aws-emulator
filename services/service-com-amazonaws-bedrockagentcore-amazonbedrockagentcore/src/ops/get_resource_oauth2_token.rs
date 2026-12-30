@@ -37,6 +37,13 @@
 //!    cannot be carried further without being told anything about the sessions this account
 //!    holds.
 //!
+//! The session a started flow is handed out under holds the `resourceOauth2ReturnUrl` the call
+//! named, because the REDIRECT that address receives once the user authorizes is where the
+//! session's single-use completion code is published
+//! ([`crate::state::resource_token_auth_completion_redirect`]) — so completing such a session
+//! takes the code that redirect carried, and a flow that named no address to return to has no
+//! redirect for one to travel on and is issued none.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -448,6 +455,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetResourceOauth2
                         .resource_credential_provider_name
                         .clone(),
                     user_id,
+                    // The address the flow asked to be returned to, held because the redirect
+                    // that address receives is where this session's completion code is
+                    // published once its user authorizes it — and a flow that named none has no
+                    // redirect for a code to travel on.
+                    resource_oauth2_return_url: input.resource_oauth2_return_url.clone(),
                     issued_at: now,
                     // The window AWS publishes no length for, so the plane's own: the session
                     // stops being confirmable once the clock passes it, with no call needed to
@@ -456,6 +468,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetResourceOauth2
                     // Nobody has authorized it: the USER does that at the address this call
                     // hands out, and until they have, the session is not confirmable.
                     authorized_at: None,
+                    // Issued with that authorization, for a session whose flow named an address
+                    // to return to.
+                    completion_code: None,
                     confirmed_at: None,
                     seq,
                 },

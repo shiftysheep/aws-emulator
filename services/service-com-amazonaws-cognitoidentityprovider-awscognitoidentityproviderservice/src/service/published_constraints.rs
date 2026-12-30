@@ -30,13 +30,14 @@
 //!
 //! The second does not follow from the first. An operation whose refusals quote a wider
 //! expression than the model declares is not thereby observed ADMITTING a value the modelled
-//! `@pattern` refuses, and one of them — the self-service password reset — is observed
-//! refusing such a value for its form, before any lookup, with the clause quoting the MODELLED
-//! expression. So a row carries the two facts separately: the text a refusal of a value
+//! `@pattern` refuses. So a row carries the two facts separately: the text a refusal of a value
 //! outside the published expression quotes, and whether the publication also stands in for the
 //! modelled check. Where it does not, the modelled `@pattern` decides the request and a value
 //! the published expression admits earns the modelled text in its clause
-//! ([`super::pattern_as_stated`]).
+//! ([`super::pattern_as_stated`]). The self-service password reset is not one of those: it is
+//! recorded answering a hyphen-bearing app client id with the app-client lookup it performs —
+//! reporting the username and the client id as no combination this pool holds — rather than
+//! refusing it for its form.
 //!
 //! So the expression a clause advertises is always the one that refused the value.
 //!

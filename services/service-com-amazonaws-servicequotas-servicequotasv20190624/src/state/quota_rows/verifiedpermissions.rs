@@ -91,8 +91,10 @@ fn verified_permissions_account_rate(api_name: &str, requests_per_second: f64) -
 /// SOURCE: the recorded default-quota listing of `verifiedpermissions`, which states this
 /// rate for every row of this catalog whose own figure it states but the two the catalog
 /// states a figure of their own for — the policy-template create (`L-8D5CB09F`) and update
-/// (`L-DC54B663`), the policy-store listing (`L-271BE7E8`) and the schema write
-/// (`L-886D79EB`). It is the figure that class is published at rather than one row's own
+/// (`L-DC54B663`), the policy-store listing (`L-271BE7E8`), the schema write (`L-886D79EB`),
+/// the policy update (`L-2AFF096D`), the policy-template listing (`L-70239429`), the
+/// policy-store read (`L-E1924570`) and the policy delete (`L-F81CF58F`). It is the figure
+/// that class is published at rather than one row's own
 /// limit, so a row whose own figure that evidence does not state carries it, marked where it
 /// is built, and is replaced the moment its own figure can be sourced.
 const VERIFIED_PERMISSIONS_REQUEST_RATE: f64 = 10.0;
@@ -116,6 +118,11 @@ pub(in crate::state) fn verified_permissions_quotas() -> Vec<QuotaRow> {
         // operation, the account plane its name states and its own rate of.
         verified_permissions_account_rate("ListPolicyStores", VERIFIED_PERMISSIONS_REQUEST_RATE)
             .code("L-271BE7E8"),
+        // The POLICY update, published under the code the recorded listing states the
+        // operation, the policy-store plane its name states, the sentence that names that
+        // plane, its adjustability and its own rate of, member for member.
+        verified_permissions_request_rate("UpdatePolicy", VERIFIED_PERMISSIONS_REQUEST_RATE)
+            .code("L-2AFF096D"),
         // The IDENTITY-SOURCE delete, the row of this catalog whose name, sentence and rate
         // the recorded listing states member for member.
         verified_permissions_request_rate("DeleteIdentitySource", 1.0).code("L-38A7DE67"),
@@ -126,6 +133,14 @@ pub(in crate::state) fn verified_permissions_quotas() -> Vec<QuotaRow> {
         verified_permissions_account_rate("CreatePolicyStore", 1.0)
             .code("L-3F1C6115")
             .fixed(),
+        // The POLICY-TEMPLATE listing, published under the code that listing states the
+        // operation, the policy-store plane its name states, the sentence that names that
+        // plane and its own rate of, member for member.
+        verified_permissions_request_rate(
+            "ListPolicyTemplates",
+            VERIFIED_PERMISSIONS_REQUEST_RATE,
+        )
+        .code("L-70239429"),
         // The AUTHORIZATION decision, the busiest plane of this service, published under the
         // code that listing states the operation, the policy-store plane and its own rate of.
         verified_permissions_request_rate("IsAuthorized", 200.0).code("L-771544C7"),
@@ -138,13 +153,15 @@ pub(in crate::state) fn verified_permissions_quotas() -> Vec<QuotaRow> {
         verified_permissions_request_rate("CreatePolicyTemplate", VERIFIED_PERMISSIONS_REQUEST_RATE)
             .code("L-8D5CB09F"),
         // The POLICY TEMPLATES of one policy store, the one COUNTED plane of this catalog:
-        // published under the code the recorded listing states the plane and its own limit of,
-        // through the catalog's shared counted-plane class ([`counted_plane`]), which words the
-        // sentence and leaves out the window and the usage series this service's rows carry
-        // neither of.
+        // published under the code the recorded listing states the plane, its sentence and its
+        // own limit of, through the catalog's shared counted-plane class ([`counted_plane`]),
+        // which words the sentence and leaves out the window and the usage series this
+        // service's rows carry neither of. That listing words the plane `in a policy store` in
+        // the SENTENCE while the row's own NAME states it `per policy store`, so the counted
+        // phrase is the sentence's rather than the name's.
         counted_plane(
             "Policy templates per policy store",
-            "policy templates per policy store",
+            "policy templates in a policy store",
             40.0,
         )
         .code("L-97BDA0CF"),
@@ -164,5 +181,15 @@ pub(in crate::state) fn verified_permissions_quotas() -> Vec<QuotaRow> {
         // the recorded listing states for it.
         verified_permissions_request_rate("UpdatePolicyTemplate", VERIFIED_PERMISSIONS_REQUEST_RATE)
             .code("L-DC54B663"),
+        // The POLICY-STORE read, published under the code the recorded listing states the
+        // operation, the policy-store plane its name states, the sentence that names that
+        // plane and its own rate of, member for member.
+        verified_permissions_request_rate("GetPolicyStore", VERIFIED_PERMISSIONS_REQUEST_RATE)
+            .code("L-E1924570"),
+        // The single POLICY delete, published under the code that listing states the
+        // operation, the policy-store plane its name states, the sentence that names that
+        // plane and its own rate of, member for member.
+        verified_permissions_request_rate("DeletePolicy", VERIFIED_PERMISSIONS_REQUEST_RATE)
+            .code("L-F81CF58F"),
     ]
 }

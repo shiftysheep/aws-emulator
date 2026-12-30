@@ -259,12 +259,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|function| (database.name.as_str(), function))
             })
             .filter(|(_, function)| {
-                // "An optional function-type pattern string": a listing that names one reports
-                // only the functions of that type, and a stored function that carries no type
-                // at all is of none of them.
-                input.function_type.as_deref().is_none_or(|wanted| {
-                    function.function_type.as_deref() == Some(wanted)
-                })
+                // "An optional function-type pattern string … Specify a value of
+                // REGULAR_FUNCTION or STORED_PROCEDURE": the member is the modelled
+                // `FunctionType` enum, so a listing that names one selects the functions whose
+                // type IS that value — an equality, not a pattern, and against the type as the
+                // model spells it rather than as this listing's entries do. Every stored
+                // function is of some type, a definition that declared none describing the
+                // default type, so this selects those too.
+                input
+                    .function_type
+                    .as_deref()
+                    .is_none_or(|wanted| function.function_type == wanted)
             })
             .collect();
 
@@ -309,7 +314,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .filter(|(_, function)| filter.is_match(&function.name))
             .map(|(database, function)| {
-                function.to_user_defined_function(&catalog_id, database)
+                function.to_listed_user_defined_function(&catalog_id, database)
             })
             .collect();
         // The token names the last function the response READ — taken from the window itself, so

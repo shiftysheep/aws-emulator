@@ -13,6 +13,11 @@ use super::flags::{CachedFlag, ResolvedFlag};
 /// document, so a feature flag profile's `contentType` is not a free choice.
 pub const JSON_CONTENT_TYPE: &str = "application/json";
 
+/// How many leading bytes of the content's digest a revision is written from
+/// ([`CachedConfiguration::revision_of`]): 64 bits, which the alphabet a revision is written
+/// in spells in exactly the eleven characters one carries.
+const REVISION_DIGEST_BYTES: usize = 8;
+
 /// The configuration the Extension currently holds for one triple.
 #[derive(Debug, Clone)]
 pub struct CachedConfiguration {
@@ -120,11 +125,10 @@ impl CachedConfiguration {
     /// the served content changes. Compare it with an earlier value to detect a
     /// change."
     ///
-    /// It is therefore a function OF that content — the SHA-256 digest of the bytes
-    /// [`CachedConfiguration::content`] serves, hex-encoded — and not a counter or a
-    /// per-call value: repeated reads of an unchanged entry report the same revision,
-    /// and an entry re-polled with different content reports a different one without
-    /// anything having to be kept in step by hand.
+    /// It is therefore a function OF that content and not a counter or a per-call value:
+    /// repeated reads of an unchanged entry report the same revision, and an entry
+    /// re-polled with different content reports a different one without anything having
+    /// to be kept in step by hand.
     ///
     /// A caller that already has the served bytes passes them to
     /// [`CachedConfiguration::revision_of`] rather than rendering them twice.
@@ -133,8 +137,19 @@ impl CachedConfiguration {
     }
 
     /// The revision of `content`; see [`CachedConfiguration::revision`].
+    ///
+    /// The FORM is the one AWS publishes a revision in: eleven characters of the URL-safe
+    /// base64 alphabet (`[A-Za-z0-9_-]`), which is what a client matching the value it reads
+    /// back is held to. It is derived from the content alone — the leading 64 bits of its
+    /// SHA-256 digest, written in that alphabet without padding, which is exactly eleven
+    /// characters — so two reads of the same bytes report one revision and a re-poll that
+    /// found other bytes reports another.
     pub fn revision_of(content: &[u8]) -> String {
-        hex::encode(Sha256::digest(content))
+        use ::base64::Engine as _;
+
+        let digest = Sha256::digest(content);
+        let leading = &digest[..REVISION_DIGEST_BYTES];
+        ::base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(leading)
     }
 
     /// The flag `key` of this profile, or `None` when the profile configures no such
@@ -162,6 +177,59 @@ impl CachedConfiguration {
         match &self.profile {
             CachedProfile::Freeform(_) => Vec::new(),
             CachedProfile::FeatureFlags(flags) => flags.keys().map(String::as_str).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a revision is eleven characters of the URL-safe base64 alphabet, and a function of
+    /// the served content alone — the same for two entries serving the same bytes, and different
+    /// for two serving different bytes.
+    ///
+    /// The rows differ along what the rule generalises over: the size of the content (none, one
+    /// byte, a document, every byte value), its bytes, and a pair of contents one byte apart.
+    #[test]
+    fn a_revision_is_eleven_characters_of_the_content_it_describes() {
+        let contents: Vec<(&str, Vec<u8>)> = vec![
+            ("no content at all", Vec::new()),
+            ("one byte", b"x".to_vec()),
+            ("a JSON document", br#"{"limit":7}"#.to_vec()),
+            ("the same document with another value", br#"{"limit":8}"#.to_vec()),
+            ("every byte value", (0u8..=255).collect()),
+            ("text", "limit = 7\n".as_bytes().to_vec()),
+        ];
+        let mut revisions: Vec<(&str, String)> = Vec::new();
+        for (case, content) in &contents {
+            let revision = CachedConfiguration::revision_of(content);
+            assert_eq!(
+                revision.chars().count(),
+                11,
+                "case {case:?}: expected eleven characters, got {revision:?}"
+            );
+            assert!(
+                revision
+                    .chars()
+                    .all(|written| written.is_ascii_alphanumeric() || written == '-' || written == '_'),
+                "case {case:?}: expected the URL-safe alphabet, got {revision:?}"
+            );
+            assert_eq!(
+                revision,
+                CachedConfiguration::revision_of(content),
+                "case {case:?}: expected one revision for one content"
+            );
+            revisions.push((case, revision));
+        }
+        for (case, revision) in &revisions {
+            for (other, other_revision) in &revisions {
+                assert_eq!(
+                    revision == other_revision,
+                    case == other,
+                    "case {case:?} vs {other:?}: a revision describes one content"
+                );
+            }
         }
     }
 }

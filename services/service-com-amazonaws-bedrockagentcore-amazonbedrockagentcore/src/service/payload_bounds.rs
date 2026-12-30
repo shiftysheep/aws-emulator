@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The bounds a memory-plane PAYLOAD is held to that the request boundary does not apply:
-//! the constraints declared on a UNION's members, and how much DATA one payload may carry.
+//! the constraints declared on a UNION's members, and how much CONTENT one payload may carry.
 //!
 //! ## The constraints a union member declares
 //!
@@ -12,32 +12,47 @@
 //! such a declaration:
 //!
 //! * `Content$text` is `@length(min: 1, max: 100000)` — the bound applies PER conversational
-//!   entry and counts CHARACTERS, as every `@length` on a string does (source: smithy_query
-//!   query="shape" shape="Content");
+//!   entry of an EVENT's payload and counts CHARACTERS, as every `@length` on a string does
+//!   (source: smithy_query query="shape" shape="Content"); what a SUBMITTED item may carry is
+//!   the size bound below, which is the only bound the recorded submission applies to one;
 //! * `RecordExpirySpecification$recordExpiryDurationDays` is `@range(min: 31)`, "The minimum
 //!   is 31 days" (source: smithy_query query="shape" shape="RecordExpirySpecification").
 //!
-//! ## How much data one payload may carry
+//! ## How much content one payload may carry
 //!
-//! A payload's JSON entries are bounded in BYTES, as the request submitted them: the recorded
-//! service refuses a write whose json entries reach [`MAX_PAYLOAD_BYTES`] and writes nothing,
-//! whether one entry reaches it alone or several reach it together. A conversational entry is
-//! not counted among them — its own bound is the modelled character length above, and the
-//! recorded service serves a payload of the hundred conversational entries the model admits,
-//! each of the hundred thousand characters it admits, which is some ten megabytes of text —
-//! and neither is a `blob` entry, which carries binary content the recorded service serves
-//! past this bound. The model declares no size bound, so the limit is the recorded one and
-//! the sentence is this service's own ([`payload_too_large`]) rather than a constraint clause,
-//! which would advertise a bound the model does not carry.
+//! Both surfaces bound the CONTENT their payload carries at [`MAX_PAYLOAD_BYTES`] — "The
+//! maximum size is 100 KB" is what `MemoryJsonData$content` documents (source: smithy_query
+//! query="shape" shape="MemoryJsonData") — and each counts that content, and reaches that
+//! bound, the way the recorded service does, which is not the same for the two:
+//!
+//! * an EVENT's payload is counted over its `json` entries alone, each as the JSON text of the
+//!   document it carries, and one AT the bound is served while one PAST it is refused
+//!   ([`event_payload_refusal`]). A conversational entry is not counted among them — its own
+//!   bound is the modelled character length above, and the recorded service serves an event of
+//!   the hundred conversational entries the model admits, each of the hundred thousand
+//!   characters it admits, which is some ten megabytes of text — and neither is a `blob`
+//!   entry, which carries binary content the recorded service serves past this bound;
+//! * a SUBMISSION's payload is counted over EVERY item it carries — a json entry as the JSON
+//!   text of its document, a conversational entry as the bytes of its own text plus
+//!   [`CONVERSATIONAL_ITEM_OVERHEAD_BYTES`] — and one REACHING the bound is already refused,
+//!   whether one item reaches it alone or several reach it together
+//!   ([`ingest_payload_refusal`]).
+//!
+//! What is counted is the DOCUMENT a json entry carries, not the bytes a client's serializer
+//! wrote around it: the recorded service serves a submission whose document arrived with the
+//! spacing a client writes between its members, at a size those spaces would have put past the
+//! bound, so the text counted here is the document as the one serializer writes it rather than
+//! as one caller sent it. Neither accounting reads the request's own length: what the ENDPOINT
+//! reads at all is a bound of its own ([`crate::service::memory_write_size`]), and charging the
+//! JSON envelope and the members beside the payload against the payload's bound would shrink
+//! the content a caller may send by the length of its `actorId`, `sessionId`, timestamp and
+//! client token.
 //!
 //! Each is applied here, before the container is resolved and before anything is persisted —
 //! where the request boundary would have refused the call — and the WORDS of a modelled
 //! constraint are not this module's: a refusal it finds is stated by the same builders the
 //! boundary states one with ([`crate::service::validation`]), so a constraint enforced in a
 //! handler is worded exactly as the same constraint reported one level up.
-//!
-//! How large the whole REQUEST may be is a bound of the endpoint's rather than of the payload,
-//! so it is read from the request ([`crate::service::memory_write_size`]).
 //!
 //! The member paths are the framework's own spelling of a position
 //! (`aws_smithy_schema_server::constraints::path`): a list element contributes its 1-based
@@ -48,8 +63,7 @@ use ::aws_smithy_types::Document;
 use smithy_server_runtime::{Violation, ViolationKind};
 
 use crate::ops::types::{
-    Content, Conversational, IngestPayloadType, MemoryJsonData, PayloadType,
-    RecordExpirySpecification,
+    Content, Conversational, IngestPayloadType, PayloadType, RecordExpirySpecification,
 };
 
 /// `Content$text`'s `@length` bounds, in characters.
@@ -58,27 +72,32 @@ const TEXT_LENGTH: (i64, i64) = (1, 100_000);
 /// `RecordExpirySpecification$recordExpiryDurationDays`'s `@range` minimum, in days.
 const RECORD_EXPIRY_MINIMUM_DAYS: i32 = 31;
 
-/// The size one payload's DATA entries may reach, in bytes: 100 KiB.
-///
-/// A payload AT it is already refused — the recorded service refuses a payload of exactly
-/// 102400 bytes, one payload item of 100 KiB, and several items reaching 100 KiB together —
-/// so the bound is a ceiling the data must stay below.
+/// The size one payload's content may reach, in bytes: 100 KiB.
 pub(crate) const MAX_PAYLOAD_BYTES: usize = 102_400;
 
-/// How this service states a payload whose data reaches [`MAX_PAYLOAD_BYTES`]: the member
-/// the request carried it under, and the size it may not reach.
+/// What one SUBMITTED conversational item costs beside the bytes of the text it carries.
 ///
-/// The form is the one this service's recordings show for a value past a size it admits — the
-/// parameter as the request names it, then what it may not exceed (the payments surface states
-/// the same sentence for the characters a parameter admits,
-/// `crate::service::validation`) — so the variable parts are the member the request carried
-/// and the limit that refused it, and nothing of the value is echoed: a payload has no
-/// rendering a caller is told back, and what the caller has to change is its size.
+/// The recorded submission counts its items alone, each at the bytes of its content and — for
+/// a turn — this fixed overhead: the items of a submission it serves total one byte under
+/// [`MAX_PAYLOAD_BYTES`] counted this way, and the items of the one it refuses reach it.
+const CONVERSATIONAL_ITEM_OVERHEAD_BYTES: usize = 4;
+
+/// How the submission surface states a payload whose content reaches [`MAX_PAYLOAD_BYTES`]:
+/// the size it counted for THIS request's items, then the size it allows.
 ///
-/// `pub(crate)` because the submission cap the request is judged against before it is read
-/// states the same sentence for the same bound ([`crate::service::memory_write_size`]).
-pub(crate) fn payload_too_large(member_path: &str, limit: usize) -> String {
-    format!("{member_path} must not exceed {limit} bytes.")
+/// Both variable parts are sizes rather than members or values: what the caller has to change
+/// is how much content it submits, and the size the service counted is what tells it by how
+/// much.
+fn submitted_payload_too_large(counted: usize, limit: usize) -> String {
+    format!("Payload size of {counted} bytes exceeds the maximum allowed size of {limit} bytes")
+}
+
+/// How the event surface states a payload whose json entries pass [`MAX_PAYLOAD_BYTES`]: the
+/// size it counted for THIS request's json payload, then the size it allows.
+fn json_payload_too_large(counted: usize, limit: usize) -> String {
+    format!(
+        "JSON payload size of {counted} bytes exceeds the maximum allowed size of {limit} bytes"
+    )
 }
 
 /// The whole message `CreateEvent`'s `payload` is refused with, or `None` when every entry
@@ -87,6 +106,10 @@ pub(crate) fn payload_too_large(member_path: &str, limit: usize) -> String {
 /// The MODELLED bound is judged first: a conversational entry past its character length is
 /// refused as that constraint, whatever else the payload carries, because that is the
 /// constraint the value broke.
+///
+/// A json payload AT [`MAX_PAYLOAD_BYTES`] is SERVED and one past it is refused: the recorded
+/// service stores an event whose json payload is exactly that size and refuses the one byte
+/// more.
 pub(crate) fn event_payload_refusal(member_path: &str, payload: &[PayloadType]) -> Option<String> {
     let violations = conversational_violations(
         member_path,
@@ -98,111 +121,72 @@ pub(crate) fn event_payload_refusal(member_path: &str, payload: &[PayloadType]) 
     if let Some(message) = refusal(&violations) {
         return Some(message);
     }
-    let submitted = submitted_data_bytes(payload.iter().filter_map(|item| match item {
-        // A `blob` entry carries BINARY content rather than a json document, and the recorded
-        // service serves one past this bound, so only the json entries are counted.
-        PayloadType::Conversational(_) | PayloadType::Blob(_) => None,
-        PayloadType::Json(data) => Some(json_entry(data)),
-    }));
-    (submitted >= MAX_PAYLOAD_BYTES).then(|| payload_too_large(member_path, MAX_PAYLOAD_BYTES))
+    let submitted: usize = payload
+        .iter()
+        .filter_map(|item| match item {
+            // A `blob` entry carries BINARY content rather than a json document, and the
+            // recorded service serves one past this bound, so only the json entries are
+            // counted.
+            PayloadType::Conversational(_) | PayloadType::Blob(_) => None,
+            PayloadType::Json(data) => Some(json_text_bytes(&data.content)),
+        })
+        .sum();
+    (submitted > MAX_PAYLOAD_BYTES).then(|| json_payload_too_large(submitted, MAX_PAYLOAD_BYTES))
 }
 
-/// The whole message `IngestData`'s inline `payload` is refused with, or `None` when every
-/// entry of it is inside what the model and the service accept.
+/// The whole message `IngestData`'s inline `payload` is refused with, or `None` for a payload
+/// whose content is inside the size this surface accepts.
 ///
-/// The same two bounds `CreateEvent`'s payload is held to, in the same order, because they
-/// are bounds on the CONTENT a memory container is given rather than on one operation's
-/// input: the ingest surface carries the same conversational turn and the same json document
-/// under its own member.
-pub(crate) fn ingest_payload_refusal(
-    member_path: &str,
-    payload: &[IngestPayloadType],
-) -> Option<String> {
-    let violations = conversational_violations(
-        member_path,
-        payload.iter().map(|item| match item {
-            IngestPayloadType::Conversational(turn) => Some(turn),
-            IngestPayloadType::Json(_) => None,
-        }),
-    );
-    if let Some(message) = refusal(&violations) {
-        return Some(message);
-    }
-    let submitted = submitted_data_bytes(payload.iter().filter_map(|item| match item {
-        IngestPayloadType::Conversational(_) => None,
-        IngestPayloadType::Json(data) => Some(json_entry(data)),
-    }));
-    (submitted >= MAX_PAYLOAD_BYTES).then(|| payload_too_large(member_path, MAX_PAYLOAD_BYTES))
-}
-
-/// How many bytes a payload's data carries: the length of the JSON text those entries were
-/// submitted in — each as the union member naming it, inside the list's own brackets and
-/// separators — written by the maintained serializer rather than measured by a spelling
-/// stated here.
-fn submitted_data_bytes(entries: impl Iterator<Item = ::serde_json::Value>) -> usize {
-    ::serde_json::Value::Array(entries.collect())
-        .to_string()
-        .len()
-}
-
-/// One payload entry as the request carried it: `{"<member>": <value>}`.
-fn entry(member: &str, value: ::serde_json::Value) -> ::serde_json::Value {
-    ::serde_json::json!({ member: value })
-}
-
-/// One `json` entry as the request carried it: the union member naming it, the `content`
-/// member inside, and the document itself.
-fn json_entry(data: &MemoryJsonData) -> ::serde_json::Value {
-    entry(
-        JSON_MEMBER,
-        ::serde_json::json!({ JSON_CONTENT_MEMBER: json_of(&data.content) }),
-    )
-}
-
-/// The union member a payload's JSON entries arrive under, as the wire names it (source:
-/// smithy_query query="shape" shape="PayloadType,IngestPayloadType").
-const JSON_MEMBER: &str = "json";
-/// The member a json entry carries its document under (source: smithy_query query="shape"
-/// shape="MemoryJsonData").
-const JSON_CONTENT_MEMBER: &str = "content";
-
-/// One `aws_smithy_types::Document` as the JSON value it is, so the maintained serializer
-/// writes its text.
+/// TWO sizes bound a submission, each stated in its own words:
 ///
-/// Bounded by the nesting one request may carry: past that depth the rest of the branch counts
-/// as the null it is written as, so a deeply nested document cannot recurse this walk off the
-/// stack.
-fn json_of(document: &Document) -> ::serde_json::Value {
-    /// The deepest nesting measured; a value past it is written as `null`.
-    const MAX_DEPTH: usize = 64;
-
-    fn walk(document: &Document, depth: usize) -> ::serde_json::Value {
-        use ::aws_smithy_types::Number;
-
-        if depth >= MAX_DEPTH {
-            return ::serde_json::Value::Null;
-        }
-        match document {
-            Document::Null => ::serde_json::Value::Null,
-            Document::Bool(value) => ::serde_json::Value::Bool(*value),
-            Document::Number(Number::PosInt(value)) => ::serde_json::Value::from(*value),
-            Document::Number(Number::NegInt(value)) => ::serde_json::Value::from(*value),
-            Document::Number(Number::Float(value)) => ::serde_json::Number::from_f64(*value)
-                .map_or(::serde_json::Value::Null, ::serde_json::Value::Number),
-            Document::String(value) => ::serde_json::Value::String(value.clone()),
-            Document::Array(items) => {
-                ::serde_json::Value::Array(items.iter().map(|item| walk(item, depth + 1)).collect())
-            }
-            Document::Object(members) => ::serde_json::Value::Object(
-                members
-                    .iter()
-                    .map(|(name, value)| (name.clone(), walk(value, depth + 1)))
-                    .collect(),
-            ),
-        }
+/// * the json CONTENT bound the event surface holds a payload to as well — the one
+///   `MemoryJsonData$content` documents — judged over the json entries alone and stated the
+///   same way here as there ([`event_payload_refusal`]), because it is the same bound on the
+///   same content;
+/// * the submission's OWN bound on everything its payload carries, counted over every item,
+///   which a payload REACHING is already refused: the recorded service refuses a payload of
+///   exactly that size and serves the one byte less, whether one item reaches it alone or
+///   several reach it together.
+///
+/// The modelled character length `Content$text` declares is applied to neither: the recorded
+/// service serves a submission carrying ONE item whose text is longer than that length as long
+/// as the items stay inside the size above, so the character length is applied where the
+/// recorded service applies it — the event surface — and a submitted item is judged by its
+/// bytes.
+pub(crate) fn ingest_payload_refusal(payload: &[IngestPayloadType]) -> Option<String> {
+    let json_content: usize = payload
+        .iter()
+        .filter_map(|item| match item {
+            IngestPayloadType::Conversational(_) => None,
+            IngestPayloadType::Json(data) => Some(json_text_bytes(&data.content)),
+        })
+        .sum();
+    if json_content > MAX_PAYLOAD_BYTES {
+        return Some(json_payload_too_large(json_content, MAX_PAYLOAD_BYTES));
     }
+    let submitted: usize = payload.iter().map(submitted_item_bytes).sum();
+    (submitted >= MAX_PAYLOAD_BYTES)
+        .then(|| submitted_payload_too_large(submitted, MAX_PAYLOAD_BYTES))
+}
 
-    walk(document, 0)
+/// How many bytes ONE submitted payload item counts for: the bytes of the content it carries —
+/// a turn's text as the caller wrote it, a json entry as the JSON text of its document — plus,
+/// for a turn, the fixed overhead counted beside it.
+fn submitted_item_bytes(item: &IngestPayloadType) -> usize {
+    match item {
+        IngestPayloadType::Conversational(turn) => {
+            let Content::Text(said) = &turn.content;
+            said.len() + CONVERSATIONAL_ITEM_OVERHEAD_BYTES
+        }
+        IngestPayloadType::Json(data) => json_text_bytes(&data.content),
+    }
+}
+
+/// How many bytes one json document carries: the length of the JSON text it is written in,
+/// written by the maintained serializer through this tree's ONE reading of a `Document`
+/// ([`crate::state::json_document_text`]) rather than by a spelling stated here.
+fn json_text_bytes(document: &Document) -> usize {
+    crate::state::json_document_text(document).len()
 }
 
 /// The whole message a `recordExpirySpecification` outside what its member declares is
@@ -296,55 +280,64 @@ mod tests {
 
     /// A `json` entry whose content is one string of `characters` characters.
     fn json_entry_of(characters: usize) -> PayloadType {
-        PayloadType::Json(MemoryJsonData {
+        PayloadType::Json(crate::ops::types::MemoryJsonData {
             content: Document::String("x".repeat(characters)),
         })
     }
 
-    /// How many bytes a payload of one json entry of `characters` characters carries.
-    fn one_json_entry_size(characters: usize) -> usize {
-        submitted_data_bytes(
-            [json_entry_of(characters)]
-                .iter()
-                .map(|item| match item {
-                    PayloadType::Json(data) => json_entry(data),
-                    PayloadType::Blob(_) | PayloadType::Conversational(_) => {
-                        unreachable!("json_entry_of builds a json entry")
-                    }
-                })
-                .collect::<Vec<_>>()
-                .into_iter(),
-        )
+    /// The same `json` entry under the submission surface's own union.
+    fn submitted_json_entry_of(characters: usize) -> IngestPayloadType {
+        IngestPayloadType::Json(crate::ops::types::MemoryJsonData {
+            content: Document::String("x".repeat(characters)),
+        })
     }
 
-    /// RULE: a payload's DATA entries are bounded in bytes as the request submitted them, so
-    /// one entry reaching the bound and several reaching it together are refused alike, while
+    /// A conversational entry carrying `said`, under the submission surface's own union.
+    fn submitted_turn(said: &str) -> IngestPayloadType {
+        IngestPayloadType::Conversational(Conversational {
+            content: Content::Text(said.to_string()),
+            role: "USER".to_string(),
+        })
+    }
+
+    /// What a json entry of `characters` characters counts for: the JSON text of its document,
+    /// which is the string's own characters inside the quotes that render it.
+    fn json_content_size(characters: usize) -> usize {
+        json_text_bytes(&Document::String("x".repeat(characters)))
+    }
+
+    /// RULE: an EVENT's payload is counted over its json entries, each as the JSON text of the
+    /// document it carries; one AT the bound is served and one PAST it is refused, while
     /// conversational text is bounded in characters instead and is not counted among them.
     #[test]
-    fn the_payload_data_is_bounded_in_bytes_as_submitted() {
-        // `[{"json":{"content":"…"}}]` around the string's own characters, which is what one
-        // json entry costs on the wire beyond its content.
-        let wrapper = one_json_entry_size(0);
-        let at_the_bound = MAX_PAYLOAD_BYTES - wrapper;
+    fn the_event_payload_is_counted_over_its_json_entries() {
+        // The characters a single json entry may carry at the bound: the quotes rendering the
+        // document are counted among them.
+        let at_the_bound = MAX_PAYLOAD_BYTES - json_content_size(0);
         assert_eq!(
-            one_json_entry_size(at_the_bound),
+            json_content_size(at_the_bound),
             MAX_PAYLOAD_BYTES,
-            "the row below is built to sit exactly at the bound"
+            "the rows below are built around a payload sitting exactly at the bound"
         );
         // (case, the payload, whether it is refused)
-        let rows: [(&str, Vec<PayloadType>, bool); 4] = [
+        let rows: [(&str, Vec<PayloadType>, bool); 5] = [
             (
-                "one entry just below the bound",
+                "one entry below the bound",
                 vec![json_entry_of(at_the_bound - 1)],
                 false,
             ),
             (
-                "one entry at the bound",
+                "one entry AT the bound, which is inside it",
                 vec![json_entry_of(at_the_bound)],
+                false,
+            ),
+            (
+                "one entry one byte past it",
+                vec![json_entry_of(at_the_bound + 1)],
                 true,
             ),
             (
-                "two entries reaching it together",
+                "two entries passing it together",
                 vec![
                     json_entry_of(at_the_bound / 2),
                     json_entry_of(at_the_bound / 2 + 1),
@@ -365,11 +358,166 @@ mod tests {
                 "case {case:?}: expected refused={refused}, got {answer:?}"
             );
         }
+
+        // The sentence states the size counted for THIS payload, so a payload one byte past
+        // the bound and one far past it are told apart by it.
+        for (case, characters) in [
+            ("a payload one byte past the bound", at_the_bound + 1),
+            ("a payload far past it", 2 * at_the_bound),
+        ] {
+            let counted = json_content_size(characters);
+            let answer = event_payload_refusal("payload", &[json_entry_of(characters)]);
+            assert_eq!(
+                answer,
+                Some(format!(
+                    "JSON payload size of {counted} bytes exceeds the maximum allowed size of \
+                     {MAX_PAYLOAD_BYTES} bytes"
+                )),
+                "case {case:?}: expected the counted size and the limit, got {answer:?}"
+            );
+        }
+
+        // The DOCUMENT is what is counted, not the bytes a client's serializer wrote around
+        // it: the same document written with spacing between its members counts the same.
+        let said = "y".repeat(MAX_PAYLOAD_BYTES - 11);
+        let document = ::serde_json::json!({ "said": said });
         assert_eq!(
-            event_payload_refusal("payload", &[json_entry_of(at_the_bound)]),
-            Some("payload must not exceed 102400 bytes.".to_string()),
-            "a payload at the bound names the member the request carried it under and the \
-             size its data may not reach"
+            document.to_string().len(),
+            MAX_PAYLOAD_BYTES,
+            "the row below is built to sit exactly at the bound"
+        );
+        let carried = PayloadType::Json(crate::ops::types::MemoryJsonData {
+            content: Document::Object(
+                [("said".to_string(), Document::String(said))]
+                    .into_iter()
+                    .collect(),
+            ),
+        });
+        assert_eq!(
+            event_payload_refusal("payload", &[carried]),
+            None,
+            "an object document at the bound is inside it however a client spaced it out"
+        );
+    }
+
+    /// RULE: a SUBMITTED payload is counted over EVERY item it carries — a turn as its text's
+    /// bytes plus the per-item overhead, a json entry as the JSON text of its document — and a
+    /// payload REACHING the bound is refused, whether one item reaches it alone or several
+    /// reach it together, with the refusal stating the size counted.
+    #[test]
+    fn the_submitted_payload_is_counted_over_every_item() {
+        // The text bytes one turn may carry, and half of them for a two-turn payload.
+        let alone = MAX_PAYLOAD_BYTES - CONVERSATIONAL_ITEM_OVERHEAD_BYTES;
+        let shared = MAX_PAYLOAD_BYTES / 2 - CONVERSATIONAL_ITEM_OVERHEAD_BYTES;
+        // The characters a json item carries to be counted at the same two sizes.
+        let json_alone = MAX_PAYLOAD_BYTES - json_content_size(0);
+        let json_shared = MAX_PAYLOAD_BYTES / 2 - json_content_size(0);
+        // (case, the payload, whether it is refused)
+        let rows: [(&str, Vec<IngestPayloadType>, bool); 8] = [
+            (
+                "one conversational item one byte under the bound",
+                vec![submitted_turn(&"m".repeat(alone - 1))],
+                false,
+            ),
+            (
+                "one conversational item at the bound",
+                vec![submitted_turn(&"m".repeat(alone))],
+                true,
+            ),
+            (
+                "two conversational items one byte under it together",
+                vec![
+                    submitted_turn(&"m".repeat(shared)),
+                    submitted_turn(&"m".repeat(shared - 1)),
+                ],
+                false,
+            ),
+            (
+                "two conversational items reaching it together",
+                vec![
+                    submitted_turn(&"m".repeat(shared)),
+                    submitted_turn(&"m".repeat(shared)),
+                ],
+                true,
+            ),
+            (
+                "one json item one byte under the bound",
+                vec![submitted_json_entry_of(json_alone - 1)],
+                false,
+            ),
+            (
+                "one json item at the bound",
+                vec![submitted_json_entry_of(json_alone)],
+                true,
+            ),
+            (
+                "a turn and a json item reaching it together",
+                vec![
+                    submitted_turn(&"m".repeat(shared)),
+                    submitted_json_entry_of(json_shared),
+                ],
+                true,
+            ),
+            (
+                // The count is of BYTES, so text of multi-byte characters reaches the bound
+                // with fewer characters than a one-byte text does.
+                "a turn of multi-byte characters reaching the bound",
+                vec![submitted_turn(&"\u{20ac}".repeat(alone / 3 + 1))],
+                true,
+            ),
+        ];
+        for (case, payload, refused) in rows {
+            let answer = ingest_payload_refusal(&payload);
+            assert_eq!(
+                answer.is_some(),
+                refused,
+                "case {case:?}: expected refused={refused}, got {answer:?}"
+            );
+        }
+
+        // The sentence states the size counted for THIS submission and the size allowed, and
+        // names neither the member nor anything of the content.
+        let answer = ingest_payload_refusal(&[
+            submitted_turn(&"m".repeat(shared)),
+            submitted_turn(&"m".repeat(shared)),
+        ]);
+        assert_eq!(
+            answer,
+            Some(format!(
+                "Payload size of {} bytes exceeds the maximum allowed size of \
+                 {MAX_PAYLOAD_BYTES} bytes",
+                2 * (shared + CONVERSATIONAL_ITEM_OVERHEAD_BYTES)
+            )),
+            "expected the counted size and the limit, got {answer:?}"
+        );
+
+        // A json item PAST the json content bound is stated in that bound's own words — the
+        // same sentence the event surface states it in — naming the size counted for the json
+        // content.
+        let past = json_alone + 1;
+        assert_eq!(
+            ingest_payload_refusal(&[submitted_json_entry_of(past)]),
+            Some(format!(
+                "JSON payload size of {} bytes exceeds the maximum allowed size of \
+                 {MAX_PAYLOAD_BYTES} bytes",
+                json_content_size(past)
+            )),
+            "a submitted json document past the content bound is stated as that bound"
+        );
+
+        // A submission INSIDE the bound is served whatever the members beside the payload
+        // carry: only the items are counted.
+        assert_eq!(
+            ingest_payload_refusal(&[submitted_turn("hello")]),
+            None,
+            "a submission well inside the bound is not refused"
+        );
+        // A single item carrying more text than `Content$text`'s modelled character length,
+        // which the recorded submission serves while its bytes stay inside the bound.
+        assert_eq!(
+            ingest_payload_refusal(&[submitted_turn(&"m".repeat(100_001))]),
+            None,
+            "a submitted item is judged by its bytes, not by that character length"
         );
     }
 

@@ -3,7 +3,7 @@
 //! End-to-end coverage of `GetMetricDataV2`, driven over HTTP through the same
 //! `MultiServiceRouter` the emulator serves with.
 //!
-//! RULE under test, in five halves:
+//! RULE under test, in six halves:
 //!
 //! * THE VOCABULARY. The filter keys a request may narrow by, the ones that authorize it, the
 //!   dimensions it may aggregate by and the metrics it may ask for are the sets this operation's
@@ -12,6 +12,9 @@
 //! * THE WINDOW. The end follows the start and is no later than the call, the range is no longer
 //!   than the interval period asked for admits, and the start reaches back no further than the
 //!   history this endpoint keeps.
+//! * THE INSTANTS. A request names either that window or the instants to report the value AT —
+//!   never both, never an interval beside them, and only the metrics that support being reported
+//!   at one — and each instant it names is answered with the value at that one timestamp.
 //! * THE INTERVALS AND DIMENSIONS. One result per combination of dimension values the CONTACTS of
 //!   an interval carry for the request's groupings, narrowed by its filters, with the interval
 //!   each result reports: a request about resources that saw no contact is answered with an empty
@@ -1084,3 +1087,314 @@ async fn a_page_is_resumed_only_by_a_token_of_its_own_report() {
         elsewhere.body
     );
 }
+
+/// A `GetMetricDataV2` body asking for values AT instants: `SnapshotTimes` in place of the window,
+/// the interval and everything else about time.
+fn snapshot_body(times: Value, filters: Value, groupings: Value, metrics: Value) -> Value {
+    json!({
+        "ResourceArn": "",
+        "SnapshotTimes": times,
+        "Filters": filters,
+        "Groupings": groupings,
+        "Metrics": metrics,
+    })
+}
+
+/// RULE: a request naming instants is answered with one result per instant it named — each carrying
+/// the result type of a value at one timestamp, both of whose interval bounds equal that timestamp
+/// and which reports no interval period at all — with the instants taken in ascending order and
+/// each counted once; a request naming a window is answered with the results of a RANGE instead.
+#[tokio::test]
+async fn a_snapshot_request_reports_the_value_at_each_instant_it_names() {
+    let connect = Connect::new();
+    let (instance_id, instance_arn) = connect
+        .create_instance(connect_managed("metric-data-v2-snapshots"))
+        .await;
+    let (queue_id, _) = connect.born_queue(&instance_id).await;
+    let anchor = anchor();
+    connect.seed_chat_contacts(&instance_id, &seeded_contacts(anchor));
+    let queue_filter = json!([filter(QUEUE_KEY, &[queue_id.as_str()])]);
+    let in_queue = "CONTACTS_IN_QUEUE_OBSERVED";
+
+    // The instants a request may ask about, listed out of order and with one of them repeated:
+    // "Duplicate timestamps are removed", and each instant reports the contacts waiting AT it. Of
+    // the three seeded contacts, the first waits from 3000 to 2400 seconds before the anchor, the
+    // second from 1800 to 1500, and the third from 600 seconds before it onwards — so an instant
+    // between two of those waits accounts for no contact and fills no row of the report.
+    let asked = json!([
+        anchor - 100,
+        anchor - 2500,
+        anchor - 100,
+        anchor - 1600,
+        anchor - 2000,
+    ]);
+    // (case, the instant a row reports, the contacts waiting at it)
+    let expected: Vec<(&str, u64, f64)> = vec![
+        ("the earliest instant named", anchor - 2500, 1.0),
+        ("the instant inside the second wait", anchor - 1600, 1.0),
+        ("the repeated instant, counted once", anchor - 100, 1.0),
+    ];
+
+    let answer = connect
+        .metric_data_v2(addressed(
+            snapshot_body(
+                asked,
+                queue_filter.clone(),
+                json!([]),
+                json!([metric(in_queue)]),
+            ),
+            &instance_arn,
+        ))
+        .await;
+    assert_eq!(
+        answer.status, 200,
+        "case a request naming instants: got {} {}",
+        answer.status, answer.body
+    );
+    let answered = results(&answer);
+    assert_eq!(
+        answered.len(),
+        expected.len(),
+        "case a request naming instants: expected {} result(s), got {}",
+        expected.len(),
+        answer.body
+    );
+    for (row, (case, at, waiting)) in answered.iter().zip(expected) {
+        assert_eq!(
+            row["MetricResultType"],
+            json!(connect_state::SNAPSHOT_RESULT_TYPE),
+            "case {case:?}: expected the snapshot result type, got {row}"
+        );
+        assert_eq!(
+            (
+                row["MetricInterval"]["StartTime"].as_f64(),
+                row["MetricInterval"]["EndTime"].as_f64()
+            ),
+            (Some(at as f64), Some(at as f64)),
+            "case {case:?}: expected both bounds at {at}, got {row}"
+        );
+        assert_eq!(
+            row["MetricInterval"]["Interval"],
+            Value::Null,
+            "case {case:?}: a value at one instant is aggregated by no period, got {row}"
+        );
+        assert_eq!(
+            value_of_row(row, in_queue),
+            Some(waiting),
+            "case {case:?}: expected {waiting} contact(s) waiting, got {row}"
+        );
+    }
+
+    // The same report asked about a WINDOW instead carries the other result type and the period it
+    // was aggregated by.
+    let over_a_window = connect
+        .metric_data_v2(addressed(
+            body(
+                anchor - 3600,
+                anchor - 60,
+                queue_filter,
+                json!([]),
+                json!([metric(in_queue)]),
+            ),
+            &instance_arn,
+        ))
+        .await;
+    let rows = results(&over_a_window);
+    assert_eq!(
+        (over_a_window.status, rows.len()),
+        (200, 1),
+        "case the same report over a window: got {} {}",
+        over_a_window.status,
+        over_a_window.body
+    );
+    assert_eq!(
+        (
+            rows[0]["MetricResultType"].clone(),
+            rows[0]["MetricInterval"]["Interval"].clone()
+        ),
+        (
+            json!(connect_state::INTERVAL_RESULT_TYPE),
+            json!(connect_state::DEFAULT_INTERVAL_PERIOD)
+        ),
+        "case the same report over a window: expected a result covering the range, got {}",
+        over_a_window.body
+    );
+}
+
+/// RULE: the instants a request may name are held to the rules their own member publishes — none
+/// ahead of the call, none further back than the reach it keeps, and none beside a window, an
+/// interval or a metric that does not support being reported at one — while a request naming no
+/// instant has to name both bounds of a window instead, since each is required unless it does.
+#[tokio::test]
+async fn the_time_a_request_asks_about_is_one_form_or_the_other() {
+    let connect = Connect::new();
+    let (instance_id, instance_arn) = connect
+        .create_instance(connect_managed("metric-data-v2-snapshot-rules"))
+        .await;
+    let (queue_id, _) = connect.born_queue(&instance_id).await;
+    let anchor = anchor();
+    connect.seed_chat_contacts(&instance_id, &seeded_contacts(anchor));
+    let queue_filter = json!([filter(QUEUE_KEY, &[queue_id.as_str()])]);
+    let snapshot = |extra: Vec<(&str, Value)>, times: Value, metrics: Value| {
+        let mut request = addressed(
+            snapshot_body(times, queue_filter.clone(), json!([]), metrics),
+            &instance_arn,
+        );
+        for (member, value) in extra {
+            request[member] = value;
+        }
+        request
+    };
+    let in_queue = json!([metric("CONTACTS_IN_QUEUE_OBSERVED")]);
+    let reach = connect_state::SNAPSHOT_REACH.as_secs();
+
+    // (case, the request, the member a refusal names, the error shape it answers under). A `None`
+    // expects the report instead.
+    let rows: Vec<(&str, Value, Option<&str>, &str)> = vec![
+        (
+            "an instant and an interval",
+            snapshot(
+                vec![("Interval", json!({ "IntervalPeriod": "HOUR" }))],
+                json!([anchor - 100]),
+                in_queue.clone(),
+            ),
+            Some("Interval"),
+            INVALID_PARAMETER_SHAPE,
+        ),
+        (
+            "an instant and a start",
+            snapshot(
+                vec![("StartTime", json!(anchor - 3600))],
+                json!([anchor - 100]),
+                in_queue.clone(),
+            ),
+            Some("StartTime"),
+            INVALID_PARAMETER_SHAPE,
+        ),
+        (
+            "an instant and an end",
+            snapshot(
+                vec![("EndTime", json!(anchor - 60))],
+                json!([anchor - 100]),
+                in_queue.clone(),
+            ),
+            Some("EndTime"),
+            INVALID_PARAMETER_SHAPE,
+        ),
+        (
+            "an instant ahead of the call",
+            snapshot(Vec::new(), json!([anchor + 3600]), in_queue.clone()),
+            Some("SnapshotTimes"),
+            INVALID_PARAMETER_SHAPE,
+        ),
+        (
+            "one instant inside the reach and one past it",
+            snapshot(
+                Vec::new(),
+                json!([anchor - 100, anchor - reach - 60]),
+                in_queue.clone(),
+            ),
+            Some("SnapshotTimes"),
+            INVALID_PARAMETER_SHAPE,
+        ),
+        (
+            "an instant at the far end of the reach",
+            snapshot(Vec::new(), json!([anchor - reach + 600]), in_queue.clone()),
+            None,
+            "",
+        ),
+        (
+            "a metric that does not support being reported at an instant",
+            snapshot(
+                Vec::new(),
+                json!([anchor - 100]),
+                json!([metric("CONTACTS_QUEUED")]),
+            ),
+            Some("Metrics"),
+            INVALID_PARAMETER_SHAPE,
+        ),
+        (
+            "a metric referenced by identifier",
+            snapshot(
+                Vec::new(),
+                json!([anchor - 100]),
+                json!([{ "MetricId": "6c0d1d4e-2bbd-4f1f-9b1e-7f1f0e9b2c3d" }]),
+            ),
+            Some("Metrics"),
+            INVALID_PARAMETER_SHAPE,
+        ),
+        (
+            "a window with no start",
+            json!({
+                "ResourceArn": instance_arn,
+                "EndTime": anchor - 60,
+                "Filters": queue_filter,
+                "Groupings": [],
+                "Metrics": [metric("CONTACTS_QUEUED")],
+            }),
+            Some("StartTime"),
+            INVALID_REQUEST_SHAPE,
+        ),
+        (
+            "a window with no end",
+            json!({
+                "ResourceArn": instance_arn,
+                "StartTime": anchor - 3600,
+                "Filters": queue_filter,
+                "Groupings": [],
+                "Metrics": [metric("CONTACTS_QUEUED")],
+            }),
+            Some("EndTime"),
+            INVALID_REQUEST_SHAPE,
+        ),
+    ];
+
+    for (case, request, member, shape) in rows {
+        let answer = connect.metric_data_v2(request).await;
+        let Some(member) = member else {
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: expected the report, got {} {}",
+                answer.status, answer.body
+            );
+            continue;
+        };
+        let expected = if shape == INVALID_REQUEST_SHAPE {
+            format!("Missing required parameter {member}")
+        } else {
+            format!("Invalid parameter: {member}")
+        };
+        assert_eq!(
+            (answer.status, answer.error_code.as_str()),
+            (400, shape),
+            "case {case:?}: expected HTTP 400 {shape}, got {} {} {}",
+            answer.status,
+            answer.error_code,
+            answer.body
+        );
+        assert_eq!(
+            message(&answer),
+            expected,
+            "case {case:?}: expected {expected:?}, got {}",
+            answer.body
+        );
+    }
+
+    // Every metric the member admits at an instant is reported at one, whichever of them a request
+    // asks for ([`connect_state::SNAPSHOT_METRIC_NAMES`]).
+    for name in connect_state::SNAPSHOT_METRIC_NAMES {
+        let answer = connect
+            .metric_data_v2(snapshot(
+                Vec::new(),
+                json!([anchor - 100]),
+                json!([metric(name)]),
+            ))
+            .await;
+        assert_eq!(
+            answer.status, 200,
+            "case the metric {name}: expected the report, got {} {}",
+            answer.status, answer.body
+        );
+    }
+}
+

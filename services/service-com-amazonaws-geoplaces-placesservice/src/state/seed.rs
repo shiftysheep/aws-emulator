@@ -30,6 +30,15 @@ use super::*;
 ///   address" and only a record of the crossing itself can answer that.
 /// * SEVERAL places per business chain and per category inside one area, so a page
 ///   of N results and a category search have something to fill them with.
+/// * A RETAIL CHAIN and the CUISINES a filter names beyond coffee — fuel stations
+///   of one brand, restaurants of a common food type — because
+///   `Filter.IncludeBusinessChains`, `$IncludeFoodTypes` and `$IncludeCategories`
+///   select on what the places carry, so a dimension the data holds for one trade
+///   alone leaves every other filter with nothing to select and its exclusion half
+///   unreachable.
+/// * A DENSE block held at point-address granularity, because ReverseGeocode's
+///   `MaxResults` ("Default value: 1") can only report several candidates where the
+///   data holds several addresses around the queried point.
 /// * Places at VARIED distances around each anchor position, so a `QueryRadius`
 ///   selects between them rather than returning the same handful at every radius.
 /// * The positions the operations are expected to resolve, because ReverseGeocode
@@ -56,8 +65,10 @@ use super::*;
 /// each anchor the catalog covers — leaving one out, or placing one off the street
 /// it is addressed on, would rank a different place at that distance.
 ///
-/// The category ids and names are this catalog's own: the model carries no
-/// enumeration of AWS's place categories, only the `Category` structure shape.
+/// The category ids and names are this catalog's own, drawn from the register of
+/// supported Category IDs this service recognises ([`SUPPORTED_CATEGORY_IDS`]): the
+/// model carries no enumeration of AWS's place categories, only the `Category`
+/// structure shape.
 pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
     // --- United States ------------------------------------------------------
     let washington = us_area(
@@ -1068,6 +1079,276 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
         .with_map_view([22.137_16, 44.386_46, 40.227_17, 52.379_19])
         .with_alternate_names(&["Ukraine", "Украина"])
         .in_time_zone(EASTERN_EUROPEAN),
+    ]);
+
+    // --- Portland, Oregon: a metro whose places carry the FUEL and CUISINE
+    // --- vocabulary, so a nearby search filtered by a retail chain, by a food
+    // --- type or by a category has branches to select and places to leave behind.
+    //
+    // A chain filter selects on the branches the data holds, so the brand's
+    // stations stand where they really do, at varied distances from the city
+    // centre (roughly 1.2 km, 2.4 km and 3.1 km out), and one pizzeria sits
+    // several kilometres beyond the inner ones: a `QueryRadius` then selects
+    // between them rather than returning the same handful at every radius.
+    let portland = us_area("OR", "Oregon", county("Multnomah"), "Portland", "97204");
+    places.extend([
+        PlaceRecord::new(
+            "Portland",
+            PLACE_TYPE_LOCALITY,
+            [-122.678_40, 45.515_20],
+            portland.clone(),
+        )
+        .with_map_view([-122.836_70, 45.432_30, -122.472_00, 45.652_80])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Multnomah County",
+            PLACE_TYPE_SUB_REGION,
+            [-122.415_00, 45.546_00],
+            sub_region_of(&portland),
+        )
+        .with_map_view([-122.929_30, 45.429_00, -121.898_80, 45.726_60])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Oregon",
+            PLACE_TYPE_REGION,
+            [-120.555_00, 43.804_13],
+            above_locality(&portland),
+        )
+        .with_map_view([-124.703_55, 41.991_79, -116.463_26, 46.299_01])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Pioneer Courthouse Square",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-122.679_02, 45.518_86],
+            street_in(&portland, "701", "SW 6th Ave", "97204", Some("Downtown")),
+        )
+        .with_categories(&[
+            ("tourist_attraction", "Tourist Attraction"),
+            ("park", "Park"),
+        ])
+        .with_contacts(&["+1 503-223-1613"], &["https://thesquarepdx.org"])
+        .with_opening_hours(&["Mon-Sun: 06:00 - 23:00"])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Powell's City of Books",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-122.681_42, 45.523_01],
+            street_in(&portland, "1005", "W Burnside St", "97209", Some("Downtown")),
+        )
+        .with_categories(&[("bookstore", "Bookstore"), ("tourist_attraction", "Tourist Attraction")])
+        .with_contacts(&["+1 800-878-7323"], &["https://www.powells.com"])
+        .with_opening_hours(&["Mon-Sun: 10:00 - 21:00"])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Portland Art Museum",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-122.683_19, 45.516_12],
+            street_in(&portland, "1219", "SW Park Ave", "97205", Some("Downtown")),
+        )
+        .with_categories(&[("museum", "Museum"), ("tourist_attraction", "Tourist Attraction")])
+        .with_contacts(&["+1 503-226-2811"], &["https://portlandartmuseum.org"])
+        .with_opening_hours(&["Wed-Sun: 10:00 - 17:00"])
+        .in_time_zone(pacific),
+        // The fuel chain's stations around the city centre, each titled with the
+        // brand name as the place data writes it.
+        PlaceRecord::new(
+            "CHEVRON",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-122.691_57, 45.522_88],
+            street_in(
+                &portland,
+                "2033",
+                "W Burnside St",
+                "97209",
+                Some("Northwest District"),
+            ),
+        )
+        .with_categories(&[("petrol-gasoline_station", "Petrol/Gasoline Station")])
+        .with_business_chains(&["Chevron"])
+        .with_contacts(&["+1 503-227-1203"], &["https://www.chevron.com"])
+        .with_opening_hours(&["Mon-Sun: 00:00 - 24:00"])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "CHEVRON",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-122.650_12, 45.512_11],
+            street_in(
+                &portland,
+                "1515",
+                "SE Hawthorne Blvd",
+                "97214",
+                Some("Buckman"),
+            ),
+        )
+        .with_categories(&[
+            ("petrol-gasoline_station", "Petrol/Gasoline Station"),
+            ("car_repair", "Car Repair"),
+        ])
+        .with_business_chains(&["Chevron"])
+        .with_opening_hours(&["Mon-Sun: 05:00 - 23:00"])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "CHEVRON",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-122.637_34, 45.528_84],
+            street_in(&portland, "2730", "NE Sandy Blvd", "97232", Some("Kerns")),
+        )
+        .with_categories(&[("petrol-gasoline_station", "Petrol/Gasoline Station")])
+        .with_business_chains(&["Chevron"])
+        .with_opening_hours(&["Mon-Sun: 00:00 - 24:00"])
+        .in_time_zone(pacific),
+        // The cuisines a food-type filter names: a place offering one food type,
+        // one offering two, and one far enough out that a radius selects it away.
+        PlaceRecord::new(
+            "Sizzle Pie",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-122.680_70, 45.522_90],
+            street_in(&portland, "926", "W Burnside St", "97209", Some("Downtown")),
+        )
+        .with_categories(&[("restaurant", "Restaurant")])
+        .with_food_types(&["Pizza"])
+        .with_contacts(&["+1 503-234-7437"], &["https://www.sizzlepie.com"])
+        .with_opening_hours(&["Mon-Sun: 11:00 - 23:00"])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Oven and Shaker",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-122.682_40, 45.526_00],
+            street_in(
+                &portland,
+                "1134",
+                "NW Everett St",
+                "97209",
+                Some("Pearl District"),
+            ),
+        )
+        .with_categories(&[("restaurant", "Restaurant"), ("bar", "Bar")])
+        .with_food_types(&["Pizza", "Italian"])
+        .with_contacts(&["+1 503-241-1600"], &["https://www.ovenandshaker.com"])
+        .with_opening_hours(&["Mon-Sun: 16:00 - 22:00"])
+        .in_time_zone(pacific),
+        PlaceRecord::new(
+            "Apizza Scholls",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-122.613_80, 45.512_00],
+            street_in(
+                &portland,
+                "4741",
+                "SE Hawthorne Blvd",
+                "97215",
+                Some("Sunnyside"),
+            ),
+        )
+        .with_categories(&[("restaurant", "Restaurant")])
+        .with_food_types(&["Pizza"])
+        .with_opening_hours(&["Wed-Sun: 17:00 - 21:00"])
+        .in_time_zone(pacific),
+    ]);
+
+    // --- Denver, Colorado: a landmark a type-ahead query completes to, and a
+    // --- DENSE downtown block held at point-address granularity.
+    //
+    // Several addresses cover each other's neighbourhood inside a few hundred
+    // metres, so resolving a position there answers with the building, the
+    // addresses beside it and the areas containing them — which is what a
+    // `MaxResults` above the documented default of one has to fill — while one
+    // address a little further out and the museum further still keep a
+    // `QueryRadius` selecting between them.
+    let denver = us_area("CO", "Colorado", bare_sub_region("Denver"), "Denver", "80202");
+    let mountain = MOUNTAIN;
+    places.extend([
+        PlaceRecord::new(
+            "Denver",
+            PLACE_TYPE_LOCALITY,
+            [-104.990_25, 39.739_24],
+            denver.clone(),
+        )
+        .with_map_view([-105.109_93, 39.614_43, -104.600_15, 39.914_20])
+        .in_time_zone(mountain),
+        PlaceRecord::new(
+            "Colorado",
+            PLACE_TYPE_REGION,
+            [-105.550_57, 39.113_01],
+            above_locality(&denver),
+        )
+        .with_map_view([-109.060_25, 36.992_43, -102.041_52, 41.003_44])
+        .in_time_zone(mountain),
+        PlaceRecord::new(
+            "Coors Field",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-104.994_17, 39.755_97],
+            street_in(&denver, "2001", "Blake St", "80205", Some("LoDo")),
+        )
+        .with_categories(&[("stadium", "Stadium"), ("tourist_attraction", "Tourist Attraction")])
+        .with_contacts(&["+1 303-292-0200"], &["https://www.mlb.com/rockies/ballpark"])
+        .with_access_points(&[[-104.994_90, 39.756_60]])
+        .in_time_zone(mountain),
+        PlaceRecord::new(
+            "Denver Union Station",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-105.000_09, 39.753_27],
+            street_in(&denver, "1701", "Wynkoop St", "80202", Some("LoDo")),
+        )
+        .with_alternate_names(&["Union Station"])
+        .with_categories(&[("train_station", "Train Station"), ("transit_station", "Transit Station")])
+        .with_opening_hours(&["Mon-Sun: 05:00 - 23:00"])
+        .in_time_zone(mountain),
+        PlaceRecord::new(
+            "The Brown Palace Hotel",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-104.987_28, 39.744_70],
+            street_in(&denver, "321", "17th St", "80202", Some("Downtown")),
+        )
+        .with_categories(&[("hotel", "Hotel"), ("restaurant", "Restaurant")])
+        .with_contacts(&["+1 303-297-3111"], &["https://www.brownpalace.com"])
+        .with_opening_hours(&["Mon-Sun: 00:00 - 24:00"])
+        .in_time_zone(mountain),
+        // The addresses of the block itself, each a record of its own at its own
+        // point, the way the place data carries a position for every address.
+        PlaceRecord::new(
+            "1600 Broadway",
+            PLACE_TYPE_POINT_ADDRESS,
+            [-104.987_10, 39.743_60],
+            street_in(&denver, "1600", "Broadway", "80202", Some("Downtown")),
+        )
+        .in_time_zone(mountain),
+        PlaceRecord::new(
+            "1625 Broadway",
+            PLACE_TYPE_POINT_ADDRESS,
+            [-104.987_55, 39.744_30],
+            street_in(&denver, "1625", "Broadway", "80202", Some("Downtown")),
+        )
+        .in_time_zone(mountain),
+        PlaceRecord::new(
+            "1700 Lincoln Street",
+            PLACE_TYPE_POINT_ADDRESS,
+            [-104.986_50, 39.744_60],
+            street_in(&denver, "1700", "Lincoln St", "80203", Some("Downtown")),
+        )
+        .in_time_zone(mountain),
+        PlaceRecord::new(
+            "1550 Court Place",
+            PLACE_TYPE_POINT_ADDRESS,
+            [-104.989_30, 39.743_30],
+            street_in(&denver, "1550", "Court Pl", "80202", Some("Downtown")),
+        )
+        .in_time_zone(mountain),
+        PlaceRecord::new(
+            "Denver Art Museum",
+            PLACE_TYPE_POINT_OF_INTEREST,
+            [-104.989_31, 39.737_21],
+            street_in(
+                &denver,
+                "100",
+                "W 14th Avenue Pkwy",
+                "80204",
+                Some("Golden Triangle"),
+            ),
+        )
+        .with_categories(&[("museum", "Museum"), ("tourist_attraction", "Tourist Attraction")])
+        .with_contacts(&["+1 720-865-5000"], &["https://www.denverartmuseum.org"])
+        .with_opening_hours(&["Tue-Sun: 10:00 - 17:00"])
+        .in_time_zone(mountain),
     ]);
 
     // The derived fields: what each record is FOUND by, and how much of the

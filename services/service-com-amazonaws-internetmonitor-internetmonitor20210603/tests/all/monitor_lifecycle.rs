@@ -2081,3 +2081,201 @@ async fn delete_monitor_refuses_a_name_no_monitor_carries() {
         "deleting it twice: expected 404, got {status} with {again}"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// The health-event percentages a monitor's configuration carries
+// ---------------------------------------------------------------------------------------
+
+/// One percentage member of `HealthEventsConfig`, by the path a refusal names it: the
+/// member, the local configuration it sits in (none for the configuration's own
+/// thresholds), and how a refusal closes that member's interval.
+struct PercentageMember {
+    /// The member's own name, as the model spells it.
+    member: &'static str,
+    /// The local configuration the member sits in, or `None` for a threshold the
+    /// configuration carries directly.
+    local: Option<&'static str>,
+    /// How a refusal of this member closes its interval.
+    closing: char,
+}
+
+/// Every member of a monitor's health-event configuration that carries a `Percentage`
+/// (`smithy_query(query="shape",shape="HealthEventsConfig,LocalHealthEventsConfig")`) —
+/// including the ones no recorded request names, so the rule is asserted over the whole
+/// class rather than over one member.
+fn percentage_members() -> Vec<PercentageMember> {
+    let mut members = vec![
+        PercentageMember { member: "AvailabilityScoreThreshold", local: None, closing: ')' },
+        PercentageMember { member: "PerformanceScoreThreshold", local: None, closing: ')' },
+    ];
+    for local in [
+        "AvailabilityLocalHealthEventsConfig",
+        "PerformanceLocalHealthEventsConfig",
+    ] {
+        members.push(PercentageMember {
+            member: "HealthScoreThreshold",
+            local: Some(local),
+            closing: ')',
+        });
+        members.push(PercentageMember {
+            member: "MinTrafficImpact",
+            local: Some(local),
+            closing: ']',
+        });
+    }
+    members
+}
+
+/// A `HealthEventsConfig` carrying `value` under `member`, and nothing else.
+fn config_carrying(member: &PercentageMember, value: f64) -> Value {
+    let inner = json!({ member.member: value });
+    match member.local {
+        None => json!({ "HealthEventsConfig": inner }),
+        Some(local) => json!({ "HealthEventsConfig": { local: inner } }),
+    }
+}
+
+/// The value `GetMonitor` reports for `member`, or `None` when it reports none.
+fn reported_percentage(got: &Value, member: &PercentageMember) -> Option<f64> {
+    let config = got.get("HealthEventsConfig")?;
+    let carried = match member.local {
+        None => config,
+        Some(local) => config.get(local)?,
+    };
+    carried.get(member.member)?.as_f64()
+}
+
+/// RULE: a health-event percentage is stored when it is at least the published minimum and
+/// BELOW the published maximum; one inside the published range that the service will not
+/// store is refused with the operation's modelled `ValidationException`, naming the member,
+/// its interval and the rejected value, and one outside the published range stays the
+/// input-validation refusal this service words for that whole class. The rows span every
+/// member of the configuration that carries a percentage and both operations that take one.
+#[tokio::test]
+async fn a_health_event_percentage_is_stored_only_below_the_published_maximum() {
+    let router = emulator();
+
+    for (index, member) in percentage_members().into_iter().enumerate() {
+        let path = match member.local {
+            None => member.member.to_string(),
+            Some(local) => format!("{local}.{}", member.member),
+        };
+
+        // Stored: each value is created, read back verbatim, then updated and read back
+        // again, so the round trip is through both operations that carry the member.
+        for (order, value) in [0.0_f64, 0.5, 60.0, 99.999].into_iter().enumerate() {
+            let name = format!("pct-{index}-{order}");
+            create_monitor(
+                &router,
+                {
+                    let mut body = config_carrying(&member, value);
+                    body["MonitorName"] = json!(name);
+                    body
+                },
+            )
+            .await;
+            let (status, got) =
+                call(&router, "GET", &format!("/v20210603/Monitors/{name}"), None).await;
+            assert_eq!(
+                status, 200,
+                "case {path}={value} (created): GetMonitor expected 200, got {status} with {got}"
+            );
+            assert_eq!(
+                reported_percentage(&got, &member),
+                Some(value),
+                "case {path}={value} (created): expected the stored percentage, got {got}"
+            );
+
+            let (status, updated) = call(
+                &router,
+                "PATCH",
+                &format!("/v20210603/Monitors/{name}"),
+                Some(config_carrying(&member, value)),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {path}={value} (updated): expected 200, got {status} with {updated}"
+            );
+            let (_, got) = call(&router, "GET", &format!("/v20210603/Monitors/{name}"), None).await;
+            assert_eq!(
+                reported_percentage(&got, &member),
+                Some(value),
+                "case {path}={value} (updated): expected the stored percentage, got {got}"
+            );
+        }
+
+        // Refused. The published maximum is the first value the service will not store, and
+        // it states the member, its interval and the value; a value outside the published
+        // range is the input-validation refusal of that whole class.
+        let refusals: Vec<(&str, f64, &str, String)> = vec![
+            (
+                "the published maximum",
+                100.0,
+                "ValidationException",
+                format!("{path} not within expected range [0.0; 100.0{}: {:.6}", member.closing, 100.0),
+            ),
+            (
+                "past the published maximum",
+                100.5,
+                "BadRequestException",
+                "Invalid request body".to_string(),
+            ),
+            (
+                "below the published minimum",
+                -0.5,
+                "BadRequestException",
+                "Invalid request body".to_string(),
+            ),
+        ];
+        for (case, value, code, message) in refusals {
+            let created = {
+                let mut body = config_carrying(&member, value);
+                body["MonitorName"] = json!(format!("pct-refused-{index}"));
+                body
+            };
+            for (operation, method, uri, body) in [
+                ("CreateMonitor", "POST", "/v20210603/Monitors".to_string(), created),
+                (
+                    "UpdateMonitor",
+                    "PATCH",
+                    format!("/v20210603/Monitors/pct-{index}-0"),
+                    config_carrying(&member, value),
+                ),
+            ] {
+                let (status, refused) = call(&router, method, &uri, Some(body)).await;
+                assert_eq!(
+                    status, 400,
+                    "case {operation} {path}={value} ({case}): expected 400, got {status} with \
+                     {refused}"
+                );
+                assert_eq!(
+                    error_code(&refused),
+                    code,
+                    "case {operation} {path}={value} ({case}): unexpected code in {refused}"
+                );
+                assert_eq!(
+                    error_message(&refused),
+                    message,
+                    "case {operation} {path}={value} ({case}): unexpected message in {refused}"
+                );
+            }
+        }
+
+        // Nothing a refused request carried was stored: the monitor the update was refused
+        // on still reports the last value it accepted.
+        let (_, got) = call(
+            &router,
+            "GET",
+            &format!("/v20210603/Monitors/pct-{index}-0"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            reported_percentage(&got, &member),
+            Some(0.0),
+            "case {path}: a refused update must store nothing, got {got}"
+        );
+    }
+}
+

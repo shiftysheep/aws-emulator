@@ -21,10 +21,23 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# `state::cache`: a cache entry's `revision` is the SHA-256 digest of the content it
-# serves, hex-encoded, so it changes exactly when that content does.
+# `state::cache`: a cache entry's `revision` is derived from the content it serves, so it
+# changes exactly when that content does: the leading bytes of its SHA-256 digest, written in
+# the URL-safe base64 alphabet a revision is published in.
 sha2 = { workspace = true }
-hex = { workspace = true }
+base64 = "0.22"
+# The Extension fills its cache by polling the AWS AppConfig DATA PLANE — the capability its
+# own configuration schema declares — so `state::extension_poll` reads what that service
+# serves for a triple out of the shared engine, which needs the owning service's state TYPE.
+service-com-amazonaws-appconfigdata-appconfigdata = { workspace = true }
+# ... and the configuration profile's `Type`, which says whether the document that data plane
+# serves is a flag document, lives in the AppConfig control plane's own store, reached through
+# the same engine.
+service-com-amazonaws-appconfig-amazonappconfig = { workspace = true }
+# The one place a request member is held to the `@pattern` its model declares
+# (`service::field_constraints`), by the maintained engine this workspace already applies a
+# modelled expression with.
+regex = "1.13"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

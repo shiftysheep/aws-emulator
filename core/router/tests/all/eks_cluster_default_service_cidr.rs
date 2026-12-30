@@ -149,10 +149,7 @@ const ROWS: &[Row] = &[
 
 #[test]
 fn eks_assigns_the_documented_service_cidr_the_vpc_leaves_free() {
-    std::thread::Builder::new()
-        .name("eks-default-service-cidr".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-default-service-cidr", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -326,8 +323,5 @@ fn eks_assigns_the_documented_service_cidr_the_vpc_leaves_free() {
                     deleted.text
                 );
             }
-        })
-        .expect("spawn the eks default-service-cidr thread")
-        .join()
-        .expect("the eks default-service-cidr thread");
+    });
 }

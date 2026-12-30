@@ -24,10 +24,12 @@
 //! published length bounds, digits only, letters only, a deleted product, another
 //! account).
 //!
-//! `CreateProductApiPage` is still a scaffold (it needs a Managed API, which nothing in
-//! this emulator can create yet), so the pages a listing reports are seeded into the one
-//! shared store the handler reads. Every assertion is then on what the SERVICE answered
-//! over HTTP, so a canned or echoed answer still fails.
+//! A create mints a page from the Managed API it documents, so a page whose content
+//! generation ENDED — `AVAILABLE` or `FAILED`, the latter with its `statusException` — is
+//! seeded into the one shared store the handler reads, which is what lets one table span
+//! every status the model declares. Every assertion is then on what the SERVICE answered
+//! over HTTP, so a canned or echoed answer still fails;
+//! `product_api_page_creation.rs` drives the create and the read themselves.
 
 use serde_json::Value;
 
@@ -51,6 +53,11 @@ const RESOURCE_NOT_FOUND_CODE: &str = "ResourceNotFoundException";
 /// The wire error code of the shape it models for an invalid request value.
 const BAD_REQUEST_CODE: &str = "BadRequestException";
 
+/// An instant no run reaches, so a seeded page the store holds `IN_PROGRESS` is one whose
+/// content generation is NOT due: what a listing reports about it is then decided by the
+/// store and not by how long the run took.
+const NEVER_DUE_MILLIS: i64 = i64::MAX;
+
 /// One API page the table seeds, as the store holds it.
 ///
 /// The members cover what `ProductApiPageSummaryNoBody` reports
@@ -63,6 +70,7 @@ fn seeded_page(product_id: &str, index: usize) -> ProductApiPage {
     ProductApiPage {
         product_api_page_arn: product_api_page_arn(REGION, product_id, &page_id),
         product_api_page_id: page_id,
+        managed_api_id: format!("ma{index:08}"),
         api_id: ApiId {
             identifier_parts: Some(IdentifierParts {
                 path: format!("/orders/{index}"),
@@ -86,7 +94,10 @@ fn seeded_page(product_id: &str, index: usize) -> ProductApiPage {
             exception: Some(PRODUCT_API_PAGE_STATUS_EXCEPTION_TYPE_VALUES[0].to_string()),
             message: Some("The page content could not be generated.".to_string()),
         }),
+        body: Some(format!("# page {index}")),
+        generation_due_millis: NEVER_DUE_MILLIS,
         updated_at_millis: 1_700_000_000_000 + index as i64 * 1_000,
+        tags: std::collections::BTreeMap::new(),
     }
 }
 

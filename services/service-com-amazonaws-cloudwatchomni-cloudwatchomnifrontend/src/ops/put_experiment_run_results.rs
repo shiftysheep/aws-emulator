@@ -341,7 +341,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Each result becomes a case of the run, with the status the service derives from its
         // scores and the run's rule. A case reported again is a REVISION of that case rather
-        // than a second case of the same id, so it replaces what the run held for it.
+        // than a second case of the same id, so it replaces what the run held for it, while the
+        // record it wrote is one more record the run has written — "The number of case records
+        // written, across every attempt and revision".
         let rule = run.detail.rule.clone();
         let mut case_writes = Vec::with_capacity(input.results.len());
         for result in &input.results {
@@ -368,6 +370,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         run.detail.updated_at = Some(at);
+        run.detail.case_records_written = run
+            .detail
+            .case_records_written
+            .saturating_add(i32::try_from(input.results.len()).unwrap_or(i32::MAX));
         if let Some(token) = input.client_token.clone() {
             run.detail.remember_call(
                 token,

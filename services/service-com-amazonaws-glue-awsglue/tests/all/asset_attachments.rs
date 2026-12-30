@@ -554,7 +554,8 @@ async fn a_delete_removes_the_one_attachment_its_name_keys() {
         );
         assert!(
             crate::wire::states_no_message(&body),
-            "case {case}: the repeated delete must state nothing about the request, got {body}"
+            "case {case}: the repeated delete must state no sentence about the request and be \
+             carried out as the document stating nothing, got {body}"
         );
     }
 

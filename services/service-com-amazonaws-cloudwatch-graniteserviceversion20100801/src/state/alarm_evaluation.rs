@@ -20,8 +20,10 @@
 //!   ([`EvaluationGrid`]): a rolling one that "advances each time the alarm is evaluated"
 //!   (`SlidingWindow`), which is also the window an alarm naming none uses and whose periods are
 //!   counted back from the end that range has advanced to, or one aligned to the clock
-//!   boundaries the alarm's period repeats at (`WallClockWindow`) — and either way only the
-//!   periods that have CLOSED are graded, the period the clock is in still being published into
+//!   boundaries the alarm's period repeats at (`WallClockWindow`) — a rolling range ending where
+//!   the clock has carried it, so the period it is in is graded as it stands ("the fastest
+//!   detection"), and an aligned one grading only the periods that have CLOSED, the aligned
+//!   period the clock is in still being published into
 //!   ([`EvaluationGrid::newest_graded_period`]);
 //! * each window yields one datapoint — the alarm's `Statistic` or `ExtendedStatistic` over
 //!   the datapoints in it — or no datapoint at all when the window holds none;
@@ -1935,9 +1937,11 @@ impl State {
         //   report — leave this alarm where it stands until that later evaluation grades the
         //   datapoint, since neither of them has anything to stand in for the empty periods with.
         //
-        // The wait the second kind takes is until the end of the period the datapoint was
-        // published into has passed, on either grid: no verdict is reported over a period that
-        // has not closed ([`EvaluationGrid::newest_graded_period`]).
+        // The wait the second kind takes is until this alarm's range REACHES the period the
+        // datapoint was published into ([`EvaluationGrid::newest_graded_period`]): until that
+        // period has closed for an alarm whose window is aligned to the clock, and no wait at all
+        // for a rolling range, which advances with the evaluation and so is left waiting only for
+        // a datapoint stamped ahead of the granule the clock is in.
         let substitutes_a_datapoint = matches!(treat_missing, MISSING_BREACHING | MISSING_NOT_BREACHING);
         let range_end = grid.range_end(now_secs, graded.period);
         if !substitutes_a_datapoint
@@ -3310,9 +3314,10 @@ fn state_reason_data(
     // series over: together they say which span of the series the state was decided over. Both
     // are written in the form this service's JSON documents stamp an instant with
     // ([`super::document_instant`]). The query instant is at or after the END of the newest
-    // period the document reports for a high-resolution alarm, whose rolling range lags the
-    // clock by its own period, and for every alarm with an ALIGNED window, which grades only
-    // periods that have closed ([`EvaluationGrid::newest_graded_period`]).
+    // period the document reports for every alarm with an ALIGNED window, which grades only
+    // periods that have closed; for a rolling range it falls INSIDE the newest period reported,
+    // that range having advanced with the evaluation
+    // ([`EvaluationGrid::newest_graded_period`]).
     if let Some(at) = super::document_instant(now_secs) {
         document.insert("queryDate".to_string(), Value::from(at));
     }

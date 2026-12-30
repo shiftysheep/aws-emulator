@@ -1084,16 +1084,29 @@ async fn a_create_is_refused_with_the_code_the_request_earns() {
         (
             // A delegated IPv4 prefix comes out of the subnet's own IPv4 block, which this
             // store holds, so the request is SERVED — the whole rule is
-            // [`super::create_network_interface_ipv4_prefixes`]'s. The members below are the
-            // ones that still name state this slice does not hold, so the honest answer for
-            // them is "nobody has written this yet" and not a refusal that blames the caller.
-            "a connection tracking specification",
+            // [`super::create_network_interface_ipv4_prefixes`]'s. So is a connection tracking
+            // specification, whose three idle timeouts are members of the interface itself
+            // ([`super::network_interface_connection_tracking_and_ena_express`] owns that
+            // rule); a timeout outside the range its own member documents is refused as the
+            // parameter value it is. The member below is the one that still names state this
+            // slice does not hold, so the honest answer for it is "nobody has written this yet"
+            // and not a refusal that blames the caller.
+            "a connection tracking timeout outside its documented range",
             vec![
                 param("SubnetId", &subnet_id),
                 param(
                     "ConnectionTrackingSpecification.TcpEstablishedTimeout",
-                    "60",
+                    "59",
                 ),
+            ],
+            400,
+            "InvalidParameterValue",
+        ),
+        (
+            "an operator",
+            vec![
+                param("SubnetId", &subnet_id),
+                param("Operator.Principal", "another-service.amazonaws.com"),
             ],
             501,
             "NotImplemented",

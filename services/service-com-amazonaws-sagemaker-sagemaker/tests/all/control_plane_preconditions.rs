@@ -1372,7 +1372,7 @@ async fn batch_add_cluster_nodes_adds_what_it_can_and_reports_what_it_cannot() {
 /// not-found CODE either way, and neither sentence carries anything from the request, so a
 /// caller tells the two conditions apart by the text alone and no refusal reports an
 /// identifier it was never sent. An operation handed the cluster's own ARN answers that same
-/// cluster condition, which the attachment states alone.
+/// cluster condition, worded as that operation words it.
 #[tokio::test]
 async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals() {
     // The two sentences are the whole point of the rule, so the fixture starts by pinning
@@ -1403,7 +1403,8 @@ async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals()
     // The node READER resolves the whole node reference, so a reference that resolves to no
     // node carries the node sentence whichever half of it is wrong, under the modelled
     // not-found either way. The ATTACH resolves the cluster by its ARN, so an unknown cluster
-    // there is worded as the ARN lookup's own condition alone, under that same code.
+    // there is worded as that operation's own sentence — the class, then the condition — under
+    // that same code.
     let rows: Vec<(&str, &str, Value, &str, String)> = vec![
         (
             "attach: a short node id the cluster does not own",
@@ -1428,9 +1429,9 @@ async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals()
             "AttachClusterNodeVolume",
             json!({"ClusterArn": absent_arn, "NodeId": node, "VolumeId": volume}),
             "ResourceNotFound",
-            // The ATTACH resolves the cluster by its ARN, so it states that lookup's own
-            // condition, with no raising class in front of it.
-            sm::arn_cluster_not_found(),
+            // The ATTACH words an ARN that resolves to no cluster with the class that answers
+            // for the fact in front of the condition, as the cluster's own report does.
+            sm::cluster_not_exists(),
         ),
         (
             "describe: an unknown node of a cluster addressed by name",

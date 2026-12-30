@@ -180,7 +180,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the ECS store is unavailable".to_string()),
             })
         })?;
-        let _ = ctx;
 
         // "This value can be between 1 and 10." The member's modelled default is 0,
         // which is how "this parameter isn't used" reaches a handler.
@@ -219,10 +218,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `principalArn`: "If this field is omitted, the account settings are listed
-        // only for the authenticated user" — the one identity this emulator
-        // authenticates every request as. A principal it names instead is one the caller
-        // may only reach as the account's root user
+        // only for the authenticated user" — the principal the credential this request was
+        // signed with speaks for
+        // ([`crate::service::authorization::calling_principal`]). WHOSE settings a request may
+        // name at all is the rule the member itself states
         // ([`crate::state::account_setting_principal_refusal`]).
+        let caller = crate::service::authorization::calling_principal(&*self.engine, ctx);
         let principal_arn = match input.principal_arn.as_deref() {
             Some(arn) if !crate::state::is_principal_arn(arn) => {
                 return Err(ListAccountSettingsErrorModeled::InvalidParameterException(
@@ -233,7 +234,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
             Some(arn) => {
-                if let Some(message) = crate::state::account_setting_principal_refusal(arn) {
+                if let Some(message) =
+                    crate::state::account_setting_principal_refusal(&caller, arn)
+                {
                     return Err(ListAccountSettingsErrorModeled::InvalidParameterException(
                         InvalidParameterException {
                             message: Some(message),
@@ -243,7 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 arn.to_string()
             }
-            None => crate::state::caller_identity_arn(),
+            None => caller.arn.clone(),
         };
 
         // "The name of the account setting you want to list the settings for" narrows

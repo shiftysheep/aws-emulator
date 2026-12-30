@@ -179,6 +179,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The published FORM of the document, which this operation reaches itself for the same
+        // reason `CreatePolicy` does: the character count `policyDocumentType` declares is no
+        // bound on the text a request may carry, so the member is held out of the model-level
+        // walk and this is the boundary verdict in its place
+        // (`crate::state::policy_document_refusal`, the one reading both of them share).
+        if let Some(refusal) =
+            crate::state::policy_document_refusal("policyDocument", &input.policy_document)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(refusal));
+        }
+
         // `arnType` asks only for a 20..2048 character string, so the value still has to BE
         // a managed policy's ARN: `arn:<partition>:iam::<account>:policy/<path><name>`.
         // Every way it can miss that form — an identifier past the length IAM publishes for
@@ -219,6 +230,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(format!(
                         "Policy {} is an AWS managed policy, which cannot be modified.",
                         input.policy_arn
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // A managed policy's document is bounded by the policy-size QUOTA, the only bound IAM
+        // states on it, and the bound is the policy's rather than the create's: a version
+        // whose document is past the quota is refused rather than stored, exactly as the
+        // document `CreatePolicy` was given would be. Reached BEFORE the document is read as a
+        // policy, as it is there.
+        let characters = crate::state::policy_document_characters(&input.policy_document);
+        if characters > crate::state::MAX_MANAGED_POLICY_CHARACTERS {
+            return Err(CreatePolicyVersionErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::policy_size_quota_exceeded(
+                        crate::state::MAX_MANAGED_POLICY_CHARACTERS,
                     )),
                 },
             )
@@ -281,22 +309,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
-        }
-
-        // A managed policy's document is bounded well below `policyDocumentType`'s own
-        // 131072-character ceiling, and the bound is the policy's, not the create's: a
-        // version whose document is past the quota is refused rather than stored, exactly
-        // as the document `CreatePolicy` was given would be.
-        let characters = crate::state::policy_document_characters(&input.policy_document);
-        if characters > crate::state::MAX_MANAGED_POLICY_CHARACTERS {
-            return Err(CreatePolicyVersionErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(crate::state::policy_size_quota_exceeded(
-                        crate::state::MAX_MANAGED_POLICY_CHARACTERS,
-                    )),
-                },
-            )
-            .into());
         }
 
         let mut store = state.lock();

@@ -160,7 +160,7 @@ async fn hosted(
     target: &str,
     body: &str,
 ) -> (u16, Vec<(String, String)>, String) {
-    hosted_on(router, method, EMULATOR_HOST, target, body).await
+    hosted_on(router, method, &served_ui_authority(), target, body).await
 }
 
 /// The same, addressed to `host`: what a client handed one authorization endpoint dials.
@@ -220,10 +220,22 @@ fn hosted_ui_host(prefix: &str) -> String {
 }
 
 /// The address this emulator SERVES the hosted authorization server of a pool it holds at:
-/// the endpoint the pool was created through, which is where its managed login pages and
-/// OAuth2 endpoints answer.
+/// this domain's own labels — `<prefix>.auth.<region>`, the ones Amazon Cognito's own form
+/// writes in FRONT of its zone — over the zone the endpoint the pool was created through sits
+/// in, on that endpoint's own port. RFC 6761 reserves `localhost`, and every name falling
+/// within it, for the loopback interface [`EMULATOR_HOST`] names, so that is the zone a name
+/// this emulator announces for itself sits in while it is reached at that address.
+fn served_ui_authority() -> String {
+    let port = EMULATOR_HOST
+        .rsplit_once(':')
+        .expect("the endpoint this suite reaches the emulator at names a port")
+        .1;
+    format!("{DOMAIN_PREFIX}.auth.{REGION}.localhost:{port}")
+}
+
+/// That same address as the ORIGIN a locator under it is rooted at.
 fn served_ui_origin() -> String {
-    format!("https://{EMULATOR_HOST}")
+    format!("https://{}", served_ui_authority())
 }
 
 /// `pairs` as `application/x-www-form-urlencoded`, which is both a query and a form body.

@@ -406,7 +406,7 @@ fn rows() -> Vec<Row> {
                     dimension_keys: vec!["$.context.iam.principal"],
                     entries: vec![json!({
                         "dimensions": {"$.context.iam.principal": "AIDAEXAMPLE"},
-                        "tokens": rate(7.5, "second"),
+                        "tokens": rate(7.5, "minute"),
                     })],
                 },
                 Submitted {

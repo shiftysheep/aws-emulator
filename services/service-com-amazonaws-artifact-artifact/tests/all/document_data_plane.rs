@@ -436,7 +436,7 @@ async fn a_document_is_served_only_under_a_grant_for_its_term() {
         (
             "a document the report never published",
             signed_document_uri(
-                &format!("/v1/report/download/report/{id}/v{version}/not-published.pdf"),
+                &format!("/_aws/artifact/report/download/report/{id}/v{version}/not-published.pdf"),
                 &[("termToken", &token)],
             ),
             404,
@@ -444,12 +444,13 @@ async fn a_document_is_served_only_under_a_grant_for_its_term() {
         (
             "a path naming no document",
             signed_document_uri(
-                &format!("/v1/report/download/report/{id}"),
+                &format!("/_aws/artifact/report/download/report/{id}"),
                 &[("termToken", &token)],
             ),
-            // Not a document path at all, so no modelled operation matches it either:
-            // the request is refused as unrouted rather than as unauthorised.
-            501,
+            // A path under the prefix this plane publishes its documents at, naming none of
+            // them: this plane answers for it, as the object store a presigned address names
+            // answers an address naming no object.
+            404,
         ),
     ];
     for (case, uri, expected) in cases {
@@ -618,7 +619,7 @@ async fn an_announced_url_names_the_endpoint_the_caller_reached_the_emulator_on(
             .unwrap_or_default()
             .to_string();
         assert!(
-            announced.starts_with(&format!("https://{host}/v1/report/download/")),
+            announced.starts_with(&format!("https://{host}/_aws/artifact/report/download/")),
             "case {host:?}: the announced URL must name the endpoint the request reached, \
              got {announced:?}"
         );
@@ -634,7 +635,7 @@ async fn an_announced_url_names_the_endpoint_the_caller_reached_the_emulator_on(
             .unwrap_or_default()
             .to_string();
         assert!(
-            report_url.starts_with(&format!("https://{host}/v1/report/download/")),
+            report_url.starts_with(&format!("https://{host}/_aws/artifact/report/download/")),
             "case {host:?}: GetReport must announce the same endpoint, got {report_url:?}"
         );
 
@@ -662,7 +663,7 @@ async fn an_announced_url_names_the_endpoint_the_caller_reached_the_emulator_on(
     // carrying a path, a query, userinfo or a space is not one, so the URL announces the
     // loopback literal rather than reflecting it back.
     for forged in [
-        "elsewhere.example.com/v1/report/download",
+        "elsewhere.example.com/_aws/artifact/report/download",
         "elsewhere.example.com?x=1",
         "user@elsewhere.example.com",
         "elsewhere example com",
@@ -679,7 +680,7 @@ async fn an_announced_url_names_the_endpoint_the_caller_reached_the_emulator_on(
             .unwrap_or_default()
             .to_string();
         assert!(
-            announced.starts_with("https://127.0.0.1/v1/report/download/"),
+            announced.starts_with("https://127.0.0.1/_aws/artifact/report/download/"),
             "case {forged:?}: a Host that is not an endpoint must not be announced, got \
              {announced:?}"
         );
@@ -807,7 +808,7 @@ async fn an_endpoint_carried_only_on_the_request_uri_keeps_its_port() {
             .unwrap_or_default()
             .to_string();
         assert!(
-            announced.starts_with(&format!("https://{authority}/v1/report/download/")),
+            announced.starts_with(&format!("https://{authority}/_aws/artifact/report/download/")),
             "case {authority:?}: the announced URL must keep the whole authority the \
              request carried, got {announced:?}"
         );

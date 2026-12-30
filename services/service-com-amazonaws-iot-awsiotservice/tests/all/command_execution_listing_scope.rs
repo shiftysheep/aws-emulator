@@ -559,8 +559,9 @@ async fn a_status_filter_is_refused_for_a_listing_scoped_to_a_command() {
 
 /// RULE: a REPORT of one command execution answers from the execution store — an
 /// `executionId` that names no execution of the device the `targetArn` names is the modelled
-/// 404, whatever else the account holds of that device — while a REMOVAL, modelling no
-/// not-found error, has nothing to delete for such a device and answers the modelled success.
+/// 404, whatever else the account holds of that device — while a REMOVAL addressing a device
+/// of THIS account, modelling no not-found error, has nothing to delete for such a device and
+/// answers the modelled success.
 #[tokio::test]
 async fn a_report_of_an_execution_nothing_is_stored_under_is_not_found() {
     let emulator = Emulator::new();
@@ -626,14 +627,10 @@ async fn a_report_of_an_execution_nothing_is_stored_under_is_not_found() {
         "the stored execution must be reported, got {held:?}"
     );
 
-    // An ARN that can name no device of the account at all names no execution of it either:
+    // An ARN that names a device OUTSIDE the account is answered by what each operation is:
     // the REPORT answers its modelled not-found, this operation modelling no access-denied
     // error, while the REMOVAL — authorized against the device it deletes from — answers the
     // authorization refusal.
-    // An ARN that can name no device of the account at all names no execution of it either:
-    // the REPORT answers its modelled not-found, this operation modelling no access-denied
-    // error, while the REMOVAL — which models no not-found error either — has nothing to
-    // delete.
     let outside = format!("arn:aws:iot:{REGION}:111122223333:thing/scope-registered");
     let reported = emulator.get_execution(absent_id, &outside).await;
     assert_eq!(
@@ -648,21 +645,26 @@ async fn a_report_of_an_execution_nothing_is_stored_under_is_not_found() {
     let deleted = emulator.delete_execution(absent_id, &outside).await;
     assert_eq!(
         (deleted.status, deleted.code()),
-        (200, ""),
-        "deleting through another account's ARN removes nothing and answers the modelled \
-         success, got {deleted:?}"
+        (
+            403,
+            "AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/"
+        ),
+        "deleting through another account's ARN is refused on the target, got {deleted:?}"
     );
 
-    // A device of this account's own form the account holds nothing of holds no execution to
-    // remove either, so that delete is the same modelled success.
+    // A device of this account's own form the account holds nothing of is no device this
+    // removal may delete from, so it is refused on the ARN like any other.
     let deleted = emulator
         .delete_execution(absent_id, &thing_arn("scope-nobody-created"))
         .await;
     assert_eq!(
         (deleted.status, deleted.code()),
-        (200, ""),
-        "deleting from a device the account holds nothing of removes nothing and answers the \
-         modelled success, got {deleted:?}"
+        (
+            403,
+            "AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/"
+        ),
+        "deleting from a device the account holds nothing of is refused on the target, got \
+         {deleted:?}"
     );
     // While the same removal against a device the account holds something of is served, and
     // removes nothing it holds nothing of.

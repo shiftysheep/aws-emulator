@@ -431,6 +431,9 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             // The concurrent states the scheduling state is nested inside, as the walk
             // recorded them ([`asl::ParkedFrame`]).
             frames: planned.frames,
+            // And the variables that were in scope there, which the walk that continues
+            // from this task's answer reads ([`asl::ScheduledActivity::variables`]).
+            variables: planned.variables,
             // Whether the state that scheduled it was aborted with the concurrent state
             // around it, in which case the task was handed over and then stopped: a
             // poll may still claim it, and nothing it reports resolves anything.
@@ -1252,6 +1255,10 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             first_report_due_at: after(super::now(), planned.job.settles_after),
             timeout_seconds: planned.timeout_seconds,
             frames: planned.frames,
+            // And the variables that were in scope at the state that started the job,
+            // which the walk that continues from its outcome reads
+            // ([`asl::ParkedJob::variables`]).
+            variables: planned.variables,
             retained_bytes: 0,
         };
         task.retained_bytes = std::mem::size_of::<JobTask>()
@@ -1261,6 +1268,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             + task.job_id.len()
             + naming_bytes(&task.naming)
             + task.acts_on.as_ref().map_or(0, String::len)
+            + scope_bytes(&task.variables)
             + frames_bytes(&task.frames)
             + task.region.len();
         self.retained_bytes = self.retained_bytes.saturating_add(task.retained_bytes);

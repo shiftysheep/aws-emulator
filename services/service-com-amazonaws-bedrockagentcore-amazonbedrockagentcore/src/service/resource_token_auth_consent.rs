@@ -15,6 +15,10 @@
 //!   authorization is written on the session
 //!   ([`crate::state::ResourceTokenAuthSessions::user_authorized`]), which is what makes it
 //!   confirmable, and a declined one is written nowhere, so the session stays unconfirmable.
+//!   An authorization also ISSUES the session's single-use completion code when its flow named
+//!   an address to return to, and the answer states the redirect that address receives
+//!   ([`crate::state::resource_token_auth_completion_redirect`]) — the one place that code is
+//!   published.
 //!
 //! An address no live session of this account stands behind — one this plane never handed out,
 //! one whose window the clock has closed — is answered with a page naming no stored session at

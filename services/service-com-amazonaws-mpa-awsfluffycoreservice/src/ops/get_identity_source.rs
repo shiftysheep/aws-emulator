@@ -21,11 +21,15 @@
 //!   that NAMES the member it rejected ([`crate::state::invalid_identity_source_arn`]):
 //!   `ValidationException` (400), decided before the account boundary and before anything
 //!   is looked up. The member carries no ARN `@pattern` of its own here
-//!   (`length(max: 1000)` only), so this handler is where that class is refused; on the
-//!   ARN-addressed reads whose member DOES carry one (`GetApprovalTeam$Arn`,
-//!   `GetPolicyVersion$PolicyVersionArn`) the framework's boundary refuses it and
-//!   [`crate::service`] words it, so this service answers one ARN that names no resource
-//!   of the kind asked for one way.
+//!   (`length(max: 1000)` only), so there is no boundary constraint on it to begin with —
+//!   and neither does a member the model DOES give an ARN `@pattern` reach the boundary
+//!   with it: every ARN-valued member of this service is taken OFF that boundary
+//!   (`skip_validation` for the member on its input shape in `crate::ops::types`) and
+//!   judged by the operation that takes it, on that operation's own modelled
+//!   `ValidationException`, so the sentence reaches the caller under the member the model
+//!   declares for it ([`crate::state::addressed_arn`] states that rule and why). This
+//!   service therefore answers one ARN that names no resource of the kind asked for one
+//!   way, from one place, with the sentence the member's own class declares.
 //! * An ARN outside the caller's own account is refused with `AccessDeniedException` (403)
 //!   BEFORE the source is resolved ([`crate::state::authorize_resource_arn`]), the same
 //!   boundary every ARN-addressed operation of this service applies, so the answer to a

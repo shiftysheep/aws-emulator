@@ -449,9 +449,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // "A cluster that you create from a source uses the source
                         // cluster's version" (`smithy_query(query="doc",
                         // shape="CreateClusterInput", member="versions")`), so the
-                        // created cluster runs on the versions the source runs on,
-                        // read off the source's own record.
-                        source_versions: source_cluster.versions.clone(),
+                        // created cluster runs on the version the source serves its
+                        // connections on, read off the source's own record
+                        // (`crate::state::default_version_names`).
+                        source_versions: crate::state::default_version_names(
+                            &source_cluster.versions,
+                        ),
                         source_database: source_cluster.database.clone(),
                         within_the_window: crate::state::is_within_the_recovery_window(
                             source_cluster,
@@ -766,11 +769,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             early_access: early_access.features.clone(),
             // The major version this cluster runs on: the one the request named,
             // or the SOURCE cluster's for a cluster created from a source — the
-            // two cannot both be named (`crate::state::requested_early_access`).
-            versions: match restore.as_ref() {
-                Some(planned) => planned.source_versions.clone(),
-                None => early_access.versions.clone(),
-            },
+            // two cannot both be named (`crate::state::requested_early_access`) —
+            // carrying the action a cluster's own version carries while the cluster
+            // comes up on it (`crate::state::created_versions`).
+            versions: crate::state::created_versions(match restore.as_ref() {
+                Some(planned) => &planned.source_versions,
+                None => &early_access.versions,
+            }),
         };
         // The clock, not a later caller, owes this cluster the status its
         // configuration settles into: `ACTIVE` for a single-Region cluster, and
@@ -917,7 +922,7 @@ struct PlannedRestore {
     source_recovery_period_in_days: i32,
     /// The major versions the source cluster runs on, which the created cluster runs
     /// on too: "a cluster that you create from a source uses the source cluster's
-    /// version".
+    /// version" ([`crate::state::default_version_names`]).
     source_versions: Vec<String>,
     /// The source cluster's database, or `None` when this emulator holds none for
     /// it — a cluster whose data plane could not be opened.

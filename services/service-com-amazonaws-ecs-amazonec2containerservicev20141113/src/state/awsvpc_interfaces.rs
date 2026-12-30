@@ -47,9 +47,11 @@ use ::service_com_amazonaws_ec2_amazonec2::ComAmazonawsEc2Amazonec2State;
 /// account created for itself.
 pub const ECS_INTERFACE_REQUESTER: &str = "amazon-ecs";
 
-/// The device index the interface of an `awsvpc` task is attached at. Index 0 is the primary
-/// interface of a host; the interface a task is given is the one beside it.
-const TASK_INTERFACE_DEVICE_INDEX: i32 = 1;
+/// The LOWEST device index the interface of an `awsvpc` task is attached at. Index 0 is the
+/// primary interface of a host; the first interface a task is given is the one beside it, and
+/// each further task on the same host takes the next index up
+/// ([`next_task_device_index`]).
+const FIRST_TASK_INTERFACE_DEVICE_INDEX: i32 = 1;
 
 /// `AwsVpcConfiguration$assignPublicIp` asking for a public address: "whether the task's
 /// elastic network interface receives a public IP address".
@@ -80,6 +82,13 @@ pub struct PendingInterface {
     pub assigns_public_ip: bool,
     /// The Region the task is in, which the interface's DNS names are built for.
     pub region: String,
+    /// The Amazon EC2 instance of the CONTAINER INSTANCE the task was placed on, which is the
+    /// machine the interface is attached to: "each task that uses the `awsvpc` network mode
+    /// receives its own elastic network interface, which is attached to the container instance
+    /// that hosts it" (Amazon ECS Developer Guide, "Task networking for tasks on Amazon EC2
+    /// instances"). `None` for a task placed on capacity Amazon ECS owns, whose interface is
+    /// attached to no instance of the account.
+    pub host_ec2_instance_id: Option<String>,
 }
 
 /// The interface Amazon VPC created for one attachment: the details that belong to the
@@ -240,17 +249,30 @@ fn allocate_interface(
     };
     let attachment = NetworkInterfaceAttachment {
         attach_time: Some(ec2::system_time_to_date_time(SystemTime::now())),
-        // The attachment id is of the SERVICE-MANAGED kind: no instance of the account holds
-        // this interface, the task does, so the id's own form tells a caller reading the
-        // inventory that the attachment is not one it may take down.
+        // The attachment id is of the SERVICE-MANAGED kind: the account did not attach this
+        // interface, Amazon ECS did on the task's behalf, so the id's own form tells a caller
+        // reading the inventory that the attachment is not one it may take down.
         attachment_id: Some(ec2_store.next_id(ec2::SERVICE_NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX)),
         // The interface Amazon ECS creates for a task is torn down with that task.
         delete_on_termination: Some(true),
-        device_index: Some(TASK_INTERFACE_DEVICE_INDEX),
+        // The position the interface sits at on the machine that holds it: the first index
+        // beside that machine's primary interface, and the next one up for each further task
+        // interface it already holds ([`next_task_device_index`]).
+        device_index: Some(
+            wanted
+                .host_ec2_instance_id
+                .as_deref()
+                .map_or(FIRST_TASK_INTERFACE_DEVICE_INDEX, |instance_id| {
+                    next_task_device_index(ec2_store, instance_id)
+                }),
+        ),
         network_card_index: Some(0),
-        // No instance holds it: the task it serves is what holds it, and Amazon ECS is the
-        // owner of that attachment.
-        instance_id: None,
+        // The MACHINE the interface is attached to: the container instance the task was placed
+        // on holds the interface its task runs with, so Amazon EC2's own inventory shows the
+        // instance holding its primary interface and one per `awsvpc` task on it. A task on
+        // capacity Amazon ECS owns is on no instance of the account, so its interface is
+        // attached to none.
+        instance_id: wanted.host_ec2_instance_id.clone(),
         instance_owner_id: Some(ECS_INTERFACE_REQUESTER.to_string()),
         // The interface is in place by the time this is recorded: the attachment Amazon ECS
         // reports is what the clock takes through its own progression
@@ -306,6 +328,33 @@ fn allocate_interface(
     })
 }
 
+/// The device index the next interface attached to the machine `instance_id` sits at: the
+/// first index beside that machine's primary interface, raised past every index the interfaces
+/// it already holds occupy.
+///
+/// "The position of the network interface in the attachment order"
+/// (`InstanceNetworkInterfaceSpecification$DeviceIndex`) is a position on the machine, and one
+/// machine holds one interface per position — so the interface of each further `awsvpc` task on
+/// a host takes the next index up, exactly as an attach of an interface to an instance does.
+/// Read off Amazon EC2's own record of what the instance holds, under that store's lock.
+fn next_task_device_index(ec2_store: &ComAmazonawsEc2Amazonec2State, instance_id: &str) -> i32 {
+    ec2_store
+        .attached_network_interface_records(instance_id)
+        .into_iter()
+        .filter_map(|interface| {
+            interface
+                .attachment
+                .as_ref()
+                .and_then(|attachment| attachment.device_index)
+        })
+        .max()
+        .map_or(FIRST_TASK_INTERFACE_DEVICE_INDEX, |highest| {
+            highest
+                .saturating_add(1)
+                .max(FIRST_TASK_INTERFACE_DEVICE_INDEX)
+        })
+}
+
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Every task attachment that is owed an interface in Amazon VPC: one whose task is
     /// still wanted, which has none allocated yet, and which no pass is already creating one
@@ -323,6 +372,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// A pass over the task map, which is bounded by [`MAX_TASKS`], so what one call costs
     /// follows what the store HOLDS rather than anything in a request.
     pub fn interfaces_awaiting_allocation(&mut self) -> Vec<PendingInterface> {
+        // Which MACHINE each container instance of the account is: the interface of a task
+        // placed on one of them is attached to that machine
+        // ([`PendingInterface::host_ec2_instance_id`]). Read off the instance map, which is
+        // bounded by [`MAX_CONTAINER_INSTANCES`], like every other walk of it.
+        let host_of = |container_instance_arn: Option<&str>| -> Option<String> {
+            let arn = container_instance_arn?;
+            self.container_instances
+                .get(arn)
+                .map(|instance| instance.ec2_instance_id.clone())
+        };
         let wanted: Vec<PendingInterface> = self
             .tasks
             .values()
@@ -331,6 +390,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 let region = ::service_common::arn::parse(&task.task_arn)
                     .map(|arn| arn.region.to_string())
                     .unwrap_or_default();
+                // The machine the task was placed on, where it was placed on capacity of the
+                // account at all: a task on Fargate names no container instance.
+                let host_ec2_instance_id = host_of(task.container_instance_arn.as_deref());
                 task.attachments
                     .iter()
                     .filter(|attachment| attachment.is_elastic_network_interface())
@@ -357,6 +419,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                                 .and_then(|configuration| configuration.assign_public_ip.as_deref())
                                 == Some(ASSIGN_PUBLIC_IP_ENABLED_VALUE),
                             region: region.clone(),
+                            host_ec2_instance_id: host_ec2_instance_id.clone(),
                         })
                     })
                     .collect::<Vec<PendingInterface>>()

@@ -25,10 +25,9 @@
 //! bound parameter) and drive the quota AT its documented depth, which is accepted, and one
 //! level past it.
 //!
-//! RULE 3 — a constraint clause about a transactional action list PAST its declared
-//! `@length` maximum names the member by the path the request validator builds and quotes
-//! the submitted list back, while the EMPTY list at the other end of that bound names the
-//! member as the API spells it and quotes nothing. The rows span both transactional
+//! RULE 3 — a constraint clause about a transactional action list outside its declared
+//! `@length` bound names the member as the API spells it and states the bound it broke and
+//! nothing else, at either end of that bound. The rows span both transactional
 //! operations, the actions their elements state, how far past the maximum the list went, and
 //! the empty list at the other end of the bound.
 //!
@@ -391,7 +390,7 @@ async fn a_collection_outside_its_bound_states_the_clause_its_end_of_the_bound_e
                                 "note": {"S": "written"}}}})
     };
     // Each row: the case, the operation, the elements, and the whole message they earn — the
-    // quoted clause past the maximum, and the member and the bound alone for the empty list.
+    // member and the bound alone, at either end of that bound.
     let rows: Vec<(&str, &str, Vec<Value>)> = vec![
         (
             "a transactional read one past the cap",
@@ -415,10 +414,10 @@ async fn a_collection_outside_its_bound_states_the_clause_its_end_of_the_bound_e
             &router,
             case,
             operation,
-            json!({"TransactItems": Value::Array(elements.clone())}),
+            json!({"TransactItems": Value::Array(elements)}),
         )
         .await;
-        let expected = crate::transact_items_cap_refusal::expected_cap_message(&elements);
+        let expected = crate::transact_items_cap_refusal::expected_cap_message();
         assert_eq!(
             stated, expected,
             "case {case:?} ({operation}): expected {expected:?}, got {stated:?}"

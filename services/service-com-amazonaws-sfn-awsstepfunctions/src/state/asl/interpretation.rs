@@ -17,6 +17,9 @@ use super::*;
 /// `entry` is where the walk begins: at `StartAt`, at the state a reply answers, or at
 /// the step a redrive continues from.
 ///
+/// `scope` is the variables that walk begins with: the scope the suspension it continues
+/// carried ([`ParkedWait::variables`]), and none at all for an attempt of its own.
+///
 /// `elapsed` is the span the execution had already spent before this walk's first
 /// state, which a definition-level `TimeoutSeconds` counts.
 ///
@@ -35,6 +38,7 @@ pub(super) fn interpret(
     start: SystemTime,
     context: &Context,
     entry: Entry,
+    scope: BTreeMap<String, Value>,
     elapsed: Duration,
     first_event_id: i64,
     settle: Duration,
@@ -430,8 +434,10 @@ pub(super) fn interpret(
         // The query language the definition declares, which a state inherits unless
         // it declares one of its own.
         language,
-        // A run has assigned nothing where it starts.
-        variables: BTreeMap::new(),
+        // A run has assigned nothing where it starts, and one that CONTINUES a
+        // suspended execution reads the scope that suspension carried
+        // ([`ParkedWait::variables`]).
+        variables: scope,
         assigned: BTreeMap::new(),
         // The execution's own input, as the caller wrote it: a state's data that IS
         // that document is echoed in the caller's bytes rather than re-encoded.

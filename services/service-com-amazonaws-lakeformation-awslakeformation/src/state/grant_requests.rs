@@ -18,7 +18,10 @@
 //! 4. (the caller's own step, because it is asynchronous) the grantee resolves in IAM;
 //! 5. the `Resource` names exactly one resource, whose kind holds every permission named
 //!    ([`inapplicable_permissions`]);
-//! 6. the Data Catalog holds the entity it names.
+//! 6. the Data Catalog holds the entity it names;
+//! 7. and, where it names an LF-Tag policy, the Data Catalog holds the LF-Tags that policy's
+//!    expression names ([`ungrantable_lf_tag_expression`]) — weighed where the grant is
+//!    written ([`record_grants`]), because it is the one step that reads THIS store.
 
 use super::*;
 
@@ -87,8 +90,100 @@ pub fn too_many_batch_entries(named: usize) -> String {
 /// Every refusal a batch entry can draw is one the single call answers with its modelled
 /// `InvalidInputException` — a value that is not a permission, a grantee that identifies
 /// nobody, a resource the Data Catalog does not hold — so that is the class the entry's
-/// failure names.
+/// failure names. The one that is not is a resource the service will not say apart from one
+/// the caller may not grant on ([`ACCESS_DENIED_ERROR_CODE`]), which is why a refusal carries
+/// its class with it ([`GrantRefusal`]).
 pub const BATCH_ENTRY_ERROR_CODE: &str = "InvalidInputException";
+
+/// The error class of a refusal about the RESOURCE's existence or the caller's standing to
+/// grant on it: the service's `AccessDeniedException` (HTTP 403,
+/// `smithy_query(query="shape",shape="AccessDeniedException")`).
+pub const ACCESS_DENIED_ERROR_CODE: &str = "AccessDeniedException";
+
+/// WHICH class a refusal belongs to: what the request SAYS, or the RESOURCE and the caller's
+/// standing on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantRefusalClass {
+    /// The service's `InvalidInputException` (HTTP 400): the class every refusal of a grant's
+    /// own members, scopes and named entities draws.
+    InvalidInput,
+    /// The service's `AccessDeniedException` (HTTP 403,
+    /// `smithy_query(query="shape",shape="AccessDeniedException")`): the resource is not there,
+    /// or it is not the caller's to grant on.
+    AccessDenied,
+}
+
+impl GrantRefusalClass {
+    /// The name of the class, as `ErrorDetail$ErrorCode` carries it.
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::InvalidInput => BATCH_ENTRY_ERROR_CODE,
+            Self::AccessDenied => ACCESS_DENIED_ERROR_CODE,
+        }
+    }
+}
+
+/// WHY a grant will not be applied: the error class Lake Formation answers it with, and the
+/// sentence it carries.
+///
+/// The two paths report the same refusal differently — `GrantPermissions` answers the modelled
+/// error itself, `BatchGrantPermissions` reports the entry in `Failures` with that class's name
+/// in `ErrorDetail$ErrorCode` and answers 200 — so the class travels WITH the message rather
+/// than being decided at either site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantRefusal {
+    /// Which class the refusal belongs to.
+    class: GrantRefusalClass,
+    /// The sentence the refusal carries.
+    message: String,
+}
+
+impl GrantRefusal {
+    /// A refusal about what the request SAYS.
+    pub fn invalid_input(message: String) -> Self {
+        Self {
+            class: GrantRefusalClass::InvalidInput,
+            message,
+        }
+    }
+
+    /// A refusal about the RESOURCE: it is not there, or it is not the caller's to grant on.
+    pub fn access_denied(message: String) -> Self {
+        Self {
+            class: GrantRefusalClass::AccessDenied,
+            message,
+        }
+    }
+
+    /// Which class this refusal belongs to, which is what a handler maps to the modelled error
+    /// it answers.
+    pub fn class(&self) -> GrantRefusalClass {
+        self.class
+    }
+
+    /// The name of the error class, as `ErrorDetail$ErrorCode` carries it.
+    pub fn error_code(&self) -> &'static str {
+        self.class.error_code()
+    }
+
+    /// The sentence this refusal carries.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The sentence this refusal carries, taken out of it for the member that reports it.
+    pub fn into_message(self) -> String {
+        self.message
+    }
+}
+
+/// A refusal worded as a plain sentence is a refusal about the request, so a helper that
+/// answers one needs no knowledge of the classes.
+impl From<String> for GrantRefusal {
+    fn from(message: String) -> Self {
+        Self::invalid_input(message)
+    }
+}
 
 /// The entry a batch failure reports back, as the service RESOLVED it rather than as the
 /// request wrote it: the catalog ids the request left to their default are filled in
@@ -185,11 +280,11 @@ pub fn plan_grant<Eng: Send + Sync + 'static>(
     catalog_id: &str,
     request: &GrantRequest,
     resource: Option<&Resource>,
-) -> Result<Vec<GrantRecord>, String> {
+) -> Result<Vec<GrantRecord>, GrantRefusal> {
     // `Resource` is modelled required on `GrantPermissions` and optional on a batch entry,
     // so an entry naming none is refused exactly as a `Resource` naming no member is.
     let Some(resource) = resource else {
-        return Err(RESOURCE_NAMES_NO_TYPE.to_string());
+        return Err(RESOURCE_NAMES_NO_TYPE.to_string().into());
     };
     validate_resource(resource)?;
 
@@ -204,13 +299,13 @@ pub fn plan_grant<Eng: Send + Sync + 'static>(
         &request.permissions,
         &request.permissions_with_grant_option,
     ) {
-        return Err(violation);
+        return Err(violation.into());
     }
 
     // Lake Formation grants permissions ON a resource, so one the emulator does not hold
     // names nothing and is refused with nothing persisted.
     if let Some(missing) = missing_grant_entity(engine, region, resource, catalog_id) {
-        return Err(missing);
+        return Err(missing.into());
     }
 
     Ok(scoped_grant_records(
@@ -239,6 +334,11 @@ pub fn plan_grant<Eng: Send + Sync + 'static>(
 /// Writes `records` into the grant store, answering how many records were inserted and how
 /// many an existing record absorbed — or why the grant could not be recorded.
 ///
+/// This is also where the last of the grant's own conditions is weighed, the one that needs
+/// THIS store: an LF-Tag policy may only be granted on where the Data Catalog holds the
+/// LF-Tags its expression names ([`ungrantable_lf_tag_expression`]). It is judged BEFORE the
+/// first write, so a refused grant leaves nothing behind.
+///
 /// Granting again on the same resource to the same principal UNIONS the permissions into
 /// the record it already has, so a repeated grant is a no-op on state rather than a second
 /// entry — and `provenance` is written onto every record this call touched, inserted or
@@ -253,7 +353,17 @@ pub fn record_grants(
     request: &GrantRequest,
     records: &[GrantRecord],
     provenance: &GrantProvenance,
-) -> Result<(usize, usize), String> {
+) -> Result<(usize, usize), GrantRefusal> {
+    // A permission on an LF-Tag policy is a permission on the LF-TAG EXPRESSION it names, so
+    // what such a grant would write is weighed against the LF-Tags the Data Catalog holds
+    // before any of it is written ([`ungrantable_lf_tag_expression`]) — the one step of a grant
+    // that needs THIS store, which is why it is here rather than in `plan_grant`.
+    for record in records {
+        if let Some(refusal) = ungrantable_lf_tag_expression(store, &record.resource) {
+            return Err(refusal);
+        }
+    }
+
     let held = store.permission_grants.len();
     let inserts = records
         .iter()
@@ -263,7 +373,8 @@ pub fn record_grants(
         return Err(format!(
             "{held} permission grants are already held and this grant needs {inserts} \
              more, the maximum is {MAX_PERMISSION_GRANTS}"
-        ));
+        )
+        .into());
     }
 
     let mut inserted = 0_usize;

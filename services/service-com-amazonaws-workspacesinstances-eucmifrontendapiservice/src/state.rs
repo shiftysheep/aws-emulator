@@ -261,6 +261,17 @@ pub const VALIDATION_REASON_FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FA
 /// the same modelled enum as [`VALIDATION_REASON_FIELD_VALIDATION_FAILED`].
 pub const VALIDATION_REASON_UNSUPPORTED_OPERATION: &str = "UNSUPPORTED_OPERATION";
 
+/// The `ValidationExceptionReason` this service reports when the request carries a value
+/// this service never issued, so there is no field rule it broke and nothing to fault it
+/// against — a pagination cursor presented to a list that never minted it.
+///
+/// NOT one of the values the modelled `ValidationExceptionReason` enum lists
+/// (`smithy_query(query="shape",shape="ValidationExceptionReason")`, mirrored by
+/// [`crate::ops::types::VALIDATION_EXCEPTION_REASON_VALUES`]): the reason WorkSpaces
+/// Instances puts on this class of refusal is recorded wire behaviour, and the wire is
+/// what a client branches on.
+pub const VALIDATION_REASON_INVALID_REQUEST: &str = "INVALID_REQUEST";
+
 /// The `ValidationExceptionReason` this service reports when the call was refused by a
 /// service it depends on rather than by a rule of its own — the backing Amazon EBS
 /// service refusing the volume a `CreateVolume` asked for. A value of the same modelled
@@ -2356,14 +2367,33 @@ pub fn decode_next_token(token: &str) -> Option<String> {
 /// service's pagination cannot name.
 ///
 /// Shared by every paginated operation that MINTS a token, so one bad token is refused
-/// the same way whichever list produced it. `Reason` is the modelled enum value for a
-/// single bad member, and `FieldList` names that member.
+/// the same way whichever list produced it. `FieldList` names the member the token
+/// arrived in.
+///
+/// A token the service did not issue is not a member that broke a field rule — the
+/// cursor is opaque to the caller and inside its modelled bounds, so there is no
+/// constraint to state — it is a request this service cannot act on at all, which is why
+/// `Reason` is [`VALIDATION_REASON_INVALID_REQUEST`] and the `Message` is the fixed
+/// [`INVALID_NEXT_TOKEN_MESSAGE`] rather than a sentence about a member. A paginator
+/// reads that reason to drop the cursor and restart.
 ///
 /// A list that serves its whole collection in one response mints no token and has no page
 /// a token could name, so it does not refuse one at all — see `crate::ops::list_regions`.
 pub fn invalid_next_token() -> ValidationException {
-    field_validation_failed("NextToken", "NextToken is not a token this service issued")
+    validation_failed(
+        VALIDATION_REASON_INVALID_REQUEST,
+        &["NextToken"],
+        INVALID_NEXT_TOKEN_MESSAGE,
+    )
 }
+
+/// The `Message` this service states for a `NextToken` it did not issue.
+///
+/// A FIXED sentence for the whole class, interpolating nothing from the request: the
+/// token itself is modelled `@sensitive` and is never reflected back (see
+/// [`INSTANCE_NOT_FOUND_MESSAGE`]), and the member it arrived in is already named by the
+/// modelled `FieldList`.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The provided NextToken is invalid";
 
 /// The page size a paginated request asks for: its `MaxResults`, or `modelled_max`
 /// when it carries none.
@@ -2452,16 +2482,27 @@ pub fn field_validation_failed(name: &str, why: impl Into<String>) -> Validation
 /// reaches both places a client reads it are [`field_validation_failed`]'s, which is
 /// this function with a one-member set.
 pub fn members_validation_failed(names: &[&str], why: impl Into<String>) -> ValidationException {
+    validation_failed(VALIDATION_REASON_FIELD_VALIDATION_FAILED, names, why)
+}
+
+/// The modelled `ValidationException` for `reason`, naming `names` in `FieldList` and
+/// stating `why` in every place a client reads it.
+///
+/// The ONE place the shape is built, whatever the reason: the structure of a refusal —
+/// the one wording in both the overall `Message` and each faulted field's, and the
+/// `FieldList` naming the members — is the same for every class of refusal this service
+/// answers, and only the `Reason` differs between them.
+fn validation_failed(reason: &str, names: &[&str], why: impl Into<String>) -> ValidationException {
     let why = why.into();
     ValidationException {
         message: why.clone(),
-        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        reason: reason.to_string(),
         field_list: Some(
             names
                 .iter()
                 .map(|name| ValidationExceptionField {
                     name: (*name).to_string(),
-                    reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+                    reason: reason.to_string(),
                     message: why.clone(),
                 })
                 .collect(),

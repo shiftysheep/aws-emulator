@@ -39,27 +39,37 @@ const CATALOG_REFUSAL_SENTENCE_MEMBER: &str = "Message";
 /// the JSON document `{"Message":"<sentence>"}`.
 ///
 /// The business glossaries, glossary terms, metadata form types, assets, asset types and
-/// attachments of this API are served by a catalog behind its front end, and what that front
-/// end carries out as the value of the modelled `Message` is, for MOST of those operations, the
-/// catalog's whole answer rather than its text alone — RECORDED: a refusal of one of those
-/// resources about an ENTITY (an identifier that resolves to nothing, a name already taken)
-/// carries `$.Message` = `{"Message":"<sentence>"}`. The sentence itself is what the front end
-/// reports beside it, in the member an SDK reads an error's text from
-/// ([`crate::service::metadata_front_door`]).
+/// attachments of this API are served by a catalog behind its front end, and the MODELLED
+/// `Message` of such a refusal carries that catalog's own document rather than the sentence
+/// inside it — RECORDED: the 400 a refusal of one of those resources is answered with carries
+/// `$.Message` = `{"Message":"<sentence>"}`. What the front end then carries out to a client is
+/// the sentence that document states ([`crate::service::metadata_front_door`]), in the member
+/// an SDK reads an error's text from.
 ///
-/// WHICH operations answer that way is RECORDED per operation and is a property of the
-/// operation rather than of the resource or of the wording: the catalog's reads and creates
-/// (`GetAsset`, `GetAssetType`, `GetFormType`, `PutAttachment`, `DeleteAttachment`,
-/// `GetGlossary`, `GetGlossaryTerm`, `CreateGlossary`, `CreateGlossaryTerm`) carry the
-/// document, while `UpdateGlossary`, `UpdateGlossaryTerm` and `DisassociateGlossaryTerms`
-/// carry the SENTENCE alone — so each wording below is written once as a sentence
-/// (`*_sentence`) and once inside this body (`*_message`), and the handler of an operation
-/// states the one its own answer is recorded in.
+/// WHICH form the MODELLED `Message` of one of those answers carries is RECORDED per operation
+/// and is a property of the operation rather than of the resource or of the wording: the
+/// catalog's reads and creates (`GetAsset`, `GetAssetType`, `GetFormType`, `PutAttachment`,
+/// `DeleteAttachment`, `GetGlossary`, `GetGlossaryTerm`, `CreateGlossary`,
+/// `CreateGlossaryTerm`) carry this document, while `UpdateGlossary`, `UpdateGlossaryTerm` and
+/// `DisassociateGlossaryTerms` carry the SENTENCE alone — so each wording below is written
+/// once as a sentence (`*_sentence`) and once inside this body (`*_message`), and the handler
+/// of an operation states the one its own answer is recorded in.
 ///
 /// One copy, shared by every refusal of that catalog worded below, so no two of them disagree
 /// about the form the catalog answers in; [`sentence_of_catalog_refusal`] is its inverse.
 pub fn catalog_refusal_document(sentence: &str) -> String {
     ::serde_json::json!({ CATALOG_REFUSAL_SENTENCE_MEMBER: sentence }).to_string()
+}
+
+/// The refusal BODY that catalog writes for a refusal whose class is the WHOLE statement: the
+/// same document with no member at all, `{}`, which states that the refusal states no sentence
+/// — RECORDED: the attachment delete of a name the asset holds nothing under reaches an SDK as
+/// that document rather than as no text at all.
+///
+/// Written beside [`catalog_refusal_document`], the same body around a sentence, so the two
+/// forms of the one answer cannot disagree about the document they are forms of.
+pub fn empty_catalog_refusal_document() -> String {
+    ::serde_json::json!({}).to_string()
 }
 
 /// The SENTENCE a metadata-catalog refusal body states: the text under the document's own

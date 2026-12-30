@@ -906,7 +906,11 @@ fn depth_exceeded(value: &Value) -> bool {
 /// One JSON value as the `document` an example is modelled as. The caller has
 /// already established that the value nests no deeper than
 /// [`MAX_EXAMPLE_DEPTH`], which bounds this walk.
-fn json_to_document(value: &Value) -> Document {
+///
+/// `pub(crate)` because it is this crate's ONE reading of a JSON value as a document:
+/// [`crate::service::client_token`] digests a request body through the same walk, so the
+/// two cannot drift on how a number's three kinds are told apart.
+pub(crate) fn json_to_document(value: &Value) -> Document {
     match value {
         Value::Null => Document::Null,
         Value::Bool(flag) => Document::Bool(*flag),
@@ -1461,17 +1465,23 @@ impl DatasetRecord {
     /// What an add of examples to this dataset reports: the six members
     /// `AddDatasetExamplesResponse` declares, every one of them off the record
     /// just written, so the `updatedAt` it answers is the one a later read
-    /// reports and `addedCount` is the number of ids it hands back.
+    /// reports and `addedCount` is the number of examples the batch added.
+    ///
+    /// `added_count` is stated apart from `example_ids` because a request this
+    /// service IGNORED — a replay under a `clientToken` it already served — added
+    /// no example of its own and so hands back no id, while the count it reports
+    /// is still the one the batch that token carried added.
     pub fn add_examples_output(
         &self,
         example_ids: Vec<String>,
+        added_count: usize,
         now: SystemTime,
     ) -> AddDatasetExamplesOutput {
         AddDatasetExamplesOutput {
             dataset_arn: self.dataset_arn.clone(),
             dataset_id: self.dataset_id.clone(),
             status: self.status_at(now).to_string(),
-            added_count: i64::try_from(example_ids.len()).unwrap_or(i64::MAX),
+            added_count: i64::try_from(added_count).unwrap_or(i64::MAX),
             updated_at: timestamp(self.updated_at),
             example_ids,
         }

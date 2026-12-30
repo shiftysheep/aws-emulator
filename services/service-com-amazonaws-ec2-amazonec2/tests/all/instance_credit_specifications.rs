@@ -741,7 +741,9 @@ async fn a_request_asked_wrongly_is_refused() {
         (
             "a page size below the published minimum",
             vec![p("MaxResults", (MIN_MAX_RESULTS - 1).to_string())],
-            ec2::state::INVALID_MAX_RESULTS,
+            // This read answers EC2's generic invalid-request code for a page size below the
+            // smallest page it serves, not this service's own page-size code.
+            "InvalidRequest",
         ),
         (
             "a page size beside explicit instance ids",

@@ -394,6 +394,23 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // name with no space and no `Amazon` prefix, which is the dimension value the recorded
     // default-quota listing of `neptune-graph` carries on its rate rows.
     ("neptune-graph", "NeptuneGraph"),
+    // `AWS/Usage` publishes Amazon CloudWatch Network Monitor's probe counts under the
+    // feature's name with no spaces and no `Amazon CloudWatch` prefix, which is the dimension
+    // value the recorded default-quota listing of `networkmonitor` carries on its probe planes.
+    ("networkmonitor", "NetworkMonitor"),
+    // `AWS/Usage` publishes the Observability Access Manager's call counts under the feature's
+    // own three words, without the `Amazon CloudWatch` prefix the inventory registers the code
+    // under, which is the dimension value the recorded default-quota listing of `oam` carries.
+    ("oam", "Observability Access Manager"),
+    // The telemetry-ADMIN plane is listed under its own `ServiceCode`, while the series its
+    // rates are measured on are CloudWatch's: `AWS/Usage` publishes their call counts under the
+    // CloudWatch display name rather than under the plane's code, which is the dimension value
+    // the recorded default-quota listing of `observabilityadmin` carries on its metered row.
+    ("observabilityadmin", "CloudWatch"),
+    // The MEMORY plane of OpenSearch publishes its call counts under the plane's own two words,
+    // which is the dimension value the recorded default-quota listing of `osm` carries on its
+    // rate rows — not the name of the `es` code, under which OpenSearch Service is integrated.
+    ("osm", "OpenSearch Memory"),
     ("rds", "RDS"),
     // The RDS Data API's own call counts are published under the API's own display name
     // rather than under the service's, which is the dimension value the recorded

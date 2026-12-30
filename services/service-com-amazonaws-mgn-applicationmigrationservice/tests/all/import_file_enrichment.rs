@@ -10,9 +10,9 @@
 //! subnet of the ACCOUNT that address falls inside — Amazon EC2's answer, since subnets are
 //! EC2's resources — and, for an address no subnet covers, the remark that says so and points
 //! at the subnet-sizing rules. The job the call answers (HTTP 201) settles from `STARTED` to
-//! `SUCCEEDED` (or `SUCCEEDED_WITH_WARNINGS` when some row carries that remark, or `FAILED`
-//! when no enriched file was stored at all) and reports the target it wrote and the checksum
-//! of what it stored. `clientToken` is modelled `@idempotencyToken`, so a repeat carrying the
+//! `SUCCEEDED` (or `FAILED` when no enriched file was stored at all) and reports the target it
+//! wrote and the checksum of what it stored. `clientToken` is modelled `@idempotencyToken`, so
+//! a repeat carrying the
 //! same arguments answers the FIRST job and starts nothing, while a repeat carrying different
 //! arguments is refused `ConflictException`.
 //!
@@ -62,8 +62,17 @@ const START_PATH: &str = "/network-migration/StartImportFileEnrichment";
 const LIST_PATH: &str = "/network-migration/ListImportFileEnrichments";
 
 /// The header row the enriched file carries, as the service writes it.
-const ENRICHED_HEADER: &str = "\"mgn:server:user-provided-id\",\"mgn:launch:nic:0:private-ip\",\
-     \"launch:nic:0:remarks\",\"mgn:launch:nic:0:subnet-id\"";
+const ENRICHED_HEADER: &str = "\"mgn:server:user-provided-id\",\
+     \"mgn:launch:nic:0:private-ip:0\",\"launch:nic:0:remarks\",\
+     \"mgn:launch:nic:0:subnet-id\"";
+
+/// The heading the network import template publishes for the private address of a server's
+/// first launch network interface: the per-address spelling, indexed by the interface AND by
+/// the address.
+const SOURCE_PRIVATE_IP_HEADING: &str = "mgn:launch:nic:0:private-ip:0";
+
+/// The header row of a network import file naming a server and that address.
+const SOURCE_HEADER: &str = "mgn:server:user-provided-id,mgn:launch:nic:0:private-ip:0";
 
 /// One emulator with this service, the object store and Amazon EC2 on ONE shared engine — the
 /// services an import file enrichment reaches.
@@ -395,7 +404,7 @@ async fn every_server_row_carries_the_subnet_that_covers_its_private_address() {
         ),
         ("a row asking for no address", String::new(), String::new()),
     ];
-    let mut file = String::from("mgn:server:user-provided-id,mgn:launch:nic:0:private-ip\n");
+    let mut file = format!("{SOURCE_HEADER}\n");
     for (index, (_, address, _)) in cases.iter().enumerate() {
         file.push_str(&format!("server-{index},{address}\n"));
     }
@@ -405,8 +414,8 @@ async fn every_server_row_carries_the_subnet_that_covers_its_private_address() {
     let job = emulator.settled("the enrichment", &job_id).await;
     assert_eq!(
         job["status"].as_str(),
-        Some("SUCCEEDED_WITH_WARNINGS"),
-        "a file carrying a remark settles with warnings, got {job:?}"
+        Some("SUCCEEDED"),
+        "a job that stored its enriched file succeeded, whatever its rows report, got {job:?}"
     );
 
     let (status, headers, enriched) = emulator.object(TARGET_KEY).await;
@@ -511,6 +520,102 @@ fn fields_of_rows(enriched: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// RULE: the enriched file names the private address of a server's first launch network
+/// interface by the template's per-address heading (indexed by the interface AND by the
+/// address), carries through to each row the address that row's source column named — with
+/// the subnet-resolution finding for an address no subnet of the account covers — and
+/// terminates every record with a line feed, the finding's own line breaks staying inside its
+/// quoted field.
+///
+/// The rows span the spellings a source file names that column in — the template's own, the
+/// same without the namespace label, upper case, and the address index left off — each with
+/// an address of its own in a range the account has no subnet in.
+#[tokio::test]
+async fn the_enriched_file_names_the_per_address_column_and_ends_its_records_with_a_line_feed() {
+    // (the case, the heading the source file names the address column with, the address)
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "the template's own per-address spelling",
+            SOURCE_PRIVATE_IP_HEADING,
+            "192.0.2.30",
+        ),
+        (
+            "without the namespace label",
+            "launch:nic:0:private-ip:0",
+            "198.51.100.40",
+        ),
+        (
+            "upper case",
+            "MGN:LAUNCH:NIC:0:PRIVATE-IP:0",
+            "203.0.113.50",
+        ),
+        (
+            "the address index left off, which names the interface's first address",
+            "mgn:launch:nic:0:private-ip",
+            "192.0.2.77",
+        ),
+    ];
+    for (case, heading, address) in cases {
+        let emulator = Enrichment::new().await;
+        let server = format!("server-for-{address}");
+        emulator
+            .stage(
+                SOURCE_KEY,
+                &format!("mgn:server:user-provided-id,{heading}\n{server},{address}\n"),
+            )
+            .await;
+        let job_id = emulator.started(case, SOURCE_KEY, json!({})).await;
+
+        let (status, headers, served) = emulator.object(TARGET_KEY).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetObject of the enriched file expected 200, got {status} with \
+             {served:?}"
+        );
+        // The whole file, byte for byte: the per-address header row, the row carrying the
+        // address the source named and the finding for it, every record ended by a line feed.
+        let expected = format!(
+            "{ENRICHED_HEADER}\n\"{server}\",\"{address}\",\
+             \"Unable to find a subnet that matches the private IP {address}.\n\
+             Check your subnet CIDR reservations.\n\
+             For more information, see https://docs.aws.amazon.com/vpc/latest/userguide/\
+             subnet-sizing.html#subnet-sizing-ipv4.\n\",\"\"\n"
+        );
+        assert_eq!(
+            served, expected,
+            "case {case:?}: expected {expected:?}, got {served:?}"
+        );
+        assert!(
+            !served.contains('\r'),
+            "case {case:?}: records end with a line feed alone, got {served:?}"
+        );
+
+        // The checksum the store serves follows those bytes, so a client that hashes what it
+        // downloaded compares two equal strings.
+        let digest = {
+            use ::sha2::Digest as _;
+            ::aws_smithy_types::base64::encode(::sha2::Sha256::digest(served.as_bytes()).as_slice())
+        };
+        assert_eq!(
+            header(&headers, "x-amz-checksum-sha256"),
+            Some(digest.as_str()),
+            "case {case:?}: expected the SHA-256 of the served bytes, got {headers:?}"
+        );
+
+        let settled = emulator.settled(case, &job_id).await;
+        assert_eq!(
+            settled["checksum"]["hash"].as_str(),
+            Some(digest.as_str()),
+            "case {case:?}: the job reports the hash of what it stored, got {settled:?}"
+        );
+        assert_eq!(
+            settled["status"].as_str(),
+            Some("SUCCEEDED"),
+            "case {case:?}: a job that stored its enriched file succeeded, got {settled:?}"
+        );
+    }
+}
+
 /// RULE: the job reports the target it wrote the enriched file to and the checksum of the
 /// bytes the object store took, and it is running until the clock owes its settlement.
 #[tokio::test]
@@ -519,7 +624,7 @@ async fn the_job_reports_the_object_it_wrote_and_what_it_hashed() {
     emulator
         .stage(
             SOURCE_KEY,
-            "mgn:server:user-provided-id,mgn:launch:nic:0:private-ip\nweb-1,10.0.1.23\n",
+            &format!("{SOURCE_HEADER}\nweb-1,10.0.1.23\n"),
         )
         .await;
     let job_id = emulator.started("one server", SOURCE_KEY, json!({})).await;
@@ -590,7 +695,7 @@ async fn a_repeat_under_one_token_is_about_the_job_it_started() {
     emulator
         .stage(
             SOURCE_KEY,
-            "mgn:server:user-provided-id,mgn:launch:nic:0:private-ip\nweb-1,10.0.1.23\n",
+            &format!("{SOURCE_HEADER}\nweb-1,10.0.1.23\n"),
         )
         .await;
     let token = json!({"clientToken": "0a0b0c0d-0e0f-4a4b-8c8d-9e9f0a0b0c0d"});
@@ -650,7 +755,7 @@ async fn a_bucket_owned_by_another_account_is_refused_before_anything_is_read() 
     emulator
         .stage(
             SOURCE_KEY,
-            "mgn:server:user-provided-id,mgn:launch:nic:0:private-ip\nweb-1,10.0.1.23\n",
+            &format!("{SOURCE_HEADER}\nweb-1,10.0.1.23\n"),
         )
         .await;
     // (the case, the member the foreign owner is named in, the account it names)

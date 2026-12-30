@@ -489,10 +489,10 @@ struct Row {
 
 #[test]
 fn a_vended_sessions_web_identity_federation_is_audited_on_every_record() {
-    std::thread::Builder::new()
-        .name("cognito-vended-session-federation-audit".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "cognito-vended-session-federation-audit",
+        BOOT_STACK_SIZE,
+        || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -811,8 +811,6 @@ fn a_vended_sessions_web_identity_federation_is_audited_on_every_record() {
                 "case a plainly assumed session: no web identity federated it, so its record \
                  carries no such member, got {record}"
             );
-        })
-        .expect("spawn the vended-session federation audit thread")
-        .join()
-        .expect("a vended session's web identity federation must be audited");
+        },
+    );
 }

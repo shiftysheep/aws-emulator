@@ -258,6 +258,20 @@ tokio-rustls = "0.26"
 bson = "2"
 hmac = "0.12"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+# The SQL Server endpoint's suite drives a REAL, independent TDS client against the socket a
+# DB instance of those engines publishes, in ONE process: `tiberius` is the maintained
+# Tabular Data Stream client of this ecosystem, so what admits the login and reads the rows
+# back is a client written by somebody else rather than a second copy of this crate's own
+# protocol code. Only the protocol itself is needed — `tds73` is the version of the wire these
+# engines speak, `rustls` is the TLS this workspace already builds (the client runs the
+# handshake inside the protocol's own packets, as the server does) and `tokio` is the runtime
+# the suites run on — so no default feature of it is built (its default `tds80` would open the
+# connection with TLS on byte 0, which is not what an Amazon RDS endpoint is dialled with, and
+# `winauth` is a Windows credential provider).
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "tokio"] }
+# The adapter that hands a Tokio socket to that client, which reads and writes through the
+# `futures` traits.
+tokio-util = { version = "0.7", features = ["compat"] }
 # The RDS/S3 integration suite mounts Amazon S3 and IAM beside this service on one engine,
 # exactly as the assembled router mounts them, and reads the objects an export wrote back
 # through Amazon S3's OWN operations: `aws-sdk-s3` and `aws-sdk-iam` are those clients, over

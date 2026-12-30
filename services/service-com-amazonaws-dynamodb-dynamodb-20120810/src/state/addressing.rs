@@ -439,14 +439,15 @@ pub(super) const MIN_TABLE_ARN_LENGTH: usize = 1;
 /// form, and for one spelled as an ARN, which is read by its own fields rather than held to
 /// the form a bare name takes ([`resolve_table_name_framed`]).
 ///
-/// AT MOST ONE, which is the ONE violation a refusal counts for any member, so the answer is
-/// a single rule rather than a list of them: a name both below the form's floor and spelled
-/// with a character the expression excludes is reported by its LENGTH, in the order the form
-/// states its rules ([`table_name_rules`] — the length bounds, then the characters), exactly
-/// as the handler's own resolution of such a name reports it
-/// ([`NameFormReport::FirstRule`]). The name of NO characters is one such value — the
-/// expression admits one or more characters, so no empty value satisfies it — and it too is
-/// reported by the floor alone.
+/// EVERY rule the name broke, in the order the form states them ([`table_name_rules`] — the
+/// length bounds, then the characters): the form is the whole shape the value has to have, so
+/// a refusal that stated one of its rules would send the caller back for the other. A name
+/// both below the form's floor and spelled with a character the expression excludes therefore
+/// earns a clause for each, counted as the two findings they are — exactly as the handler's
+/// own resolution of such a name reports it
+/// ([`NameFormReport::EveryRuleInFormOrder`]). The name of NO characters is one such value:
+/// the expression admits one or more characters, so no empty value satisfies it, and such a
+/// name is reported by the floor AND by the expression.
 ///
 /// The bound the MODEL declares on such a member is wider than this form, because the member
 /// admits a table's ARN as well as its name (`smithy_query(query="shape",
@@ -456,9 +457,9 @@ pub(super) const MIN_TABLE_ARN_LENGTH: usize = 1;
 /// value the member ADMITS and that is not spelled as an ARN is a NAME, so the 255 characters a
 /// name may carry is a rule of it whether or not a handler ever reads it, and a request refused
 /// before one does states that rule beside the clauses of the other members it broke.
-pub fn submitted_table_name_rules(submitted: &str) -> Option<TableNameRule> {
+pub fn submitted_table_name_rules(submitted: &str) -> Vec<TableNameRule> {
     if submitted.starts_with(ARN_PREFIX) {
-        return None;
+        return Vec::new();
     }
     // A value past the MEMBER's own declared ceiling is outside the bound that member
     // declares, which is the bound the validating walk reports for it, so the form's
@@ -467,7 +468,8 @@ pub fn submitted_table_name_rules(submitted: &str) -> Option<TableNameRule> {
     let past_the_members_ceiling = submitted.chars().count() > MAX_TABLE_ARN_LENGTH;
     table_name_rules(submitted)
         .into_iter()
-        .find(|rule| !(past_the_members_ceiling && matches!(rule, TableNameRule::TooLong(_))))
+        .filter(|rule| !(past_the_members_ceiling && matches!(rule, TableNameRule::TooLong(_))))
+        .collect()
 }
 
 /// The requirement phrase an ARN addressing a REGION other than the one the request arrived

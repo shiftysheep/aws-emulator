@@ -231,11 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GenerateServiceLastAccessedDetailsErrorModeled::InvalidInputException(
                     InvalidInputException {
-                        message: Some(format!(
-                            "ARN {} is not valid: Arn must be the ARN of an IAM user, group, \
-                             role or managed policy",
-                            input.arn
-                        )),
+                        message: Some(crate::state::unsupported_report_entity_arn(&input.arn)),
                     },
                 )
                 .into(),
@@ -244,8 +240,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A well-formed ARN the account holds no such resource under "referenced a
         // resource entity that does not exist", and the resource this operation is
-        // addressed by is the ARN itself, so the refusal names that ARN.
-        if store.report_resource_policies(&input.arn).is_none() {
+        // addressed by is the ARN itself, so the refusal names that ARN. The same reading
+        // yields the policies the report is generated FROM, which is why it is taken once
+        // and kept below.
+        let Some(policies) = store.report_resource_policies(&input.arn) else {
             return Err(
                 GenerateServiceLastAccessedDetailsErrorModeled::NoSuchEntityException(
                     NoSuchEntityException {
@@ -254,7 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
-        }
+        };
 
         // "If you don't include this optional parameter, the operation generates service
         // data": the level of detail is resolved ONCE, here, and stored with the job, so
@@ -272,11 +270,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created.secs() + crate::state::ACCESS_REPORT_GENERATION_SECONDS,
         );
         let job_id = store.next_service_last_accessed_job_id();
+        // WHO asked for the report, and WHAT was in force when they asked: the job belongs to
+        // the principal that generated it, and the report it serves is the point-in-time
+        // artefact those documents make, so both are recorded with the job rather than read
+        // again at every read (`crate::state::ServiceLastAccessedJob`).
+        let principal = crate::state::authorization::caller_principal_arn(&store, ctx);
         store.service_last_accessed_reports.insert(
             job_id.clone(),
             crate::state::ServiceLastAccessedJob {
                 arn: input.arn,
                 granularity,
+                principal,
+                policies,
                 created,
                 completes,
             },

@@ -18,7 +18,8 @@
 //!
 //! [`super::programme_reports`] and [`super::accessibility_reports`] hold the keys whose
 //! published identity a record discloses in full or in part, each row spelling that identity
-//! out. This file holds the rest: a key and a version count, and nothing else. Leaving them
+//! out. This file holds the rest: a key, a version count, and whichever members of that
+//! entry a record states the published value of without naming the document. Leaving them
 //! out of the inventory is what a client reads as "no such report" — a well-formed 200 that
 //! never mentions the document, with no error to retry on and no `nextToken` leading to it —
 //! so the report is seeded, and what is not disclosed is marked rather than dressed up as
@@ -28,9 +29,20 @@
 //!
 //! * TRANSCRIBED, from the recorded key: the `ReportId`, and how many versions the record
 //!   reports under it (its `:<version>`). Both are the publisher's own statement.
+//! * TRANSCRIBED, from what the record states about that entry's own members: the acceptance
+//!   class and the category, where a record states them
+//!   ([`KeyedReport::requiring_click_through_acceptance`], [`KeyedReport::in_category`]).
+//!   A record states a member either by carrying its value or by reporting the value this
+//!   catalog served for it as disagreeing — which, for a member whose target is an enum of
+//!   exactly two values, fixes the published one as the other value. These are published
+//!   per DOCUMENT, not per class, so they are carried per row rather than fixed for the
+//!   file: a client filters the catalog by category and decides from the acceptance class
+//!   whether a download needs a click-through, so a row that reported the class's value over
+//!   a disclosed one would answer both questions wrongly.
 //! * STATED BY THE CATALOG, and marked as such on the members below: the title, the
-//!   description, the series, the category, the acceptance class and the instants the
-//!   versions cover. None of them is presented as the publisher's: the title NAMES the
+//!   description, the series, and the instants the
+//!   versions cover, plus the acceptance class and the category of a row whose record states
+//!   neither. None of them is presented as the publisher's: the title NAMES the
 //!   report id rather than claiming to be the document's own title, and the description SAYS
 //!   that the published text is not reproduced. A plausible compliance-document title
 //!   written over one of these keys would be worse than that — a client selecting a document
@@ -38,7 +50,8 @@
 //!   this class states what it knows instead of composing prose about a document it has not
 //!   read.
 //!
-//! A row graduates out of this file the moment a record discloses the identity behind its
+//! A row graduates out of this file the moment a record discloses the TITLE and the prose
+//! behind its
 //! key: it then moves to the class that publishes it, carrying the published values. A record
 //! that names only the CLASS an entry belongs to does not graduate it — [`super::programme_reports`]
 //! and [`super::accessibility_reports`] hold every row of a class to that class's published
@@ -53,8 +66,9 @@ use ::chrono::{DateTime, Months, TimeZone, Utc};
 /// [`super::Report::period_fraction`].
 use ::service_common::date_time_json::FractionalSeconds;
 
-/// One recorded catalog key: the report the published record names, and how many versions it
-/// names under it.
+/// One recorded catalog key: the report the published record names, how many versions it
+/// names under it, and the members of that entry the same record discloses the published
+/// value of.
 pub(super) struct KeyedReport {
     /// The `ReportId` the recorded ARN keys the entry by (`^report-[a-zA-Z0-9]{16}$`).
     pub(super) id: &'static str,
@@ -62,10 +76,27 @@ pub(super) struct KeyedReport {
     /// the newest published version, so the report publishes every version from 1 to it
     /// (`VersionAttribute` is `@range(min: 1)`).
     pub(super) published_versions: u32,
+    /// Which of `AcceptanceType`'s values the document is published under — whether a
+    /// downloader is shown the term governing it and accepts it by a click-through.
+    ///
+    /// PER ROW, because the value is published WITH the document rather than with the class
+    /// a row is seeded in: the class's stated value ([`KeyedReport::new`]) is what a row
+    /// whose record discloses nothing about it carries, and a row whose recorded entry
+    /// reports an acceptance disagreeing with that value carries the other one
+    /// ([`KeyedReport::requiring_click_through_acceptance`]) — the enum has exactly two
+    /// values, so a disagreement on it fixes the published one
+    /// (`smithy_query(query="shape",shape="AcceptanceType")`).
+    pub(super) acceptance_type: &'static str,
+    /// The `category` the document is published in, the same way: the class's stated
+    /// category unless a record discloses this entry's own
+    /// ([`KeyedReport::in_category`]).
+    pub(super) category: &'static str,
 }
 
 impl KeyedReport {
-    /// One key, read off one recorded ARN: the two facts such a key states and nothing else.
+    /// One key, read off one recorded ARN: the two facts such a key states, and the members
+    /// the class STATES for a key disclosing nothing else — the category and the acceptance
+    /// class most of the published catalog carries.
     ///
     /// A constructor rather than a struct literal per row, so the inventory below reads as the
     /// transcription it is — one line per recorded key — and a key is added to it by
@@ -74,24 +105,65 @@ impl KeyedReport {
         Self {
             id,
             published_versions,
+            // STATED BY THE CATALOG: the acceptance class and the category most of the
+            // published catalog carries, for a key whose record discloses neither. The two
+            // methods below are how a row that DOES disclose one carries the published value
+            // instead.
+            acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
+            category: CERTIFICATIONS_CATEGORY,
+        }
+    }
+
+    /// The same key, TRANSCRIBED as published under a term a downloader accepts by a
+    /// click-through: the recorded entry for it reports an `acceptanceType` that disagrees
+    /// with the class's stated `PASSTHROUGH`, and `AcceptanceType` is an enum of exactly two
+    /// values, so the published one is `EXPLICIT`.
+    ///
+    /// The value is REPORTED and gates nothing: `GetReport` requires the receipt of an
+    /// acceptance of every published report whatever it says
+    /// ([`super::ComAmazonawsArtifactArtifactState::download_authorised`]).
+    const fn requiring_click_through_acceptance(self) -> Self {
+        Self {
+            id: self.id,
+            published_versions: self.published_versions,
+            acceptance_type: ACCEPTANCE_TYPE_EXPLICIT,
+            category: self.category,
+        }
+    }
+
+    /// The same key, TRANSCRIBED as published in `category`: the recorded entry for it
+    /// carries that category, which is a published value of the document and not of the class
+    /// the row is seeded in.
+    const fn in_category(self, category: &'static str) -> Self {
+        Self {
+            id: self.id,
+            published_versions: self.published_versions,
+            acceptance_type: self.acceptance_type,
+            category,
         }
     }
 }
 
-/// The recorded catalog keys whose published identity no record has disclosed.
+/// The recorded catalog keys whose published PROSE no record has disclosed.
 ///
 /// Source: the `$.reports[arn="arn:aws:artifact:us-east-1::report/<id>:<version>"]` keys a
-/// replay of the recorded `ListReports` body reports as whole entries this catalog does not
-/// hold, quoted in the issue reports under `issues/` that name them. Each key is read for
-/// exactly two facts — the id, and the version count — because that is all such a key
-/// states. The rows differ along what the enumeration generalises over: how many versions a
-/// report publishes, from one to sixty-one, which is what decides the ARN its entry is keyed
-/// by and how long its own version listing is.
+/// replay of the recorded `ListReports` body reports, quoted in the issue reports under
+/// `issues/` that name them. A key is read for the two facts it states — the id, and the
+/// version count — and a row carries, beside them, every member of its entry the same replay
+/// discloses the published value of: a member the replay reports as DISAGREEING with what
+/// this catalog served is disclosed when the member's target fixes the alternative, which is
+/// the case for `acceptanceType` (an enum of two values, so a disagreement with the class's
+/// `PASSTHROUGH` fixes `EXPLICIT`), and a member whose published value a report quotes is
+/// transcribed outright. The rows differ along what the enumeration generalises over: how
+/// many versions a report publishes, from one to sixty-one, which is what decides the ARN its
+/// entry is keyed by and how long its own version listing is, and which of its published
+/// members a record has disclosed — neither, the acceptance class, or the acceptance class
+/// and the category together.
 ///
 /// Every key the recorded listing names and no other class of this catalog publishes is a row
 /// here: the inventory is the publisher's, so a key left out of it is an enumeration that
 /// answers 200 for a catalog it knows is short. A key graduates out of this table the moment a
-/// record discloses the published identity behind it — it then moves to the class that
+/// record discloses the published TITLE and prose behind it — it then moves to the class that
 /// publishes those values.
 pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-0nXRsThNM4eHtuyn", 4),
@@ -103,12 +175,14 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-24ZPZtKtq4lXM7xK", 1),
     KeyedReport::new("report-2CT7khLdHVukyFrr", 2),
     KeyedReport::new("report-2eb6Lw3okRxAr46L", 1),
-    KeyedReport::new("report-2qxiJVQcB8Y6i4h4", 13),
+    KeyedReport::new("report-2qxiJVQcB8Y6i4h4", 13)
+        .requiring_click_through_acceptance()
+        .in_category(ALIGNMENT_CATEGORY),
     KeyedReport::new("report-2yywphQJLJKFJbqK", 3),
     KeyedReport::new("report-3CyU4KfcUSoTTugQ", 2),
     KeyedReport::new("report-3GPLgTvoK6hNNlCM", 4),
-    KeyedReport::new("report-3LgCBR1UcBMJrgZQ", 2),
-    KeyedReport::new("report-3WVRBLePOhJq9Ps2", 3),
+    KeyedReport::new("report-3LgCBR1UcBMJrgZQ", 2).requiring_click_through_acceptance(),
+    KeyedReport::new("report-3WVRBLePOhJq9Ps2", 3).requiring_click_through_acceptance(),
     KeyedReport::new("report-3aNG2JkvUOoRMJke", 1),
     KeyedReport::new("report-3eT3e9E7lskzdfzg", 2),
     KeyedReport::new("report-3uXXAP052cP70xWZ", 2),
@@ -116,7 +190,7 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-44fCKoiTqg5ukTmG", 2),
     KeyedReport::new("report-4EOEHbrWabh3GXCc", 4),
     KeyedReport::new("report-4PqLatIiw2rzPQ4r", 2),
-    KeyedReport::new("report-4Ti2BohPRQ2orMGi", 9),
+    KeyedReport::new("report-4Ti2BohPRQ2orMGi", 9).requiring_click_through_acceptance(),
     KeyedReport::new("report-4ZWXj1ySRufvzpvZ", 2),
     KeyedReport::new("report-4bczfzeG1YlRAWWh", 2),
     KeyedReport::new("report-4lTPw8JiQNeAMNr6", 1),
@@ -126,8 +200,8 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-5WYmKFxO0e7UFeZf", 1),
     KeyedReport::new("report-6TPJASCatHU5f4Ee", 3),
     KeyedReport::new("report-6VGZEmNyEh5RtVkI", 1),
-    KeyedReport::new("report-6an5Mwl7c0aIcuMW", 2),
-    KeyedReport::new("report-6kppaB7Xqr53biLL", 16),
+    KeyedReport::new("report-6an5Mwl7c0aIcuMW", 2).requiring_click_through_acceptance(),
+    KeyedReport::new("report-6kppaB7Xqr53biLL", 16).requiring_click_through_acceptance(),
     KeyedReport::new("report-6lQxFXmgheGrxTyS", 2),
     KeyedReport::new("report-6xdplykjRJbHIgym", 1),
     KeyedReport::new("report-7CKH3Ut6fUqGOa5b", 1),
@@ -138,15 +212,14 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-89hNnK79CoCrDfPj", 3),
     KeyedReport::new("report-8LtTmJefCJN9jTPx", 1),
     KeyedReport::new("report-8UIPaR1wmWheUaKS", 2),
-    KeyedReport::new("report-8edLvaBFbvnQCR1L", 1),
     KeyedReport::new("report-8j2BiWbiRgJ8ko8V", 1),
     KeyedReport::new("report-8tMAlk91hsGoE95s", 2),
-    KeyedReport::new("report-9QgRYt2G9bMBZoCM", 5),
+    KeyedReport::new("report-9QgRYt2G9bMBZoCM", 5).requiring_click_through_acceptance(),
     KeyedReport::new("report-9RNhIQWolrSBhJxz", 23),
     KeyedReport::new("report-9ohI1VfLJP8UQQAt", 1),
     KeyedReport::new("report-9rOuhxSq0oC1FJho", 3),
     KeyedReport::new("report-A3jx4mv7vqyL3ocP", 1),
-    KeyedReport::new("report-AJT6BTPRtqzJZcI8", 3),
+    KeyedReport::new("report-AJT6BTPRtqzJZcI8", 3).requiring_click_through_acceptance(),
     KeyedReport::new("report-B4mFXVKnwRbIzvqy", 2),
     KeyedReport::new("report-BVAV6AAjv9T7d4ab", 4),
     KeyedReport::new("report-BX6Qx9htxRicefQJ", 2),
@@ -155,18 +228,18 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-CZRF1twa94yeXLbu", 2),
     KeyedReport::new("report-ClfCtG1RHbGJOXYi", 3),
     KeyedReport::new("report-CpMpZKkg0hZvBho8", 2),
-    KeyedReport::new("report-Cz5P9ecUeFN9nshB", 2),
+    KeyedReport::new("report-Cz5P9ecUeFN9nshB", 2).requiring_click_through_acceptance(),
     KeyedReport::new("report-DD1SyYGWGoJxCIQv", 1),
     KeyedReport::new("report-DG7RK1e6cHgUh0Ss", 2),
     KeyedReport::new("report-DHoJ12xBoTEJ8UAv", 3),
-    KeyedReport::new("report-Dp6XRFDdEkdWzThH", 2),
+    KeyedReport::new("report-Dp6XRFDdEkdWzThH", 2).requiring_click_through_acceptance(),
     KeyedReport::new("report-DqSUP2IRJj2cKe6w", 1),
     KeyedReport::new("report-DqaUidbAUEASpTan", 1),
     KeyedReport::new("report-EBdwoTy2hKP5yBsL", 1),
     KeyedReport::new("report-EDeEjVGX4MLA2dAZ", 1),
     KeyedReport::new("report-EF7AoY17ksDEe5Ig", 2),
     KeyedReport::new("report-EYlrJkQrqRbZFHs9", 1),
-    KeyedReport::new("report-EbeSHrwSFD35VSPj", 6),
+    KeyedReport::new("report-EbeSHrwSFD35VSPj", 6).requiring_click_through_acceptance(),
     KeyedReport::new("report-EbkRyg8ZrFKqELAE", 1),
     KeyedReport::new("report-Ee4EtE8iql0L2lvY", 1),
     KeyedReport::new("report-Ej5ZeunrMGbkLr44", 5),
@@ -180,21 +253,21 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-H54AWYvvCyD2eg3u", 5),
     KeyedReport::new("report-H7LJssDJFhd4CyDX", 1),
     KeyedReport::new("report-HDnyY89Xu5CWmbG1", 19),
-    KeyedReport::new("report-HGvDhm69Sixsb6i5", 7),
+    KeyedReport::new("report-HGvDhm69Sixsb6i5", 7).requiring_click_through_acceptance(),
     KeyedReport::new("report-HIIDfXs8KNQp29dd", 1),
     KeyedReport::new("report-HQCgRQx66KQ5cWZP", 2),
     KeyedReport::new("report-HWd27Vwo1kAuzBe9", 2),
     KeyedReport::new("report-HZw1r3Ecaki6VSJ3", 1),
     KeyedReport::new("report-HbTPKmdoXsXJHDub", 2),
     KeyedReport::new("report-IIj9QiLe6GaK4wVM", 1),
-    KeyedReport::new("report-J5ppzAs19et6dOR0", 5),
+    KeyedReport::new("report-J5ppzAs19et6dOR0", 5).requiring_click_through_acceptance(),
     KeyedReport::new("report-JIE5Y57zGd662kkX", 2),
     KeyedReport::new("report-JTBYALnB4EUTTl3l", 2),
-    KeyedReport::new("report-JUiEHe1YLyokvmOT", 7),
+    KeyedReport::new("report-JUiEHe1YLyokvmOT", 7).requiring_click_through_acceptance(),
     KeyedReport::new("report-K2mlT6jJvst0H25i", 2),
     KeyedReport::new("report-KI3Zsvr52MEXAVlz", 1),
     KeyedReport::new("report-KTqi76HDRY1fHhy6", 1),
-    KeyedReport::new("report-KWVJzcrPHzKJhwab", 7),
+    KeyedReport::new("report-KWVJzcrPHzKJhwab", 7).requiring_click_through_acceptance(),
     KeyedReport::new("report-Kf03HDbkLHLXcfA4", 2),
     KeyedReport::new("report-Ki98xlDeQ6UO5xPL", 2),
     KeyedReport::new("report-KtuQZIUoTnZq8MOi", 5),
@@ -207,9 +280,9 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-Lq21PTxTKoffz9dx", 1),
     KeyedReport::new("report-LqJU7iEXG3nJwhUz", 3),
     KeyedReport::new("report-MBGyvhVdl463zGof", 1),
-    KeyedReport::new("report-MRIuy1WmVmqjrux8", 2),
+    KeyedReport::new("report-MRIuy1WmVmqjrux8", 2).requiring_click_through_acceptance(),
     KeyedReport::new("report-MXvCagfD6qCK5pNM", 1),
-    KeyedReport::new("report-MdhLgcBQiscT8hml", 2),
+    KeyedReport::new("report-MdhLgcBQiscT8hml", 2).requiring_click_through_acceptance(),
     KeyedReport::new("report-MeHokp29POlUzMnK", 1),
     KeyedReport::new("report-MthAhY4cKE5QA8HX", 2),
     KeyedReport::new("report-N48y6n8tIBuRI8Ej", 1),
@@ -225,7 +298,7 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-OFftmmcKOnaBCVxb", 3),
     KeyedReport::new("report-Ob7TiHQQaUgYUB0H", 2),
     KeyedReport::new("report-OszIdbbOGw9P6tRD", 3),
-    KeyedReport::new("report-P4znPOcS3jytpZrX", 2),
+    KeyedReport::new("report-P4znPOcS3jytpZrX", 2).requiring_click_through_acceptance(),
     KeyedReport::new("report-P70QCzswAHRD2Jj8", 1),
     KeyedReport::new("report-PNCmhRXJDTe5l0na", 1),
     KeyedReport::new("report-PQ50Z4y13n1sj4s9", 1),
@@ -238,7 +311,7 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-QTrovNMeJT8Zlg0b", 2),
     KeyedReport::new("report-QjrDZyWBNdeRQc4f", 2),
     KeyedReport::new("report-Qkuzy9w83mWdvBdQ", 2),
-    KeyedReport::new("report-QsSAxv9WCa68SIyV", 12),
+    KeyedReport::new("report-QsSAxv9WCa68SIyV", 12).requiring_click_through_acceptance(),
     KeyedReport::new("report-RY5JIU5pTHNnvOje", 1),
     KeyedReport::new("report-Rc5aqCV2uF6KMfiX", 2),
     KeyedReport::new("report-RjDQnj7Q7S3NFknv", 2),
@@ -248,7 +321,7 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-S4E5EGfz4cX6aH7D", 1),
     KeyedReport::new("report-S7DWZKRNsZRr2XhM", 5),
     KeyedReport::new("report-SCV12VPg8gC1fEjW", 2),
-    KeyedReport::new("report-SKRnQ7WHSwhC3efI", 10),
+    KeyedReport::new("report-SKRnQ7WHSwhC3efI", 10).requiring_click_through_acceptance(),
     KeyedReport::new("report-SWA5kcRC9fnNZcSg", 2),
     KeyedReport::new("report-T4ECGzOigCheipJH", 2),
     KeyedReport::new("report-TBRRKNR4C1BYqnmT", 4),
@@ -257,7 +330,7 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-ThIlbrCitE0sFjof", 2),
     KeyedReport::new("report-TlGE8aucf2QFHn8k", 2),
     KeyedReport::new("report-TtBg0vUvRlVfQh7H", 3),
-    KeyedReport::new("report-TydM32Slo2Jj0FsW", 1),
+    KeyedReport::new("report-TydM32Slo2Jj0FsW", 1).requiring_click_through_acceptance(),
     KeyedReport::new("report-U1PowM2ecV8Zfzqr", 2),
     KeyedReport::new("report-U8hPICAumbq7a9u4", 3),
     KeyedReport::new("report-UKMojZFx3nADqRcA", 2),
@@ -267,16 +340,16 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-VSxyOnartQVOqW85", 4),
     KeyedReport::new("report-Vfr8Y45ouKtQdt1V", 3),
     KeyedReport::new("report-VlH1oWduNuG7ncL5", 3),
-    KeyedReport::new("report-VzFxwQ4ogqmEqb3W", 3),
+    KeyedReport::new("report-VzFxwQ4ogqmEqb3W", 3).requiring_click_through_acceptance(),
     KeyedReport::new("report-W3Ooqt5BJESdzbDL", 2),
     KeyedReport::new("report-W5B93hxouET9lzMw", 8),
     KeyedReport::new("report-WJRmOxo8GPEGkiZJ", 2),
-    KeyedReport::new("report-WS9XVhH5hrmfOtJS", 1),
+    KeyedReport::new("report-WS9XVhH5hrmfOtJS", 1).requiring_click_through_acceptance(),
     KeyedReport::new("report-WoflnbjUdczWV2lA", 2),
     KeyedReport::new("report-WpMe61lYrdTd0doV", 2),
     KeyedReport::new("report-WtNGJncJd5dJfots", 1),
     KeyedReport::new("report-XTDmcJKsXVA71RG8", 8),
-    KeyedReport::new("report-XTE5UzgaEMA0LjI3", 2),
+    KeyedReport::new("report-XTE5UzgaEMA0LjI3", 2).requiring_click_through_acceptance(),
     KeyedReport::new("report-XZHr3C8afZMRNzdZ", 2),
     KeyedReport::new("report-XmUk0xwijRcp70wr", 2),
     KeyedReport::new("report-YEEV1IRVnOBI1AMM", 1),
@@ -289,7 +362,7 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-Z7bOphnVM1r4jQTl", 1),
     KeyedReport::new("report-Z7s3iVXIVIOI1JEe", 3),
     KeyedReport::new("report-ZUNeHKqF0G8fRjwL", 2),
-    KeyedReport::new("report-ZZ9Qlzf0gWAWHWzD", 6),
+    KeyedReport::new("report-ZZ9Qlzf0gWAWHWzD", 6).requiring_click_through_acceptance(),
     KeyedReport::new("report-ZbRrnc3OiKd3FVHO", 2),
     KeyedReport::new("report-a0ZbPJTGOMtrezay", 16),
     KeyedReport::new("report-a6tS156TXTsXrGrO", 2),
@@ -307,10 +380,10 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-c47eIZCNC0FV1mUn", 2),
     KeyedReport::new("report-cHvmaq85alGukOmY", 2),
     KeyedReport::new("report-cJBUbCHDn2xqsdFX", 1),
-    KeyedReport::new("report-cLy1LmDP9oRbihcU", 2),
+    KeyedReport::new("report-cLy1LmDP9oRbihcU", 2).requiring_click_through_acceptance(),
     KeyedReport::new("report-cXAInZUUNiaQrHi3", 3),
     KeyedReport::new("report-cffbCyy2FKTkaVF5", 2),
-    KeyedReport::new("report-ch0pyOPuewNjmPUT", 7),
+    KeyedReport::new("report-ch0pyOPuewNjmPUT", 7).requiring_click_through_acceptance(),
     KeyedReport::new("report-chLp9VMjfQ72a76K", 2),
     KeyedReport::new("report-ciB6EKvuFl1nyjJ1", 3),
     KeyedReport::new("report-ciUunXV5IQ3z0nzu", 2),
@@ -321,19 +394,19 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-dOnbHSbqi1Wpco4F", 3),
     KeyedReport::new("report-dST6fl4NKBPmkCrx", 1),
     KeyedReport::new("report-dUtenFtM6pDO6Nkm", 1),
-    KeyedReport::new("report-dgOaKJIrRelnvZi6", 3),
+    KeyedReport::new("report-dgOaKJIrRelnvZi6", 3).requiring_click_through_acceptance(),
     KeyedReport::new("report-dnvDmaVUXFt5N4ZJ", 20),
     KeyedReport::new("report-dtu65Skvph7SOGMV", 15),
-    KeyedReport::new("report-dv7twXv4bDeclrTV", 14),
+    KeyedReport::new("report-dv7twXv4bDeclrTV", 14).requiring_click_through_acceptance(),
     KeyedReport::new("report-dy6YBt6IcR3Dp8bS", 2),
     KeyedReport::new("report-e0iuVnJbqV4xoUo5", 1),
     KeyedReport::new("report-e6IIVwXArAieqo1R", 4),
     KeyedReport::new("report-eIy4YWoJYS44gAf3", 2),
-    KeyedReport::new("report-eLdiFo07BpfbFcoF", 7),
-    KeyedReport::new("report-eYzT3bFdWL0cjypK", 4),
+    KeyedReport::new("report-eLdiFo07BpfbFcoF", 7).requiring_click_through_acceptance(),
+    KeyedReport::new("report-eYzT3bFdWL0cjypK", 4).requiring_click_through_acceptance(),
     KeyedReport::new("report-eZCJpd5Z7RyNC7ww", 2),
-    KeyedReport::new("report-ebEd6KxeRf8EqWWL", 1),
-    KeyedReport::new("report-edRfnZ0cm4xfP7vZ", 5),
+    KeyedReport::new("report-ebEd6KxeRf8EqWWL", 1).requiring_click_through_acceptance(),
+    KeyedReport::new("report-edRfnZ0cm4xfP7vZ", 5).requiring_click_through_acceptance(),
     KeyedReport::new("report-ef4hmg0zJwZJDi2w", 5),
     KeyedReport::new("report-evp1RHMtP7kWiyL9", 1),
     KeyedReport::new("report-eyxwI5MsHW5pBw0e", 3),
@@ -351,7 +424,7 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-gSP5hSyf4UVfY9ZG", 1),
     KeyedReport::new("report-gXkH7vPXbN3U1No2", 3),
     KeyedReport::new("report-gszYQeECtaIXtmyy", 2),
-    KeyedReport::new("report-h5fNSvlRyleMft3K", 13),
+    KeyedReport::new("report-h5fNSvlRyleMft3K", 13).requiring_click_through_acceptance(),
     KeyedReport::new("report-has7JrJVGDNSzPbH", 2),
     KeyedReport::new("report-hicO7wX1GjQpguhJ", 2),
     KeyedReport::new("report-hogbvRkN8Ctp7UD0", 2),
@@ -360,23 +433,23 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-iEn6LmqFJHTBUFQO", 2),
     KeyedReport::new("report-iJDVwy3MOW8H3l8t", 1),
     KeyedReport::new("report-iV304fa7ojz5Z7gO", 1),
-    KeyedReport::new("report-iaJlwLidh8G7FH1l", 5),
+    KeyedReport::new("report-iaJlwLidh8G7FH1l", 5).requiring_click_through_acceptance(),
     KeyedReport::new("report-iaXV1sJeCqyrCFW6", 2),
     KeyedReport::new("report-ig8j78ju8n2l2d3o", 16),
     KeyedReport::new("report-j0IQG0qI30ZZWbGE", 2),
     KeyedReport::new("report-j0njCWKzIkitsQH4", 2),
-    KeyedReport::new("report-j4aW4jFhIwjKYdJY", 1),
+    KeyedReport::new("report-j4aW4jFhIwjKYdJY", 1).requiring_click_through_acceptance(),
     KeyedReport::new("report-jCh7Eg7KBex9mjkd", 1),
     KeyedReport::new("report-jE6IF2pkPGlN2v2d", 3),
     KeyedReport::new("report-jKuc2m68IArKzq0t", 4),
     KeyedReport::new("report-jMbBltPB32I0CMCb", 2),
     KeyedReport::new("report-jP6wls2qHFheonvr", 2),
-    KeyedReport::new("report-jSxnAo3tUDNxKzdH", 3),
+    KeyedReport::new("report-jSxnAo3tUDNxKzdH", 3).requiring_click_through_acceptance(),
     KeyedReport::new("report-jWMOCMsgPKDuwUPz", 1),
     KeyedReport::new("report-ji0rGbHrPdVL4vjp", 1),
     KeyedReport::new("report-jrqsTcQxraZpWrYi", 2),
     KeyedReport::new("report-jxN7ZDUbzVt6KMrh", 2),
-    KeyedReport::new("report-kAP0NjviekruXzgl", 1),
+    KeyedReport::new("report-kAP0NjviekruXzgl", 1).requiring_click_through_acceptance(),
     KeyedReport::new("report-kOqYq4G23tSP0n6r", 8),
     KeyedReport::new("report-kXjtxMhAeiPyykZR", 2),
     KeyedReport::new("report-kXmFhY73ctDidFSw", 1),
@@ -387,12 +460,12 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-lmozjOdaizHOT94L", 2),
     KeyedReport::new("report-lmqxOlRdugJGbixe", 1),
     KeyedReport::new("report-ltS2629UQyndPYrl", 2),
-    KeyedReport::new("report-mS2tONnKyQGI1IEQ", 2),
+    KeyedReport::new("report-mS2tONnKyQGI1IEQ", 2).requiring_click_through_acceptance(),
     KeyedReport::new("report-mWujhqAOVVVzc4wh", 3),
-    KeyedReport::new("report-mu1k0RToQyZW1lYQ", 10),
+    KeyedReport::new("report-mu1k0RToQyZW1lYQ", 10).requiring_click_through_acceptance(),
     KeyedReport::new("report-mzgi7ShXDDs84cGv", 2),
     KeyedReport::new("report-n0igy4PijhPKnsIF", 22),
-    KeyedReport::new("report-n3ZlzplAztH4qEFe", 7),
+    KeyedReport::new("report-n3ZlzplAztH4qEFe", 7).requiring_click_through_acceptance(),
     KeyedReport::new("report-n6NbQLqKfiylKXEs", 1),
     KeyedReport::new("report-nJT0Z2WinD3RjVSx", 3),
     KeyedReport::new("report-nM059OeyEiopTrYI", 2),
@@ -413,11 +486,11 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-pMuIoxgVQUTXLcGa", 31),
     KeyedReport::new("report-ph0cHJ4iwVA7T85N", 2),
     KeyedReport::new("report-pq2I8OA5RgrnaQkZ", 3),
-    KeyedReport::new("report-pwbZf2sc9XK0z0qE", 2),
+    KeyedReport::new("report-pwbZf2sc9XK0z0qE", 2).requiring_click_through_acceptance(),
     KeyedReport::new("report-pxnobLX5ReD3dQcR", 1),
     KeyedReport::new("report-qMaSmeX6tU9KQazK", 2),
     KeyedReport::new("report-qepmWWhWrw1X97PF", 3),
-    KeyedReport::new("report-qiAAqaGiwmthtqrj", 7),
+    KeyedReport::new("report-qiAAqaGiwmthtqrj", 7).requiring_click_through_acceptance(),
     KeyedReport::new("report-qixceEBYcpYqTCDM", 6),
     KeyedReport::new("report-qrgIcVpyheC5OcAs", 1),
     KeyedReport::new("report-qvOkjsXFQGG1qjU8", 2),
@@ -432,9 +505,9 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-tLlIyjyC6gj9G8WO", 7),
     KeyedReport::new("report-tLlazxXSKkYGcjfr", 1),
     KeyedReport::new("report-tM4OILzSqSvXmk06", 3),
-    KeyedReport::new("report-tNs9IIrc6Quo61yh", 9),
+    KeyedReport::new("report-tNs9IIrc6Quo61yh", 9).requiring_click_through_acceptance(),
     KeyedReport::new("report-tQN2Z2hlb3pFUHXb", 6),
-    KeyedReport::new("report-tauPTaW6WL8GJVpe", 1),
+    KeyedReport::new("report-tauPTaW6WL8GJVpe", 1).requiring_click_through_acceptance(),
     KeyedReport::new("report-tbDAQKWwlqkR5FSH", 2),
     KeyedReport::new("report-tkDkkennACJyo947", 2),
     KeyedReport::new("report-tkZCYZo2EFRvN4CQ", 2),
@@ -457,7 +530,7 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-vAguRu6AEdVKkSIk", 1),
     KeyedReport::new("report-vByqiLBXq4SVZ8ka", 2),
     KeyedReport::new("report-vStMy6lNdLhFpIQP", 1),
-    KeyedReport::new("report-vWopFcAfHagL7JeS", 2),
+    KeyedReport::new("report-vWopFcAfHagL7JeS", 2).requiring_click_through_acceptance(),
     KeyedReport::new("report-vZ3odsbqWC8qmaHo", 13),
     KeyedReport::new("report-vgfbgyx4XYCEhanh", 15),
     KeyedReport::new("report-vsFjS1j7sKj9Laad", 15),
@@ -476,12 +549,12 @@ pub(super) const KEYED: &[KeyedReport] = &[
     KeyedReport::new("report-yIOqFlLpFxE5im0M", 1),
     KeyedReport::new("report-yKLSWTooYgxo02rF", 2),
     KeyedReport::new("report-yLlybNTKIYnku6KT", 1),
-    KeyedReport::new("report-yO6Kzy3KtcJ0I7fr", 2),
+    KeyedReport::new("report-yO6Kzy3KtcJ0I7fr", 2).requiring_click_through_acceptance(),
     KeyedReport::new("report-yZz0ZTvWGSn0WlX2", 3),
     KeyedReport::new("report-yfCv2903JMsRkyEi", 2),
     KeyedReport::new("report-zFn3ydDJOyL8kJ96", 1),
     KeyedReport::new("report-zPO5YApHRAVa3Rwl", 1),
-    KeyedReport::new("report-zwmfu2DoodFPZ4bY", 5),
+    KeyedReport::new("report-zwmfu2DoodFPZ4bY", 5).requiring_click_through_acceptance(),
 ];
 
 /// The series this class reports: the catalog's own label, not a publication series read off
@@ -540,14 +613,15 @@ fn keyed_row(key: &KeyedReport) -> Report {
         name: &name,
         description: KEYED_DESCRIPTION,
         series: KEYED_SERIES,
-        // STATED BY THE CATALOG: the category most of the published catalog carries.
-        category: CERTIFICATIONS_CATEGORY,
-        // STATED BY THE CATALOG: the acceptance class most of the published catalog carries
-        // — the document is reported as one no click-through acceptance is asked for. It
+        // The category the record for this key discloses, or the one the class states for a
+        // key whose record discloses none — see [`KeyedReport::category`].
+        category: key.category,
+        // The acceptance class the record for this key fixes, or the one the class states
+        // for a key whose record discloses none — see [`KeyedReport::acceptance_type`]. It
         // gates nothing either way: `GetReport` requires the receipt of an acceptance of
         // every published report whatever this says
         // ([`super::ComAmazonawsArtifactArtifactState::download_authorised`]).
-        acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
+        acceptance_type: key.acceptance_type,
         document_object: &document_object,
         term_object: &term_object,
         // STATED BY THE CATALOG: no period text is disclosed for these keys, so the width is
@@ -647,6 +721,150 @@ mod tests {
                     pair[1].period_start
                 );
             }
+        }
+    }
+
+    /// The keys whose recorded entry STATES that its document is published under a term a
+    /// downloader accepts by a click-through.
+    ///
+    /// Source: the `$.reports[arn="arn:aws:artifact:us-east-1::report/<id>:<version>"]
+    /// .acceptanceType` divergence keys a replay of the recorded `ListReports` body reports,
+    /// quoted in the issue reports under `issues/` that name them. Such a key says the
+    /// recorded entry's acceptance disagrees with the `PASSTHROUGH` this class states, and
+    /// `AcceptanceType` has exactly two values
+    /// (`smithy_query(query="shape",shape="AcceptanceType")`), so the published value is
+    /// `EXPLICIT`.
+    ///
+    /// Transcribed here independently of [`KEYED`], so a row that loses the acceptance class
+    /// its record states — or one that claims a class no record states — fails this test
+    /// rather than serving the class's value again. The ids span what the rule generalises
+    /// over: publication runs from a single version to sixteen.
+    const STATED_CLICK_THROUGH: &[&str] = &[
+        "report-2qxiJVQcB8Y6i4h4",
+        "report-3LgCBR1UcBMJrgZQ",
+        "report-3WVRBLePOhJq9Ps2",
+        "report-4Ti2BohPRQ2orMGi",
+        "report-6an5Mwl7c0aIcuMW",
+        "report-6kppaB7Xqr53biLL",
+        "report-9QgRYt2G9bMBZoCM",
+        "report-AJT6BTPRtqzJZcI8",
+        "report-Cz5P9ecUeFN9nshB",
+        "report-Dp6XRFDdEkdWzThH",
+        "report-EbeSHrwSFD35VSPj",
+        "report-HGvDhm69Sixsb6i5",
+        "report-J5ppzAs19et6dOR0",
+        "report-JUiEHe1YLyokvmOT",
+        "report-KWVJzcrPHzKJhwab",
+        "report-MRIuy1WmVmqjrux8",
+        "report-MdhLgcBQiscT8hml",
+        "report-P4znPOcS3jytpZrX",
+        "report-QsSAxv9WCa68SIyV",
+        "report-SKRnQ7WHSwhC3efI",
+        "report-TydM32Slo2Jj0FsW",
+        "report-VzFxwQ4ogqmEqb3W",
+        "report-WS9XVhH5hrmfOtJS",
+        "report-XTE5UzgaEMA0LjI3",
+        "report-ZZ9Qlzf0gWAWHWzD",
+        "report-cLy1LmDP9oRbihcU",
+        "report-ch0pyOPuewNjmPUT",
+        "report-dgOaKJIrRelnvZi6",
+        "report-dv7twXv4bDeclrTV",
+        "report-eLdiFo07BpfbFcoF",
+        "report-eYzT3bFdWL0cjypK",
+        "report-ebEd6KxeRf8EqWWL",
+        "report-edRfnZ0cm4xfP7vZ",
+        "report-h5fNSvlRyleMft3K",
+        "report-iaJlwLidh8G7FH1l",
+        "report-j4aW4jFhIwjKYdJY",
+        "report-jSxnAo3tUDNxKzdH",
+        "report-kAP0NjviekruXzgl",
+        "report-mS2tONnKyQGI1IEQ",
+        "report-mu1k0RToQyZW1lYQ",
+        "report-n3ZlzplAztH4qEFe",
+        "report-pwbZf2sc9XK0z0qE",
+        "report-qiAAqaGiwmthtqrj",
+        "report-tNs9IIrc6Quo61yh",
+        "report-tauPTaW6WL8GJVpe",
+        "report-vWopFcAfHagL7JeS",
+        "report-yO6Kzy3KtcJ0I7fr",
+        "report-zwmfu2DoodFPZ4bY",
+    ];
+
+    /// The keys whose recorded entry states the `category` its document is published in,
+    /// quoted from the issue report that names it. `category` targets
+    /// `ShortStringAttribute`, not an enum, so such a value is transcribed where a report
+    /// quotes it and nowhere else — a reported divergence alone says only that the published
+    /// category is some other text.
+    const STATED_CATEGORY: &[(&str, &str)] = &[("report-2qxiJVQcB8Y6i4h4", ALIGNMENT_CATEGORY)];
+
+    /// RULE: every member of a catalog entry is the value the published record states for
+    /// THAT document, so a key whose record states its acceptance class or its category
+    /// carries that value and a key whose record states neither carries the one this class
+    /// states for such a key — never the other way round.
+    #[test]
+    fn a_keyed_row_carries_the_members_its_own_record_states() {
+        for id in STATED_CLICK_THROUGH.iter().chain(
+            STATED_CATEGORY
+                .iter()
+                .map(|(id, _)| id),
+        ) {
+            assert!(
+                KEYED.iter().any(|key| key.id == *id),
+                "case {id:?}: the recorded key must be a row of this class for its stated \
+                 members to be served"
+            );
+        }
+
+        for key in KEYED {
+            let case = key.id;
+            let acceptance_type = if STATED_CLICK_THROUGH.contains(&key.id) {
+                ACCEPTANCE_TYPE_EXPLICIT
+            } else {
+                ACCEPTANCE_TYPE_PASSTHROUGH
+            };
+            let category = STATED_CATEGORY
+                .iter()
+                .find(|(id, _)| *id == key.id)
+                .map_or(CERTIFICATIONS_CATEGORY, |(_, category)| *category);
+            assert_eq!(
+                key.acceptance_type, acceptance_type,
+                "case {case:?}: acceptanceType is the value the record states for this \
+                 document, expected {acceptance_type:?}, got {:?}",
+                key.acceptance_type
+            );
+            assert_eq!(
+                key.category, category,
+                "case {case:?}: category is the value the record states for this document, \
+                 expected {category:?}, got {:?}",
+                key.category
+            );
+            assert!(
+                !key.category.is_empty() && key.category.chars().count() <= 256,
+                "case {case:?}: category targets ShortStringAttribute (@length 1..256), got \
+                 {:?}",
+                key.category
+            );
+        }
+    }
+
+    /// RULE, over the materialised rows: what the class holds per row is what the store holds
+    /// for that report, so the projections read the stated value rather than a constant of
+    /// the class.
+    #[test]
+    fn the_stored_record_of_a_keyed_row_holds_the_members_its_record_states() {
+        for key in KEYED {
+            let case = key.id;
+            let report = keyed_row(key);
+            assert_eq!(
+                report.acceptance_type, key.acceptance_type,
+                "case {case:?}: the stored record holds this row's acceptance class, got {:?}",
+                report.acceptance_type
+            );
+            assert_eq!(
+                report.category, key.category,
+                "case {case:?}: the stored record holds this row's category, got {:?}",
+                report.category
+            );
         }
     }
 

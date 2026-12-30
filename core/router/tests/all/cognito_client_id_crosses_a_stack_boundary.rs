@@ -298,10 +298,7 @@ Outputs:
 /// the importing stack built on it completes and federates exactly those clients.
 #[test]
 fn an_app_clients_minted_id_is_what_an_importing_stack_federates() {
-    std::thread::Builder::new()
-        .name("cognito-client-id-across-stacks".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("cognito-client-id-across-stacks", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -317,10 +314,7 @@ fn an_app_clients_minted_id_is_what_an_importing_stack_federates() {
             for row in ROWS {
                 drive(&wire, row);
             }
-        })
-        .expect("spawn the cross-stack client-id thread")
-        .join()
-        .expect("an app client's minted id must be what an importing stack federates");
+    });
 }
 
 /// One row, from the producing deploy to what the consuming stack's identity pool holds.

@@ -473,8 +473,16 @@ pub fn trajectory_not_found_message(trajectory_id: &str) -> String {
 /// Per-service state for com-amazonaws-sagemakerjobruntime-agenticrftruntimeservice. A handler reaches it through [`service_state`].
 #[derive(Debug)]
 pub struct ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
-    /// Every trajectory this emulator has served a turn for, keyed by
-    /// `(JobArn, TrajectoryId)`.
+    /// Every trajectory this store holds, keyed by the JOB a call's `JobArn` resolves to
+    /// together with the `TrajectoryId` that call carries ([`trajectory_key`]) — NOT by the
+    /// ARN string a request spelled the job with, so the turns of one rollout stay in ONE
+    /// record however its calls address the job.
+    ///
+    /// Both creators this store admits ([`Self::admits_trajectory`]) put a record here: a
+    /// sampling call capturing a rollout's first turn ([`Self::append_turn`]), and the
+    /// `CompleteRollout` that marks a rollout FAILED, which establishes the record — and
+    /// its terminal status — of a rollout no turn was ever served for
+    /// ([`MissingTrajectory::for_seal`]).
     pub trajectories: HashMap<TrajectoryKey, Trajectory>,
     /// How many payload bytes every captured turn of this store retains, summed over
     /// both the request and the response body of each turn.
@@ -2338,6 +2346,123 @@ mod tests {
                 !trajectory.status.admits(status.lifecycle_status()),
                 "case {case:?}: expected a sealed trajectory to admit no further seal, got \
                  {trajectory:?}"
+            );
+        }
+    }
+
+    /// RULE: what this store holds is what its own census says — every record is held under
+    /// the JOB identity a call's `JobArn` resolves to together with the request's trajectory
+    /// id, never under the ARN string a call spelled, and BOTH creators of a record put one
+    /// there: the sampling call that captures a rollout's first turn, and the
+    /// `CompleteRollout` marking a rollout FAILED, which establishes a record holding no
+    /// turn at all.
+    ///
+    /// Both writers are exercised against ONE store per row, so the rows vary what the
+    /// keying rule generalises over (the account an ARN was addressed through, the job
+    /// category, and the job name and its length) for both of them at once.
+    #[test]
+    fn both_creators_of_a_record_key_this_store_by_the_job_identity() {
+        for Row {
+            case,
+            first,
+            later,
+            same_job,
+        } in rows()
+        {
+            let engine = mounted();
+            let state = service_state(&engine).expect("the engine holds this service's store");
+            // A sampling call routes its turn to the job, so the control plane's create is
+            // what lets the first writer reach the store at all.
+            let identity = job_identity(&first);
+            let (category, name) = identity
+                .split_once('/')
+                .expect("a job ARN's resource path is <category>/<name>");
+            register_job(&engine, category, name, &first);
+
+            let headers = ::http::HeaderMap::new();
+            serve_sampling_turn(
+                &engine,
+                &state,
+                DEFAULT_REGION,
+                &TurnRequest {
+                    job_arn: &first,
+                    trajectory_id: "traj-sampled",
+                    request_body: br#"{"messages":[{"role":"user","content":"go"}]}"#,
+                    headers: &headers,
+                    streamed: false,
+                    at: SystemTime::now(),
+                },
+                |_index| Ok((b"{}".to_vec(), "application/json".to_string())),
+            )
+            .unwrap_or_else(|refusal| {
+                panic!(
+                    "case {case:?}: expected the first turn to be captured, got {:?}",
+                    refusal.into_message()
+                )
+            });
+
+            // The second writer: a rollout marked FAILED, for a pair nothing sampled.
+            serve_rollout_trajectory(
+                &state,
+                DEFAULT_REGION,
+                &later,
+                "traj-sealed",
+                MissingTrajectory::Create,
+                // This row invents no check about the request's own values.
+                || None,
+                |trajectory, now| {
+                    trajectory.status = TrajectoryStatus::Failed;
+                    trajectory.completion_status = Some(CompletionStatus::Failed);
+                    trajectory.updated_at = now;
+                },
+            )
+            .unwrap_or_else(|refusal| {
+                panic!(
+                    "case {case:?}: expected the failed mark to establish a record, got {:?}",
+                    refusal.into_message()
+                )
+            });
+
+            let guard = state.lock();
+            let mut keys: Vec<super::TrajectoryKey> = guard.trajectories.keys().cloned().collect();
+            keys.sort();
+            let mut expected = vec![
+                trajectory_key(&first, "traj-sampled"),
+                trajectory_key(&later, "traj-sealed"),
+            ];
+            expected.sort();
+            assert_eq!(
+                keys, expected,
+                "case {case:?}: expected the two records to be held under the job identities \
+                 {expected:?}, got {keys:?}"
+            );
+
+            let sampled_turns = guard
+                .trajectory(&first, "traj-sampled")
+                .map(|trajectory| trajectory.turns.len());
+            assert_eq!(
+                sampled_turns,
+                Some(1),
+                "case {case:?}: expected the captured turn's record to hold one turn, got \
+                 {sampled_turns:?}"
+            );
+            let sealed_turns = guard
+                .trajectory(&later, "traj-sealed")
+                .map(|trajectory| trajectory.turns.len());
+            assert_eq!(
+                sealed_turns,
+                Some(0),
+                "case {case:?}: expected the failed mark's record to hold no turn, got \
+                 {sealed_turns:?}"
+            );
+
+            // The key is the identity and not the spelling: the sealed record is reachable
+            // through the OTHER spelling exactly when the two spellings name one job.
+            let reached = guard.trajectory(&first, "traj-sealed").is_some();
+            assert_eq!(
+                reached, same_job,
+                "case {case:?}: expected the spelling {first:?} to reach the record established \
+                 under {later:?} ({same_job}), got {reached}"
             );
         }
     }

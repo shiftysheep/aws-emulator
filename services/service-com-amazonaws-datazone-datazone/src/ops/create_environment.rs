@@ -228,35 +228,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ENVIRONMENT_STATUS_CREATING, MAX_ENVIRONMENTS_PER_DOMAIN,
         };
 
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            CreateEnvironmentErrorModeled::InternalServerException(InternalServerException {
-                message: "the DataZone store is unavailable".to_string(),
-            })
-        })?;
-        // WHO is calling, resolved before this service's own store is locked: that answer
-        // lives in the token service's and IAM's stores.
-        let acting_identity = acting_identity_arn(&*self.engine, ctx);
-        let mut store = state.lock();
-        let now = now_ms();
-        store.settle_clock(now);
-
-        // Authorization comes FIRST, ahead of every check this handler makes of the request's
-        // own body: a DataZone permission is held on a domain, so a caller holds none on an
-        // identifier this store serves no domain for, and the request is denied before
-        // anything about the body is examined rather than reported as a miss.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(CreateEnvironmentErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
-        }
-
         // The members this request carries as unconstrained `String`s that every report of
         // the environment carries as CONSTRAINED shapes: the request boundary checks nothing
         // about them, so the shapes' own constraints are applied here and a value no answer
-        // could report is refused as the bad input it is rather than stored. Each refusal is
+        // could report is refused as the bad input it is rather than stored. A constraint the
+        // MODEL declares is a property of the request's SHAPE alone, so it is settled where
+        // the boundary settles the ones it CAN check — before the caller's permission in the
+        // named domain and before any resource is resolved. Each refusal is
         // worded by the one module that words every constraint refusal of this service
         // (`crate::service::validation_message`), so a refusal the handler makes for a shape
         // the boundary cannot check reads exactly as one the boundary makes itself: the
@@ -335,6 +313,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into(),
             );
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateEnvironmentErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes next, ahead of every check this handler makes of the request's
+        // own MEANING: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything is looked up rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CreateEnvironmentErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
         }
 
         // A member a request sent EMPTY names no resource at all, so it is read the way an

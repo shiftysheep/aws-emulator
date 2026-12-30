@@ -134,6 +134,16 @@ const PUBLISHED: &[(&str, &str)] = &[
         ACCESSIBILITY_DESCRIPTION,
     ),
     (
+        // TRANSCRIBED from the recorded catalog entry keyed
+        // `…/report/report-8edLvaBFbvnQCR1L:1`, which names this report as an Accessibility
+        // Conformance Report of this class, titled for the product it reports on, and
+        // discloses the period its one published version covers. The description quoted for
+        // that entry is this class's published text with the ordinary space on either side of
+        // the template's name, where the no-break-spaced entry below carries U+00A0 there.
+        "report-8edLvaBFbvnQCR1L",
+        ACCESSIBILITY_DESCRIPTION,
+    ),
+    (
         "report-G1t3WuRDBH148xiD",
         ACCESSIBILITY_DESCRIPTION_NO_BREAK,
     ),
@@ -253,13 +263,6 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("report-89hNnK79CoCrDfPj", KEYED_DESCRIPTION),
     ("report-8LtTmJefCJN9jTPx", KEYED_DESCRIPTION),
     ("report-8UIPaR1wmWheUaKS", KEYED_DESCRIPTION),
-    // `report-8edLvaBFbvnQCR1L` is keyed as an Accessibility Conformance Report by the
-    // recording, which names neither the product it reports on nor its period text, so it
-    // carries this class's text rather than the accessibility class's: that class's title
-    // spells the product evaluated and its versions cover the batch it was published in, and a
-    // key that discloses neither can satisfy neither without a title and a window the
-    // publisher never stated (`report_projection.rs` holds every row of that class to both).
-    ("report-8edLvaBFbvnQCR1L", KEYED_DESCRIPTION),
     ("report-8j2BiWbiRgJ8ko8V", KEYED_DESCRIPTION),
     ("report-8tMAlk91hsGoE95s", KEYED_DESCRIPTION),
     ("report-9QgRYt2G9bMBZoCM", KEYED_DESCRIPTION),

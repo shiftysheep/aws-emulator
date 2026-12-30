@@ -44,6 +44,19 @@
 //! valid"): neither has a variable part, because what each one refuses is the function being
 //! durable at all rather than any value the request carries, so nothing of the request is
 //! quoted into either.
+//!
+//! # A durable function is not invoked through `InvokeAsync`
+//!
+//! `InvokeAsync` is the `@deprecated` entry point whose own documentation says "for
+//! asynchronous function invocation, use `Invoke`"
+//! (`smithy_query(query="operation",operation="InvokeAsync")`), and it carries nothing a
+//! durable invocation is made with: no `InvocationType`, no `DurableExecutionName` to name the
+//! execution it would start, and no header for the `DurableExecutionArn` the start answers. So
+//! a durable function does not support being invoked that way at all, which is the modelled
+//! `ModeNotSupportedException` (400, "the Lambda function doesn't support the invocation mode
+//! requested") rather than a parameter's fault
+//! ([`durable_invoke_async_refusal`]). An invocation Lambda refuses queues nothing and starts
+//! no execution.
 
 use super::*;
 
@@ -63,6 +76,38 @@ pub const DURABLE_CONFIG_NOT_ADDABLE_MESSAGE: &str =
 /// Fixed text throughout, as AWS words this refusal.
 pub const DURABLE_DESTINATION_UNSUPPORTED_MESSAGE: &str =
     "You cannot add a destination configuration for a durable function.";
+
+/// The sentence a durable function invoked through the deprecated `InvokeAsync` entry point is
+/// refused with: AWS's own fixed text for this error class, which the modelled exception's own
+/// documentation states — `smithy_query(query="shape",shape="ModeNotSupportedException")`: "The
+/// Lambda function doesn't support the invocation mode requested." It carries nothing of the
+/// request, because what it refuses is the function being durable at all rather than any value
+/// the request names, and it names no operation, because the sentence is the class's.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.invoke-async-of-durable-function-rejected`, where the call is REFUSED rather than
+/// answered the deprecated operation's own `202`. The recording's own assertion does not
+/// disclose the sentence it expects, so the text here is the model's.
+pub const DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE: &str =
+    "The Lambda function doesn't support the invocation mode requested.";
+
+/// The refusal an `InvokeAsync` owes for the function it addresses, and `None` when the
+/// invocation may be queued.
+///
+/// `durable_config` is the durable configuration of the version the invocation RESOLVED: a
+/// durable function is invoked through `Invoke`, which carries the members a durable invocation
+/// is made with and answers the handle the execution is addressed by, so the deprecated entry
+/// point supports no invocation of one at all
+/// ([`DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE`]). Every other function takes the event as it
+/// always did.
+///
+/// A READ of the configuration: it decides, and changes nothing.
+#[must_use]
+pub fn durable_invoke_async_refusal(durable_config: Option<&DurableConfig>) -> Option<String> {
+    durable_config
+        .is_some()
+        .then(|| DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE.to_string())
+}
 
 /// The refusal an update owes for the `DurableConfig` it carries, and `None` when the update
 /// may be applied.
@@ -270,6 +315,44 @@ mod tests {
                     stated.as_deref(),
                     Some(DURABLE_DESTINATION_UNSUPPORTED_MESSAGE),
                     "case {case:?}: expected AWS's own sentence, got {stated:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the deprecated `InvokeAsync` entry point supports no invocation of a durable
+    /// function, and every other function's event is queued through it as before.
+    ///
+    /// The rows differ along what the rule generalises over: whether the resolved version is
+    /// durable, and which members its durable configuration carries.
+    #[test]
+    fn a_durable_function_is_not_invoked_through_the_deprecated_entry_point() {
+        // (case, the durable configuration of the resolved version, whether it is refused)
+        let rows: &[(&str, Option<DurableConfig>, bool)] = &[
+            (
+                "a durable function with a retention period",
+                Some(durable(Some(30))),
+                true,
+            ),
+            (
+                "a durable function whose configuration carries nothing",
+                Some(DurableConfig::default()),
+                true,
+            ),
+            ("a function that is not durable", None, false),
+        ];
+        for (case, durable_config, refused) in rows {
+            let stated = durable_invoke_async_refusal(durable_config.as_ref());
+            assert_eq!(
+                stated.is_some(),
+                *refused,
+                "case {case:?}: expected refused {refused}, got {stated:?}"
+            );
+            if *refused {
+                assert_eq!(
+                    stated.as_deref(),
+                    Some(DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE),
+                    "case {case:?}: expected the service's own sentence, got {stated:?}"
                 );
             }
         }

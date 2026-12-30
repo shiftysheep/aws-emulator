@@ -277,9 +277,8 @@ pub struct Product {
     /// owns it, for the same reason a product page does: its id and ARN are scoped to
     /// that product, and deleting the product takes its API pages with it.
     ///
-    /// `CreateProductApiPage` is the only operation that mints one and is still
-    /// scaffolded, so a product holds none until it is implemented and every such
-    /// reference resolves to nothing.
+    /// `CreateProductApiPage` is the only operation that mints one, and it mints it
+    /// under the product the Managed API it documents is associated with.
     pub api_pages: BTreeMap<String, ProductApiPage>,
     /// The sharing policy this product carries, the sub-resource addressed under it at
     /// `/products/{productId}/sharingpolicy`.
@@ -353,10 +352,15 @@ impl Product {
     ///
     /// A product whose evaluation came due is `ACTIVE` from that instant onward whether
     /// or not anybody called, so its `updatedAt` is the instant the transition fell due.
+    /// An API page of this product whose content generation came due is `AVAILABLE` from
+    /// that instant for the same reason, so the two are materialised together.
     pub fn settle(&mut self, now_millis: i64) {
         if self.status == PRODUCT_STATUS_IN_PROGRESS && self.evaluation_due_millis <= now_millis {
             self.status = PRODUCT_STATUS_ACTIVE.to_string();
             self.updated_at_millis = self.evaluation_due_millis;
+        }
+        for page in self.api_pages.values_mut() {
+            page.settle(now_millis);
         }
     }
 
@@ -441,6 +445,13 @@ impl Product {
         self.pages.insert(page.product_page_id.clone(), page);
     }
 
+    /// Persist a newly minted API page of this product, which owns it exactly as it owns
+    /// a product page: the id and the ARN are scoped to this product.
+    pub fn insert_api_page(&mut self, page: ProductApiPage) {
+        self.api_pages
+            .insert(page.product_api_page_id.clone(), page);
+    }
+
     /// Remove one of this product's pages, and with it every navigation entry that
     /// pointed at it. Answers the page that was removed, or `None` when the product
     /// holds no such page.
@@ -455,6 +466,25 @@ impl Product {
             }
             if let Some(page_arns) = display_order.product_page_arns.as_mut() {
                 page_arns.retain(|arn| arn != &page.product_page_arn);
+            }
+        }
+        Some(page)
+    }
+
+    /// Remove one of this product's API pages, and with it every navigation entry that
+    /// pointed at it. Answers the page that was removed, or `None` when the product holds
+    /// no such page.
+    ///
+    /// A `displayOrder` section's entry is a REFERENCE to an API page: once the page is
+    /// gone there is nothing to dereference, so the order no longer carries it — the same
+    /// rule [`Self::remove_page`] applies to the other page collection.
+    pub fn remove_api_page(&mut self, page_id: &str) -> Option<ProductApiPage> {
+        let page = self.api_pages.remove(page_id)?;
+        if let Some(display_order) = self.display_order.as_mut() {
+            for section in display_order.contents.iter_mut().flatten() {
+                if let Some(page_arns) = section.product_api_page_arns.as_mut() {
+                    page_arns.retain(|arn| arn != &page.product_api_page_arn);
+                }
             }
         }
         Some(page)

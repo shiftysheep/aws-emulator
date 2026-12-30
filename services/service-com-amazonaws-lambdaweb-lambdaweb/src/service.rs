@@ -19,10 +19,15 @@
 //! - `can_handle` — which requests this service claims. The default matches the
 //!   request's resolved route key against this service's signing name. Edit it
 //!   for anything the model does not express: a signing name shared by several
-//!   services, or routing that keys on the access-key id.
+//!   services, or routing that keys on the access-key id. This service claims two
+//!   things: its own modelled request space, and a request addressed to the name
+//!   one of its stored web function endpoints publishes ([`published_endpoint_host`]).
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. This service takes it for ONE request: a request addressed to the
+//!   name a web function endpoint publishes as its `domainName`, which names no
+//!   modelled operation at all and is served by that endpoint's own decision
+//!   ([`published_endpoint_host`]). Every other request resolves through the
+//!   generated routing table.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service restates ONE thing in it: the order an
 //!   enumerated type's admissible values are listed in (`enum_value_sets`), which is
@@ -51,6 +56,10 @@
 /// value outside that type — the one thing it restates about a boundary refusal.
 mod enum_value_sets;
 
+/// The requests a PUBLISHED WEB FUNCTION ENDPOINT HOST claims at this emulator's own
+/// endpoint, and the endpoint decision that answers them.
+pub mod published_endpoint_host;
+
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
@@ -66,6 +75,19 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: ::service_common::date_time_json::DateTimeRestJson,
+    /// The SAME shared engine the generated entry threads into every operation.
+    ///
+    /// Held here because a PUBLISHED ENDPOINT's own traffic
+    /// ([`published_endpoint_host`]) is claimed by `can_handle`, which is not an operation
+    /// with a `self.engine` of its own: it must read the one store the control-plane
+    /// operations write, not a second copy.
+    engine: Arc<Eng>,
+    /// The plane that SERVES a published endpoint's own traffic, over that same shared
+    /// engine.
+    ///
+    /// Held in a field, built once, because `override_operation` hands back a reference
+    /// borrowed from `&self`.
+    published_endpoint: published_endpoint_host::PublishedEndpointHost<Eng>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -74,11 +96,15 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             // Every instant this service reports carries the fraction the stored record
             // holds, at the resolution it was taken at: the canonical RFC 3339 rendering,
             // which neither pads nor truncates what the clock measured.
             protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
+            published_endpoint: published_endpoint_host::PublishedEndpointHost::new(Arc::clone(
+                &engine,
+            )),
+            engine,
         }
     }
 }
@@ -113,6 +139,25 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             crate::ROUTE_PATH_SEGMENTS,
             None,
         )
+        // And a PUBLISHED ENDPOINT's own traffic: a request addressed to the name an
+        // endpoint this service holds publishes as its `domainName`
+        // ([`published_endpoint_host::claims_parts`]). Such a request names no modelled
+        // operation and its host's first label names no service, so the front door could
+        // resolve no target service for it and answered `404 UnknownService`, for the one name
+        // this service told the caller to send its requests to.
+        //
+        // The claim is narrowed to an endpoint this store HOLDS, read from the one shared
+        // store, rather than to a host or a path shape alone, so one request keeps one
+        // claimant. It is a ROUTING predicate and nothing more: it admits no caller. What such
+        // a request must PRESENT is the stored endpoint's own `authType`, and that decision —
+        // the request's own credential, read through
+        // [`crate::state::endpoint_plane::presented_credential`], against the authorization
+        // type the addressed endpoint carries — is taken on the serving path before the
+        // request is answered ([`published_endpoint_host`], which states it in full): an
+        // `IamAuth` endpoint answers a request presenting no SigV4 credential with its own
+        // `403 Forbidden` page, and only an `ApplicationManaged` endpoint ("your application
+        // handles authorization") is served anonymously, as AWS serves one.
+        || published_endpoint_host::claims_parts(&*self.engine, parts)
     }
 
     fn override_operation(
@@ -123,8 +168,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        //
+        // No ROUTING of a modelled operation is overridden. What IS served from here is the
+        // one request of this service that names no modelled operation at all: a published
+        // endpoint's own traffic, served by the plane that claimed it, so the claim and the
+        // answer are decided by the one rule. The plane AUTHENTICATES the caller itself,
+        // against the addressed endpoint's stored `authType` (see `can_handle` above and
+        // [`published_endpoint_host`]); this seam decides routing alone.
+        match self.published_endpoint.claims(req) {
+            true => Some(&self.published_endpoint),
+            false => None,
+        }
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

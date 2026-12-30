@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AddDBClusterToDBClusterGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AddDBClusterToDBClusterGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation makes an Aurora DB cluster held in this service's store a
+//! MEMBER of a DB cluster group held in it, at the upgrade wave the request asked for — the
+//! membership `DescribeDBClusterGroups` reports as a `DBClusterGroupMember` and the member
+//! cluster's own envelope reports as its `DBClusterGroupIdentifier`. It is the ONLY file to
+//! touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AddDBClusterToDBClusterGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! broken".
 //!
 //! ## Shape of an operation
 //!
@@ -174,18 +173,203 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AddDBClusterToDBClusterGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AddDBClusterToDBClusterGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // Both resources are REGIONAL: a DB cluster group holds the DB clusters of the Region
+        // it was created in, so the group and the cluster are both resolved in the Region the
+        // request was signed for.
+        let region = crate::state::request_region(ctx)
+            .map_err(AddDBClusterToDBClusterGroupError::validation)?;
+        // `DBClusterGroupIdentifier` "is stored as a lowercase string", so the reference folds
+        // to the key the store holds the group under, exactly as every other call that names
+        // one folds it ([`crate::state::db_cluster_group_key`]).
+        let group_identifier =
+            crate::state::db_cluster_group_key(&input.db_cluster_group_identifier);
+        // `DBClusterIdentifier` is a plain String here, so it is read through the ONE gate
+        // every member that names an existing DB cluster is read through: a reference no DB
+        // cluster identifier could be is refused as a parameter value before any record is
+        // read, and a well-formed one is folded to the key the store is keyed by.
+        let named_cluster = input.db_cluster_identifier.as_str();
+        let cluster_identifier = crate::state::db_cluster_lookup_identifier(named_cluster)
+            .map_err(AddDBClusterToDBClusterGroupError::invalid_parameter_value)?
+            .to_ascii_lowercase();
+        // `DBClusterGroupUpgradeWave`: "Default: 1". Its published range ("Must be a value from
+        // 1 to 10") is the member's own `@range`, so a value outside it is already refused
+        // before this handler runs.
+        let upgrade_wave = input
+            .db_cluster_group_upgrade_wave
+            .unwrap_or(crate::state::DEFAULT_DB_CLUSTER_GROUP_UPGRADE_WAVE);
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a membership nothing recorded.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let cluster_key: crate::state::RegionalKey = (region.clone(), cluster_identifier);
+        let group_key: crate::state::RegionalKey = (region.clone(), group_identifier);
+        let mut store = state.lock();
+        // The transitions the clock has already made due, so every precondition below is
+        // judged against the state the two records are really in.
+        store.settle_due_transitions(&region);
+
+        // An identifier no create stored is the modelled 404, worded as every other DB cluster
+        // group lookup of this service words it.
+        let Some(group) = store.db_cluster_groups.get(&group_key) else {
+            return Err(
+                AddDBClusterToDBClusterGroupErrorModeled::DBClusterGroupNotFoundFault(
+                    DBClusterGroupNotFoundFault {
+                        message: Some(
+                            crate::state::DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        // A group that is still being created, already applying a change or on its way out is
+        // not in a state this call can be taken in: the modelled
+        // `InvalidDBClusterGroupStateFault`, naming the status the group is in, which is what
+        // tells the caller whether waiting will clear the refusal.
+        if !group.is_available() {
+            return Err(
+                AddDBClusterToDBClusterGroupErrorModeled::InvalidDBClusterGroupStateFault(
+                    InvalidDBClusterGroupStateFault {
+                        message: Some(
+                            crate::state::db_cluster_group_not_available_for_modification_message(
+                                &group.status,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        // "The DB cluster group already has the maximum number of member DB clusters": the
+        // group's member list is bounded, and reaching that bound is the modelled quota fault
+        // rather than a member list this store grows without end.
+        if group.is_full() {
+            return Err(
+                AddDBClusterToDBClusterGroupErrorModeled::DBClusterGroupMemberQuotaExceededFault(
+                    DBClusterGroupMemberQuotaExceededFault {
+                        message: Some(crate::state::db_cluster_group_member_quota_message()),
+                    },
+                )
+                .into(),
+            );
+        }
+        let group_engine = group.engine.clone();
+        let group_backup_window = group.preferred_backup_window.clone();
+        let group_backup_retention_period = group.backup_retention_period;
+
+        // "`DBClusterIdentifier` doesn't refer to an existing DB cluster" is the modelled 404,
+        // worded as this front door words that fault where the call acts on the cluster itself.
+        let Some(cluster) = store.db_clusters.get(&cluster_key) else {
+            return Err(
+                AddDBClusterToDBClusterGroupErrorModeled::DBClusterNotFoundFault(
+                    DBClusterNotFoundFault {
+                        message: Some(crate::state::db_cluster_not_found_message(named_cluster)),
+                    },
+                )
+                .into(),
+            );
+        };
+        // A cluster that is still coming up, stopped, modifying or on its way out is not in a
+        // state this call can be performed in — "the requested operation can't be performed
+        // while the cluster is in this state" — so a membership is recorded only for a cluster
+        // that is up.
+        if cluster.status != crate::state::DB_CLUSTER_STATUS_AVAILABLE {
+            return Err(
+                AddDBClusterToDBClusterGroupErrorModeled::InvalidDBClusterStateFault(
+                    InvalidDBClusterStateFault {
+                        message: Some(
+                            crate::state::db_cluster_not_available_for_modification_message(
+                                &cluster.status,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        let cluster_arn = cluster.arn();
+        let cluster_engine = cluster.engine.clone();
+        let cluster_maintenance_window = cluster.preferred_maintenance_window.clone();
+        let cluster_backup_retention_period = cluster.backup_retention_period;
+
+        // A DB cluster belongs to at most ONE group — its envelope reports a single
+        // `DBClusterGroupIdentifier` — so a cluster this store already holds a membership for
+        // is refused for the state it is in rather than being listed by two groups. The
+        // membership is read through the one reading of it this service has, so this refusal
+        // and what the cluster reports cannot disagree.
+        if store
+            .db_cluster_group_of_member(&region, &cluster_arn)
+            .is_some()
+        {
+            return Err(
+                AddDBClusterToDBClusterGroupErrorModeled::InvalidDBClusterStateFault(
+                    InvalidDBClusterStateFault {
+                        message: Some(
+                            crate::state::CLUSTER_ALREADY_IN_A_CLUSTER_GROUP_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The three preconditions this operation documents, each held against the two STORED
+        // records rather than against anything the request carried. None of them is a modelled
+        // fault of its own, so each is the Query API's common `InvalidParameterCombination`:
+        // every value is acceptable on its own and it is the pair of resources that cannot hold
+        // together.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AddDBClusterToDBClusterGroup"))
+        // "The DB cluster must use the same database engine as the DB cluster group."
+        if !cluster_engine.eq_ignore_ascii_case(&group_engine) {
+            return Err(
+                AddDBClusterToDBClusterGroupError::invalid_parameter_combination(
+                    crate::state::CLUSTER_ENGINE_DIFFERS_FROM_CLUSTER_GROUP_MESSAGE,
+                ),
+            );
+        }
+        // "The DB cluster's maintenance window can't overlap the backup window of the DB
+        // cluster group": the cluster's weekly window against the group's daily one, read
+        // through the one reading of those two forms this service has.
+        if crate::state::maintenance_window_overlaps_backup_window(
+            &cluster_maintenance_window,
+            &group_backup_window,
+        ) {
+            return Err(
+                AddDBClusterToDBClusterGroupError::invalid_parameter_combination(
+                    crate::state::CLUSTER_WINDOW_OVERLAPS_CLUSTER_GROUP_BACKUP_WINDOW_MESSAGE,
+                ),
+            );
+        }
+        // "Its backup retention period must be at least the backup retention period of the DB
+        // cluster group."
+        if cluster_backup_retention_period < group_backup_retention_period {
+            return Err(
+                AddDBClusterToDBClusterGroupError::invalid_parameter_combination(
+                    crate::state::CLUSTER_BACKUP_RETENTION_BELOW_CLUSTER_GROUP_MESSAGE,
+                ),
+            );
+        }
+
+        // Every refusal is behind us, so the membership is ACCEPTED from here and written under
+        // this one hold of the guard: the group gains the member at the end of its list, so its
+        // members keep the order they joined in. Nothing is provisioned for an add — the group
+        // stays `available` and the cluster keeps the status it had — which is what lets the
+        // caller read the membership back straight away.
+        let Some(group) = store.db_cluster_groups.get_mut(&group_key) else {
+            // The group was read a moment ago with this same lock held, so it cannot be gone:
+            // that would be a failure of this emulator's own store, not of the request, and a
+            // 501 would misreport an implemented operation as unwritten.
+            return Err(AddDBClusterToDBClusterGroupError::internal_failure(
+                "the DB cluster group was read a moment ago and is now gone",
+            ));
+        };
+        group.members.push(crate::state::DbClusterGroupMemberRecord {
+            cluster_arn,
+            upgrade_wave,
+        });
+
+        Ok(AddDBClusterToDBClusterGroupOutput)
     }
 }

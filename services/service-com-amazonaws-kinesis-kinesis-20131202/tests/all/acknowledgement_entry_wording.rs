@@ -23,6 +23,12 @@
 //! record the other operation of the pair addresses names the receive that serves that path, which
 //! `kinesis_queue_record_delivery` pins.
 //!
+//! RULE, about what such a batch DID: every entry is decided on its own, so the entries the queue can
+//! act on take effect whatever the refused ones beside them report — the records they acknowledged
+//! are consumed and no later receive delivers them, while a record the batch did not name stays in
+//! the queue and comes back once its delivery is over. A refused entry neither rolls the
+//! acknowledgement back nor holds it up.
+//!
 //! Every case drives the real `awsJson1_1` request path (`POST /` with `X-Amz-Target:
 //! Kinesis_20131202.<Operation>` through `MultiServiceRouter::dispatch`), so the status, the code
 //! and the message asserted here are the ones a client sees.
@@ -33,7 +39,7 @@ use std::time::SystemTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::RegionalName;
 
-use crate::stream_tags::{poll_until, poll_until_active, Emulator, REGION};
+use crate::stream_tags::{active_streams_in, poll_until, poll_until_active, Emulator, REGION};
 
 /// The `ErrorCode` an acknowledgement entry carries for a fault about the value it held: "One of
 /// ResourceNotFoundException, InvalidArgumentException, ThrottlingException, or
@@ -139,34 +145,54 @@ async fn put(emulator: &Emulator, case: &str, stream_arn: &str, partition_key: &
         .await;
 }
 
-/// Receive from `queue_arn` until it has served a record, answering the handle that delivery was
-/// issued under.
+/// Receive from `queue_arn` until it has served `how_many` records, answering them as the receive
+/// reported them.
 ///
 /// A receive "returns the records that are visible at the moment it is served", so the case looks
-/// AGAIN until a record is in hand rather than waiting a span out.
-async fn one_live_handle(emulator: &Emulator, case: &str, queue_arn: &str) -> String {
-    let held: RefCell<Option<String>> = RefCell::new(None);
-    poll_until(case, "a record delivered out of the queue", || async {
+/// AGAIN until the records are in hand rather than waiting a span out; each delivery holds what it
+/// served for [`IN_FLIGHT_FOR`], so the handles collected over several looks are all current.
+async fn delivered_records(
+    emulator: &Emulator,
+    case: &str,
+    queue_arn: &str,
+    how_many: usize,
+) -> Vec<Value> {
+    let held: RefCell<Vec<Value>> = RefCell::new(Vec::new());
+    poll_until(case, "the records delivered out of the queue", || async {
         let served = emulator
             .ok(
                 case,
                 "ReceiveQueueRecords",
                 &json!({
                     "QueueARN": queue_arn,
-                    "Limit": 1,
+                    "Limit": how_many,
                     "WaitTimeSeconds": WAIT_FOR_RECORDS,
                     "VisibilityTimeoutSeconds": IN_FLIGHT_FOR,
                 }),
             )
             .await;
-        if let Some(handle) = served["QueueRecords"][0]["ReceiptHandle"].as_str() {
-            *held.borrow_mut() = Some(handle.to_string());
+        if let Some(records) = served["QueueRecords"].as_array() {
+            held.borrow_mut().extend(records.iter().cloned());
         }
-        held.borrow().is_some()
+        held.borrow().len() >= how_many
     })
     .await;
     held.into_inner()
-        .unwrap_or_else(|| panic!("case {case}: expected one delivered record's handle"))
+}
+
+/// The receipt handle a served record's current delivery was issued under.
+fn handle_of(case: &str, record: &Value) -> String {
+    record["ReceiptHandle"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: a served record carries its ReceiptHandle, got {record}"))
+        .to_string()
+}
+
+/// Receive from `queue_arn` until it has served a record, answering the handle that delivery was
+/// issued under.
+async fn one_live_handle(emulator: &Emulator, case: &str, queue_arn: &str) -> String {
+    let served = delivered_records(emulator, case, queue_arn, 1).await;
+    handle_of(case, &served[0])
 }
 
 /// The receipt handles a reported `Successful` list carries, in the order it reports them.
@@ -351,4 +377,187 @@ async fn an_unresolvable_entry_is_reported_beside_the_live_entries_a_batch_serve
         "case {case:?}: expected each forged entry in the one sentence, got \
          {answered}"
     );
+}
+
+/// What one entry of a batch a case lays out carries.
+#[derive(Clone, Copy)]
+enum BatchEntry {
+    /// The handle the delivery of the record the case acknowledges was issued under.
+    Live,
+    /// A value the addressed queue holds no record under, in the form the row is about.
+    Unresolvable(&'static str),
+}
+
+/// The partition key of the record a case acknowledges.
+const ACKNOWLEDGED: &str = "acknowledged";
+
+/// The partition key of the record a case leaves in the queue beside it.
+const LEFT_ALONE: &str = "left-alone";
+
+/// Make the visibility timeout of every record the queue `name` is still tracking fall due AT ONCE,
+/// which is what the clock does for it on its own once the span its delivery granted has passed — so
+/// a case can read what the queue delivers NEXT without waiting that span out or depending on the
+/// host's speed.
+fn end_every_flight(emulator: &Emulator, case: &str, name: &str) {
+    let store = emulator.store();
+    let mut held = store.lock();
+    let queue = held
+        .queues
+        .get_mut(&RegionalName::new(REGION, name))
+        .unwrap_or_else(|| panic!("case {case}: the create stored the queue {name}"));
+    let now = SystemTime::now();
+    for record in &mut queue.tracked {
+        record.visible_at = now;
+    }
+}
+
+/// The record a receive served under `partition_key`.
+fn record_under<'a>(case: &str, served: &'a [Value], partition_key: &str) -> &'a Value {
+    served
+        .iter()
+        .find(|record| record["PartitionKey"].as_str() == Some(partition_key))
+        .unwrap_or_else(|| panic!("case {case}: expected the record {partition_key}, got {served:?}"))
+}
+
+/// RULE: an acknowledgement batch decides every entry ON ITS OWN, so the entries the addressed queue
+/// CAN act on take effect whatever the unresolvable ones beside them report — the record an entry
+/// acknowledged is consumed ("After a record is acknowledged, the queue does not deliver it again",
+/// `AcknowledgeQueueRecords`), so no later receive delivers it, while a record the batch did not name
+/// is left in the queue and comes back once its delivery is over, under a fresh handle and a higher
+/// `ReceiveCount`. A refused entry neither rolls the acknowledgement back nor holds it up.
+///
+/// The rows differ along what the rule generalises over: where the unresolvable entries sit in the
+/// batch, how many of them there are, and how each is written — with a batch carrying none of them
+/// as the row the others are read against.
+#[tokio::test]
+async fn the_entries_an_acknowledgement_batch_serves_take_effect_beside_the_refused_ones() {
+    let emulator = Emulator::new();
+
+    // (the row, the batch it acknowledges). Every row acknowledges exactly the one live handle and
+    // leaves the twin record alone, so what differs between them is only the refused company.
+    let rows: [(&str, &[BatchEntry]); 4] = [
+        (
+            "an unresolvable entry first",
+            &[BatchEntry::Unresolvable("Zm9yZ2VkLWZpcnN0"), BatchEntry::Live],
+        ),
+        (
+            "an unresolvable entry last",
+            &[BatchEntry::Live, BatchEntry::Unresolvable("forged-last")],
+        ),
+        (
+            "an unresolvable entry on either side",
+            &[
+                BatchEntry::Unresolvable("Zm9yZ2VkLWxlZnQ="),
+                BatchEntry::Live,
+                BatchEntry::Unresolvable("~"),
+            ],
+        ),
+        ("no unresolvable entry at all", &[BatchEntry::Live]),
+    ];
+    let streams = active_streams_in(&emulator, REGION, "acknowledgement-effect", rows.len()).await;
+
+    for (index, (row, layout)) in rows.into_iter().enumerate() {
+        let case = &format!("a partly served acknowledgement batch / {row}");
+        let name = format!("ack-effect-{index}");
+        let stream_arn = &streams[index];
+        let queue_arn = active_queue(&emulator, case, &name, stream_arn).await;
+        put(&emulator, case, stream_arn, ACKNOWLEDGED).await;
+        put(&emulator, case, stream_arn, LEFT_ALONE).await;
+
+        let served = delivered_records(&emulator, case, &queue_arn, 2).await;
+        let acknowledged = handle_of(case, record_under(case, &served, ACKNOWLEDGED));
+        let left_alone = record_under(case, &served, LEFT_ALONE).clone();
+        let left_alone_handle = handle_of(case, &left_alone);
+        let left_alone_id = left_alone["RecordId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case}: a served record carries its RecordId"))
+            .to_string();
+        let first_receive_count = left_alone["ReceiveCount"].as_i64().unwrap_or_default();
+
+        let entries: Vec<Value> = layout
+            .iter()
+            .map(|entry| match entry {
+                BatchEntry::Live => json!({ "ReceiptHandle": &acknowledged }),
+                BatchEntry::Unresolvable(value) => json!({ "ReceiptHandle": value }),
+            })
+            .collect();
+        let answered = emulator
+            .ok(
+                case,
+                "AcknowledgeQueueRecords",
+                &json!({ "QueueARN": &queue_arn, "Entries": entries }),
+            )
+            .await;
+        assert_eq!(
+            successful_handles(case, &answered),
+            vec![acknowledged.clone()],
+            "case {case:?}: expected the live entry acknowledged, got {answered}"
+        );
+        assert_eq!(
+            failed_entries(case, &answered),
+            layout
+                .iter()
+                .filter_map(|entry| match entry {
+                    BatchEntry::Live => None,
+                    BatchEntry::Unresolvable(value) => Some((
+                        (*value).to_string(),
+                        ENTRY_INVALID_ARGUMENT.to_string(),
+                        HANDLE_IS_INVALID.to_string(),
+                    )),
+                })
+                .collect::<Vec<_>>(),
+            "case {case:?}: expected each unresolvable entry in the one sentence, got {answered}"
+        );
+
+        // The flight of what the queue still tracks is over, which is the state a later consumer
+        // meets once the span the delivery granted has passed.
+        end_every_flight(&emulator, case, &name);
+        let back: RefCell<Option<Value>> = RefCell::new(None);
+        poll_until(case, "the record the batch left alone delivered again", || async {
+            let served = emulator
+                .ok(
+                    case,
+                    "ReceiveQueueRecords",
+                    &json!({
+                        "QueueARN": &queue_arn,
+                        "WaitTimeSeconds": WAIT_FOR_RECORDS,
+                        "VisibilityTimeoutSeconds": IN_FLIGHT_FOR,
+                    }),
+                )
+                .await;
+            let records = served["QueueRecords"].as_array().cloned().unwrap_or_default();
+            assert!(
+                records
+                    .iter()
+                    .all(|record| record["PartitionKey"].as_str() != Some(ACKNOWLEDGED)),
+                "case {case:?}: expected the acknowledged record never delivered again, got {served}"
+            );
+            if let Some(record) = records
+                .iter()
+                .find(|record| record["PartitionKey"].as_str() == Some(LEFT_ALONE))
+            {
+                *back.borrow_mut() = Some(record.clone());
+            }
+            back.borrow().is_some()
+        })
+        .await;
+
+        let again = back
+            .into_inner()
+            .unwrap_or_else(|| panic!("case {case}: expected the untouched record back"));
+        assert_eq!(
+            again["RecordId"].as_str(),
+            Some(left_alone_id.as_str()),
+            "case {case:?}: expected the same RecordId across deliveries, got {again}"
+        );
+        assert!(
+            again["ReceiveCount"].as_i64().unwrap_or_default() > first_receive_count,
+            "case {case:?}: expected a receive count past {first_receive_count}, got {again}"
+        );
+        assert_ne!(
+            again["ReceiptHandle"].as_str(),
+            Some(left_alone_handle.as_str()),
+            "case {case:?}: expected a fresh receipt handle on redelivery, got {again}"
+        );
+    }
 }

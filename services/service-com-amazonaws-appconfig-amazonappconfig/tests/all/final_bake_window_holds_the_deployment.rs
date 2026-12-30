@@ -7,11 +7,11 @@
 //! CloudWatch alarms before considering the deployment to be complete and no longer eligible
 //! for automatic rollback" (`smithy_query(query="shape",shape="DeploymentStrategy")`), so
 //! once a deployment's rollout has reached every target the deployment is held in the
-//! `DeploymentState` `BAKING` for the minutes the strategy declared: it is not terminal
-//! while they run, so reading it reports that window instead of consuming it — consecutive
+//! `DeploymentState` `BAKING` for the window that monitoring runs over: it is not terminal
+//! while that window runs, so reading it reports the window instead of consuming it — consecutive
 //! `GetDeployment` calls inside the window all report `BAKING`, at 100% of targets, with no
 //! `CompletedAt` and with nothing added to the event log — and it becomes `COMPLETE` only
-//! once the declared window has elapsed. A `StopDeployment` arriving inside the window is
+//! once the window has elapsed. A `StopDeployment` arriving inside the window is
 //! therefore a stop of a deployment AppConfig is still working on: it is accepted (the
 //! operation's modelled 202) and settles the deployment `ROLLED_BACK`, available to no
 //! target, with the `BAKE_TIME_STARTED` entry the bake wrote still on its log, after which
@@ -30,9 +30,11 @@
 //! it is the one part of the refusal that moves with the request.
 //!
 //! One test MEASURES the window rather than only entering it: it reads a second before and a
-//! second after the declared minutes have elapsed, each computed from the minutes the strategy
-//! named, so a window the service had shortened to a span of its own fails the first of those
-//! two reads.
+//! second after the end of the window (`state::bake_duration`), so a deployment that had
+//! completed as soon as its rollout reached every target, or one a read had carried out of the
+//! window, fails those reads. The window itself is one transition the service's own clock owes
+//! — the end of the bake and the decision its monitors feed — so it is that span whatever
+//! minutes the strategy declared, and those minutes are what the record reports.
 //!
 //! Every wait here is on the CONDITION a transition makes true, re-read until it holds; the
 //! end of a declared window is reached by moving the instant the deployment started BACK —
@@ -99,9 +101,10 @@ const BAKE_ROWS: [Row; 4] = [
 /// bake time, so no window to hold anything in.
 const NO_BAKE_ROW: Row = ("no declared bake at all", 1, 100.0, "LINEAR", 0);
 
-/// The strategies whose declared window this suite MEASURES, each after a one-minute rollout
-/// so the window is what the reads below are about: the shortest bake above zero, a value
-/// between the bounds, and the published maximum of `MinutesBetween0And24Hours`.
+/// The strategies whose window this suite MEASURES, each after a one-minute rollout so the
+/// window is what the reads below are about: the shortest bake above zero, a value between the
+/// bounds, and the published maximum of `MinutesBetween0And24Hours` — so the rows also show
+/// that the window is the same owed transition whatever minutes were declared.
 ///
 /// Each grows across that minute, for the reason [`BAKE_ROWS`] states.
 const DECLARED_WINDOW_ROWS: [Row; 3] = [
@@ -116,15 +119,14 @@ const DECLARED_WINDOW_ROWS: [Row; 3] = [
     ),
 ];
 
-/// How far either side of the declared window's end the two reads that measure it sit, so one
-/// of them is inside the window and the other past it. Short next to the shortest window the
-/// model can declare (one minute), and the window is driven rather than waited out, so neither
-/// read depends on how fast the host runs.
+/// How far either side of the window's end the two reads that measure it sit, so one of them
+/// is inside the window and the other past it. Short next to the window itself, and the window
+/// is driven rather than waited out, so neither read depends on how fast the host runs.
 const EITHER_SIDE: Duration = Duration::from_secs(1);
 
-/// The seconds in a minute, the unit `FinalBakeTimeInMinutes` declares its window in
-/// (`MinutesBetween0And24Hours`, `smithy_query(query="shape",shape="DeploymentStrategy")`).
-const SECONDS_PER_MINUTE: u64 = 60;
+/// The shortest bake `MinutesBetween0And24Hours` lets a strategy declare above zero, which the
+/// windows of the rows above are measured against.
+const SHORTEST_DECLARED_BAKE: i32 = 1;
 
 /// How many times in a row a deployment inside its window is read, to show that reading
 /// reports the window rather than consuming it. More than two, so a reader that advanced the
@@ -239,8 +241,8 @@ fn assert_inside_the_window(case: &str, label: &str, document: &Value) {
     );
 }
 
-/// RULE: inside the declared window the deployment reports `BAKING` however often it is
-/// read, the window lasts the minutes that were declared, and only its elapsing completes
+/// RULE: inside the window the deployment reports `BAKING` however often it is
+/// read, and only the window's elapsing completes
 /// the deployment.
 #[tokio::test]
 async fn reads_inside_the_declared_bake_window_report_baking_without_consuming_it() {
@@ -299,32 +301,30 @@ async fn reads_inside_the_declared_bake_window_report_baking_without_consuming_i
             );
         }
 
-        // Half of the declared window is behind the deployment now, and that half is the
-        // declared minutes' own half — so a deployment still reported BAKING here is one
-        // whose window is as long as the strategy declared rather than a span of its own.
-        // The half still to run is the room this read has, and it is minutes, not
-        // milliseconds.
-        let declared = state::bake_duration(bake);
+        // Half of the window is behind the deployment now, so a deployment still reported
+        // BAKING here is one whose window is the whole span the clock owes it rather than a
+        // stage that ended with the rollout. The half still to run is the room this read has.
+        let window = state::bake_duration(bake);
         bring_the_schedule_forward(
             &shared,
             case,
             &application,
             &environment,
             i64::from(number),
-            declared / 2,
+            window / 2,
         );
         let half_way = read(&router, case, &application, &environment, number).await;
-        assert_inside_the_window(case, "half of the declared window elapsed", &half_way);
+        assert_inside_the_window(case, "half of the window elapsed", &half_way);
 
-        // And once the whole declared window has elapsed, the deployment completes without
-        // anybody stopping it.
+        // And once the whole window has elapsed, the deployment completes without anybody
+        // stopping it.
         bring_the_schedule_forward(
             &shared,
             case,
             &application,
             &environment,
             i64::from(number),
-            declared,
+            window,
         );
         let completed =
             deployment_in_state(&router, case, &application, &environment, i64::from(number), &[
@@ -492,27 +492,36 @@ async fn a_stop_inside_the_declared_bake_window_rolls_the_deployment_back() {
 
 /// RULE: a strategy that declares no bake time declares no window — such a deployment never
 /// enters `BAKING` and logs no bake event on its way to `COMPLETE`.
-/// RULE: the window is the DECLARED minutes: a deployment is still `BAKING` a second before
-/// the minutes its strategy named have elapsed, and `COMPLETE` a second after them, whichever
-/// number of minutes that is.
+/// RULE: the window is one transition the service's clock owes: a deployment is still `BAKING`
+/// a second before that span has elapsed and `COMPLETE` a second after it, whatever minutes its
+/// strategy declared — and the record reports those minutes back unchanged.
 ///
-/// A span of the EMULATOR's own choosing would answer the first of those two reads with a
-/// window that is already over, which is what this measures: the two reads sit either side of
-/// the declared minutes, computed from the minutes themselves rather than from the span the
-/// service derives from them.
+/// A deployment that completed as soon as its rollout reached every target would answer the
+/// first of those two reads with a window that was never there, and one no clock moved would
+/// answer the second still baking, which is what this measures: the two reads sit either side
+/// of the window's end, and the record's own `FinalBakeTimeInMinutes` is read at the end of it.
 #[tokio::test]
-async fn the_bake_window_lasts_the_minutes_the_strategy_declared() {
-    // The engine behind the router, because measuring the END of a declared window means
-    // driving the clock that window is owed by rather than waiting it out.
+async fn the_bake_window_lasts_the_span_the_clock_owes_it_whatever_was_declared() {
+    // The engine behind the router, because measuring the END of the window means driving the
+    // clock that window is owed by rather than waiting it out.
     let shared: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&shared);
     let (application, profile) = given_a_configuration(&router, "bake-length").await;
 
     for (index, row) in DECLARED_WINDOW_ROWS.iter().enumerate() {
         let (case, duration, _growth_factor, _growth_type, bake) = *row;
-        // The window the strategy asked for, in the unit the member declares it in.
-        let declared =
-            Duration::from_secs(SECONDS_PER_MINUTE * u64::try_from(bake).unwrap_or_default());
+        // The window the service holds the deployment in, which is the SAME span for every one
+        // of these rows however many minutes it declares: the shortest window the model lets a
+        // strategy ask for is what the rest are measured against, so a service that paced a row
+        // by its own declared minutes is caught here rather than by the reads below.
+        let window = state::bake_duration(bake);
+        let shortest = state::bake_duration(SHORTEST_DECLARED_BAKE);
+        assert_eq!(
+            window, shortest,
+            "case {case:?}: the bake is one owed transition whatever minutes were declared, so \
+             a window of {bake} minutes is the span the shortest declared bake is held in, got \
+             {window:?} against {shortest:?}"
+        );
         let strategy = create_strategy(&router, 100 + index, row).await;
         // One environment per row: an environment holds one deployment at a time.
         let environment =
@@ -543,25 +552,21 @@ async fn the_bake_window_lasts_the_minutes_the_strategy_declared() {
             .await;
         assert_inside_the_window(case, "the read that found the window", &baking);
 
-        // A second short of the declared minutes the deployment is still inside its window: a
-        // window the service had shortened to a span of its own would be over by here.
+        // A second short of the window's end the deployment is still inside it: a deployment
+        // that completed with its rollout would be past it by here.
         bring_the_schedule_forward(
             &shared,
             case,
             &application,
             &environment,
             i64::from(number),
-            declared - EITHER_SIDE,
+            window - EITHER_SIDE,
         );
         let just_inside = read(&router, case, &application, &environment, number).await;
-        assert_inside_the_window(
-            case,
-            "a second before the declared minutes have elapsed",
-            &just_inside,
-        );
+        assert_inside_the_window(case, "a second before the window has elapsed", &just_inside);
 
-        // And a second past them it has completed on its own, so the window is no longer than
-        // the minutes that were declared either.
+        // And a second past it the deployment has completed on its own, so the window is no
+        // longer than the span the clock owed it either.
         bring_the_schedule_forward(
             &shared,
             case,

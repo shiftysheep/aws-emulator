@@ -7,13 +7,16 @@
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`)
 //! — model one 404 error, `NoSuchPublicKey`, over an `Id` that is a plain `string` the model
 //! constrains no further, so that one code and one status carry TWO sentences and the submitted
-//! value chooses between them: a value that CLAIMS a namespace of this
+//! value chooses between them, beside the one thing the STORE adds: a value that CLAIMS a namespace
+//! of this
 //! service's letter mint a public key does not own — another kind's namespace letter, or the
 //! key's own letter over a body of a width no identifier is issued at — was issued for another
 //! kind of that mint and earns the identifier the route cannot
-//! READ; every other value is resolved against the STORE — a value under a letter no kind of this
+//! READ, and so does a value this account really HOLDS another kind's record under, which NAMES
+//! that record; every other value is resolved against the STORE — a value under a letter no kind of
+//! this
 //! service issues an identifier under at any width, the UUID the kinds keyed OUTSIDE that letter
-//! mint carry their identifier in, whether or not this account holds such a record under it, and a
+//! mint carry their identifier in that no record of this account answers to, and a
 //! value outside the identifier alphabet altogether — and the key it holds
 //! none under is the key that is ABSENT. Both sentences echo nothing the request submitted.
 //!
@@ -108,13 +111,13 @@ async fn a_public_key_id_of_the_issued_form_is_resolved_against_the_store() {
     // namespace this service mints ids in, a value in the public key namespace of no minted
     // id's width, and ids that could have been public keys CloudFront issued. A value written under
     // a namespace letter of the LETTER mint a public key does not own is the identifier the route
-    // cannot read; everything else is the KEY STORE's to decide and earns the absent-key sentence,
-    // a live key group's UUID among them.
+    // cannot read, and so is a live key group's UUID, which NAMES that group; everything else is the
+    // KEY STORE's to decide and earns the absent-key sentence.
     let rows: Vec<(&str, String, &str)> = vec![
         (
             "a key group id that really names a key group",
             group_id,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the public key prefix with a body of no minted id's width",

@@ -103,9 +103,6 @@ const ROLLOUT_MINUTES: i32 = 1;
 /// written with.
 const CONTENT: &[u8] = br#"{"replicas":3,"flag":"on"}"#;
 
-/// The `State` a deployment holding its final bake window reports.
-const BAKING: &str = "BAKING";
-
 /// The fixed text of a refusal that relays a `LAMBDA` validator's own answer: the two
 /// members of Lambda's `Invoke` answer that come before the payload, as an answer to an
 /// invocation that asked for no log tail carries them.
@@ -548,10 +545,11 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
             owed_by: Some("BAKE_TIME_STARTED"),
             bake_minutes: 1,
             // The bake opens once the rollout has reached every target, i.e. at the end of
-            // the declared window; the bake's own minutes are still ahead of the deployment
-            // here, which is what holds it in `BAKING`.
+            // the declared window. The stage that owes this point is what the row watches for,
+            // and the service settles the deployment on the other side of the bake whether or
+            // not anybody is still watching, so the wait ends where the lifecycle does.
             brought_forward: state::rollout_window(ROLLOUT_MINUTES),
-            until: &[BAKING],
+            until: TERMINAL_DEPLOYMENT_STATES,
             bound: true,
         },
         Point {

@@ -286,7 +286,7 @@ async fn the_contact_lookup_decides_the_refusal_rather_than_the_modelled_bound()
             "a contact of an instance this account does not hold",
             ABSENT_ID.to_string(),
             contact_id.clone(),
-            INSTANCE_ID_MEMBER_TYPE,
+            CONTACT_RESOURCE_TYPE,
         ),
         (
             "a contact of a value naming no instance this service could have minted",

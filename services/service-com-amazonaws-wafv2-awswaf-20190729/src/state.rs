@@ -57,6 +57,9 @@ mod constraint_clauses;
 /// The ENVELOPE a member-constraint failure a HANDLER judges is answered in, and the
 /// value its clauses quote.
 mod constraint_envelopes;
+/// Which request components a saved `DataProtectionConfig` may protect, and the refusal a
+/// protection naming no component to protect earns.
+mod data_protection;
 /// The `Description` an entity carries, and the form it has to take.
 mod description;
 /// The Amazon Bedrock Guardrails roles a web ACL's AI security rule groups call, and
@@ -109,6 +112,7 @@ pub use captcha_integration::*;
 pub use catalog::*;
 pub use constraint_clauses::*;
 pub use constraint_envelopes::*;
+pub use data_protection::*;
 pub use description::*;
 pub use events::*;
 pub use guardrails_roles::*;

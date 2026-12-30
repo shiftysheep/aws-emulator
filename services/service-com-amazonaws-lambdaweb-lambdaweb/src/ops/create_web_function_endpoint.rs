@@ -543,10 +543,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The ADDRESS this endpoint is published on, opened before anything is stored:
-        // this emulator answers the endpoint's own HTTP requests there, and that address is
-        // what the endpoint reports as its `domainName` (`crate::state::endpoint_domain`).
-        // An emulator that vends no listener answers a modelled server error rather than
-        // publishing an address nothing serves.
+        // this emulator answers the endpoint's own HTTP requests there, and the NAME it
+        // publishes for that endpoint — what the endpoint reports as its `domainName`
+        // (`crate::state::endpoint_domain`) — is a name this emulator answers that endpoint
+        // at. An emulator that vends no listener answers a modelled server error rather than
+        // publishing a name nothing serves.
         //
         // The listener is handed WHICH endpoint it publishes and no decision of this
         // create's: what a request there has to present is the stored endpoint's own
@@ -559,11 +560,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &state,
             &key,
             &input.endpoint_name,
-            ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
-                ctx.parts(),
-            )
-            .as_deref(),
-            ctx.callback(),
+            ctx,
         )
         .await
         .ok_or_else(|| {

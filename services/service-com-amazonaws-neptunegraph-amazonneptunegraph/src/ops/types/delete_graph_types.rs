@@ -19,7 +19,7 @@ pub struct DeleteGraphInput {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.neptunegraph#DeleteGraphOutput")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct DeleteGraphOutput {
     pub id: String,
     pub name: String,
@@ -28,7 +28,7 @@ pub struct DeleteGraphOutput {
     pub status_reason: Option<String>,
     pub create_time: Option<::aws_smithy_types::DateTime>,
     pub provisioned_memory: Option<i32>,
-    pub compute_configuration: Option<ComputeConfiguration>,
+    pub compute_configuration: ComputeConfiguration,
     pub endpoint: Option<String>,
     pub public_connectivity: Option<bool>,
     pub vector_search_configuration: Option<VectorSearchConfiguration>,

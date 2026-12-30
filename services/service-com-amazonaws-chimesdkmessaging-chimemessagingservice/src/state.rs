@@ -1201,9 +1201,52 @@ pub fn names_channel_flow(arn: &str) -> bool {
 /// documents `x-amz-chime-bearer` as "the ARN of the AppInstanceUser or AppInstanceBot that
 /// makes the API call", and a channel's member, ban, moderator and search value as
 /// `AppInstanceUserArn`s.
+///
+/// The ID an identity's ARN carries is part of what makes the value READ as one: an app
+/// instance identity is created under an id its caller supplies, and that id is constrained
+/// where it is taken (`smithy_query(query="shape",shape="UserId",
+/// model_path="services/service-com-amazonaws-chimesdkidentity-chimeidentityservice/smithy-model/com-amazonaws-chimesdkidentity-chimeidentityservice.json")`:
+/// length 1..64, an alphanumeric first and last character around the identifier
+/// punctuation). So a value whose id segment is outside that grammar — one far longer than
+/// any identity could be created under, say — names no identity the family could ever hold
+/// ([`admissible_identity_id`]), whatever the rest of it reads as.
 #[must_use]
 pub fn names_app_instance_identity(arn: &str) -> bool {
-    names_app_instance_child(arn, "user") || names_app_instance_child(arn, "bot")
+    (names_app_instance_child(arn, "user") || names_app_instance_child(arn, "bot"))
+        && arn
+            .rsplit_once('/')
+            .is_some_and(|(_, id)| admissible_identity_id(id))
+}
+
+/// Whether `id` is an id an app instance identity can be created under: the grammar stated on
+/// the member that takes one (`UserId`, length 1..64, pattern
+/// `^[A-Za-z0-9]([A-Za-z0-9\:\-\_\.\@]{0,62}[A-Za-z0-9])?$`).
+///
+/// Read where this service decides whether a value READS as an identity's ARN
+/// ([`names_app_instance_identity`]) rather than whether the family holds that identity: an
+/// id outside the grammar belongs to no identity that could have been created, so a value
+/// carrying one is a defect in the request rather than a principal this service holds no
+/// record of.
+fn admissible_identity_id(id: &str) -> bool {
+    /// The punctuation an identity's id may carry between its alphanumeric ends.
+    const INNER_PUNCTUATION: [char; 5] = [':', '-', '_', '.', '@'];
+    /// The longest id an identity can be created under.
+    const MAX_IDENTITY_ID: usize = 64;
+    if id.is_empty() || id.len() > MAX_IDENTITY_ID {
+        return false;
+    }
+    let mut characters = id.chars();
+    let first = characters.next().unwrap_or_default();
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    let Some(last) = characters.next_back() else {
+        // A one-character id is the alphanumeric first character alone.
+        return true;
+    };
+    last.is_ascii_alphanumeric()
+        && characters
+            .all(|inner| inner.is_ascii_alphanumeric() || INNER_PUNCTUATION.contains(&inner))
 }
 
 /// Whether `arn` names a `<child_type>/<id>` child of an app instance of this family, read
@@ -1265,18 +1308,21 @@ pub fn owning_app_instance(child_arn: &str) -> Option<&str> {
 pub const INVALID_CHANNEL_ARN_MESSAGE: &str =
     "An invalid Channel ARN was supplied for the input parameter.";
 
-/// [`INVALID_CHANNEL_ARN_MESSAGE`]'s generic form: what the service states for a value that
-/// names no resource in its APP-INSTANCE SCOPE at all ([`unadmitted_arn`]) — text that is no
-/// ARN, another vendor's ARN, or an ARN of this family that hangs off no app instance — so
-/// there is no kind for the refusal to name.
+/// [`INVALID_CHANNEL_ARN_MESSAGE`]'s generic form: what the service states for every OTHER
+/// value an ARN-typed input member cannot be read from ([`unadmitted_arn`]) — text that is no
+/// ARN, another vendor's ARN, an ARN of this family that hangs off no app instance, and an
+/// ARN under an app instance that reads as no identity the family could hold — because the
+/// API words a sentence of its own for the CHANNEL kind alone and names no kind in this one.
 pub const INVALID_ARN_MESSAGE: &str = "An invalid ARN was supplied for the input parameter.";
 
-/// What the service states for a value in its app-instance scope that names the wrong kind
-/// where the member it arrived in needs an app instance IDENTITY.
+/// What the service states for an identity a request names that this service's family holds
+/// no registration of ([`unregistered_member_refusal`]), beside the modelled
+/// `ForbiddenException` (HTTP 403, `Code` `Forbidden`) — the answer AWS gives for a
+/// well-formed `AppInstanceUserArn` naming an `AppInstanceUser` that was never created.
 ///
-/// The counterpart of [`INVALID_CHANNEL_ARN_MESSAGE`] for the family's identity kind, and
-/// distinct from [`INVALID_BEARER_MESSAGE`]: this one refuses an INPUT PARAMETER, while that
-/// one refuses the caller the `x-amz-chime-bearer` header names.
+/// Distinct from [`INVALID_ARN_MESSAGE`], which refuses a value the service cannot READ as an
+/// identity's ARN at all, and from [`INVALID_BEARER_MESSAGE`], which refuses the caller the
+/// `x-amz-chime-bearer` header names.
 pub const INVALID_APP_INSTANCE_USER_ARN_MESSAGE: &str =
     "An invalid app instance user ARN was supplied for the input parameter.";
 
@@ -1322,13 +1368,16 @@ impl ArnMember<'_> {
     /// The sentence a refusal of THIS member states for a value inside this service's
     /// app-instance scope that names the wrong KIND there.
     ///
-    /// The API words a sentence for two kinds: an app instance IDENTITY, which the members
-    /// documented as `AppInstanceUserArn`s need, and a CHANNEL, which is the kind named for
-    /// every other member of this slice — the channel is the resource those requests
-    /// address, and the API words no sentence of its own for a channel flow.
+    /// The API words a sentence for ONE kind: a CHANNEL, which is the kind named for every
+    /// member of this slice but the identity ones — the channel is the resource those
+    /// requests address, and the API words no sentence of its own for a channel flow. For a
+    /// member that needs an app instance IDENTITY the API names no kind at all, so a value
+    /// it cannot be read from takes the generic sentence ([`INVALID_ARN_MESSAGE`]) wherever
+    /// it arrived from; what the family holds no REGISTRATION of is a different refusal
+    /// altogether ([`INVALID_APP_INSTANCE_USER_ARN_MESSAGE`]).
     fn kind_message(self) -> &'static str {
         match self {
-            Self::Identity(_) => INVALID_APP_INSTANCE_USER_ARN_MESSAGE,
+            Self::Identity(_) => INVALID_ARN_MESSAGE,
             Self::Channel(_) | Self::ChannelFlow(_) | Self::Bearer(_) => {
                 INVALID_CHANNEL_ARN_MESSAGE
             }
@@ -1368,6 +1417,29 @@ pub fn input_arn_refusal(members: &[ArnMember<'_>]) -> Option<InputArnRefusal> {
         ArnMember::Bearer(bearer) => bearer
             .is_none_or(|arn| !names_app_instance_identity(arn))
             .then_some(InputArnRefusal::UnauthorizedClient(INVALID_BEARER_MESSAGE)),
+    })
+}
+
+/// The `Message` a read SCOPED to the app instance identity `app_instance_user_arn` names is
+/// refused with, or `None` when the value reads as an identity's ARN.
+///
+/// The reads whose scope is a NAMED identity rather than a resource of this service — the
+/// membership and the moderation a request asks about `…ForAppInstanceUser` /
+/// `…ByAppInstanceUser` — disclose nothing about an identity they cannot report for: a
+/// well-formed identity the channel holds no record of and a value that is no identity's ARN
+/// at all are both refused with the modelled `ForbiddenException` (HTTP 403, `Code`
+/// `Forbidden`), the one error class those operations answer for a scope they will not read.
+/// So the value's admission is weighed HERE rather than among the request's input ARNs
+/// ([`input_arn_refusal`]), which refuse a member the request ACTS on with the 400 a defect
+/// in the request owes; the SENTENCE is the same one, because what a value naming the wrong
+/// kind is worded as cannot depend on which operation was asked ([`unadmitted_arn`]).
+#[must_use]
+pub fn scoped_identity_refusal(app_instance_user_arn: &str) -> Option<&'static str> {
+    (!names_app_instance_identity(app_instance_user_arn)).then(|| {
+        unadmitted_arn(
+            ArnMember::Identity(app_instance_user_arn),
+            app_instance_user_arn,
+        )
     })
 }
 
@@ -2606,7 +2678,19 @@ impl ChannelMessageRecord {
     /// Redact this message: its content, metadata and attributes are dropped from the
     /// store and the message itself stays in the channel, so every later reader reports
     /// the message with `Redacted` true and none of what it carried.
+    ///
+    /// Redaction DESTROYS what it clears and nothing puts it back
+    /// ([`Self::restores_redacted_payload`]), so a message already redacted has nothing left
+    /// for a later redaction to remove: such a call writes no member of either message
+    /// projection and is therefore not an update of the message at all. Its
+    /// `LastUpdatedTimestamp` only ever reports an accepted write to a reported member — the
+    /// rule the records of this service keep ([`ChannelRecord::set_channel_flow`]) — so a
+    /// repeated redaction leaves every member a reader sees, that stamp included, exactly
+    /// where the FIRST one left it.
     pub fn redact(&mut self, now: i64) {
+        if self.redacted {
+            return;
+        }
         self.content.clear();
         self.metadata = None;
         self.message_attributes = None;
@@ -2853,8 +2937,8 @@ pub const ABSENT_MESSAGE_REFUSAL: &str = INSUFFICIENT_ACCESS_MESSAGE;
 /// ([`ChannelMessageRecord::restores_redacted_payload`]).
 ///
 /// The `Message` is the service's own sentence about THIS conflict, worded the way its
-/// sibling conflicts are ([`MESSAGE_NOT_IN_FLOW_PROCESSING_MESSAGE`],
-/// [`CALLBACK_ID_CONFLICT_MESSAGE`]) — the error shape's documentation describes the error
+/// sibling conflict is ([`CALLBACK_ID_CONFLICT_MESSAGE`]) — the error shape's documentation
+/// describes the error
 /// class, not what the service answers in the member. Fixed text: it names neither the
 /// message nor the members the request carried, so it is the same sentence for every caller
 /// and whichever operation asked.
@@ -3075,8 +3159,8 @@ pub use push_notification_filters::{
 /// [`channel_flow_processing`].
 mod channel_flow_processing;
 pub use channel_flow_processing::{
-    FlowProcessing, CALLBACK_ID_CONFLICT_MESSAGE, CHANNEL_FLOW_PROCESSING_MILLIS,
-    FAILED_MESSAGE_STATUS, MESSAGE_NOT_IN_FLOW_PROCESSING_MESSAGE, PENDING_MESSAGE_STATUS,
+    non_pending_message_message, FlowProcessing, CALLBACK_ID_CONFLICT_MESSAGE,
+    CHANNEL_FLOW_PROCESSING_MILLIS, FAILED_MESSAGE_STATUS, PENDING_MESSAGE_STATUS,
     SENT_MESSAGE_STATUS,
 };
 

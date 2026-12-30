@@ -141,6 +141,21 @@ pub struct DurableExecutionRecord {
     /// The PAUSE, the RESUME and the DELETION a caller has asked of this execution, and the
     /// instants the clock owes each of those moves at ([`durable_pause`]).
     pub lifecycle: DurableLifecycle,
+    /// The PAUSE this execution ANSWERED, as the call that was accepted stated it.
+    ///
+    /// "If you repeat a request with the same client token and parameters within 15 minutes,
+    /// Lambda doesn't pause the execution again and returns a successful response instead of
+    /// an error" (`PauseDurableExecution$ClientToken`, and `ResumeDurableExecution$ClientToken`
+    /// says the same of a resume), so the token an accepted call carried identifies THAT
+    /// request for the whole window — however far the move it asked for has got in the
+    /// meantime. The pending move itself is cleared the instant it takes effect (and a resume
+    /// of a pause that had not taken effect clears both), so the accepted request is
+    /// remembered here as well: a repeat inside the window is answered success again with
+    /// nothing applied a second time ([`DurableExecutionRecord::pause`],
+    /// [`DurableExecutionRecord::resume`]).
+    pub answered_pause: Option<durable_pause::PauseRequest>,
+    /// The RESUME this execution answered; see [`Self::answered_pause`].
+    pub answered_resume: Option<durable_pause::ResumeRequest>,
     /// What the RUN of this execution's function came to while the execution was PAUSED, held
     /// until the execution is running again.
     ///

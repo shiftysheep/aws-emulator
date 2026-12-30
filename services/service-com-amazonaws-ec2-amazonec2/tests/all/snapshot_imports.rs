@@ -356,8 +356,11 @@ async fn an_import_starts_an_active_task_the_store_reports_back() {
                 })
             });
         assert_eq!(
-            size, row.upload_size,
-            "case {case:?}: expected the uploaded disk's size on the task, got {size:?}"
+            size,
+            row.upload_size
+                .map(|gibibytes| gibibytes * ec2::state::BYTES_PER_GIBIBYTE),
+            "case {case:?}: expected the uploaded disk's size on the task, in the BYTES a task \
+             reports one in, got {size:?}"
         );
 
         let progress = reported
@@ -562,6 +565,13 @@ async fn the_clock_turns_the_disk_into_a_snapshot_of_the_account_and_completes_t
             snapshot_id.starts_with("snap-"),
             "case {case:?}: expected the id EC2 mints for a snapshot, got {snapshot_id:?}"
         );
+        // The TASK keeps the description the request gave it, whatever the snapshot it made
+        // describes itself as.
+        assert_eq!(
+            settled.description.as_deref(),
+            row.description,
+            "case {case:?}: expected the task to keep its own description, got {settled:?}"
+        );
 
         // The snapshot is a snapshot of the ACCOUNT, reported by the store that owns one.
         let (status, listed) = describe_snapshots(&router, &[p("SnapshotId.1", &snapshot_id)]).await;
@@ -585,7 +595,15 @@ async fn the_clock_turns_the_disk_into_a_snapshot_of_the_account_and_completes_t
             ),
             ("encrypted", Some(row.encrypted.to_string())),
             ("volumeSize", row.volume_size.map(str::to_string)),
-            ("description", row.description.map(str::to_string)),
+            // The snapshot an import creates describes ITSELF: the description is the service's
+            // own, naming the import task that made it, rather than the one the request gave the
+            // task — which the task itself reports.
+            (
+                "description",
+                Some(ec2::state::imported_snapshot_description(
+                    &started.import_task_id,
+                )),
+            ),
         ] {
             let actual = child_text(snapshot, member);
             assert_eq!(

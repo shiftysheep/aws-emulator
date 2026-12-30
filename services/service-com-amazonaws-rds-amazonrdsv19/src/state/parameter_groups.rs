@@ -113,11 +113,32 @@ fn parameter_group_collision_is_unqualified_for_family(family: &str) -> bool {
 }
 
 /// How Amazon RDS words the DB-cluster-parameter-group not-found fault: the `<type> not
-/// found: <name>` form it uses for a resource a request NAMED, carrying the request's own
-/// spelling of the name. Stated once here so every operation that resolves a cluster
-/// parameter group answers the one text.
+/// found: <name>` form it uses for a resource a request NAMED, carrying the name in the
+/// STORED spelling ([`stored_cluster_parameter_group_name`]). Stated once here so every
+/// operation that resolves a cluster parameter group answers the one text.
+///
+/// `DBClusterParameterGroupName` is "stored as a lowercase string", so a group HAS one name —
+/// the folded one — whichever way a request spells it, and that is the name every report of
+/// the group carries: the records a describe answers, the group a create answers with, and
+/// this refusal. A caller that correlates the name out of the fault with the name it reads
+/// back from a describe finds the same string.
 pub fn db_cluster_parameter_group_not_found_message(named: &str) -> String {
-    format!("DBClusterParameterGroup not found: {named}")
+    format!(
+        "DBClusterParameterGroup not found: {}",
+        stored_cluster_parameter_group_name(named)
+    )
+}
+
+/// The name a DB cluster parameter group is HELD under for the value `named` a request
+/// spelled: the folded one, because
+/// `CreateDBClusterParameterGroupMessage$DBClusterParameterGroupName` states "This value is
+/// stored as a lowercase string" and every operation that resolves a group looks it up by
+/// exactly that key.
+///
+/// The one reading of that folding for the reports of a group, so a refusal cannot name the
+/// group one way while a describe names it another.
+pub fn stored_cluster_parameter_group_name(named: &str) -> String {
+    named.to_ascii_lowercase()
 }
 
 /// How Amazon RDS refuses a copy whose SOURCE is one of the parameter groups it provides

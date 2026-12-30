@@ -683,10 +683,21 @@ async fn a_request_outside_what_the_model_documents_is_refused_and_stores_nothin
             "InvalidParameterValue",
         ),
         (
+            // A license type is read WITHOUT REGARD TO CASE against the catalog its member
+            // publishes, so a value outside it is one no spelling of a published type matches —
+            // which VM Import/Export answers as the malformed parameter it is, under EC2's
+            // `InvalidParameter` rather than the value class.
             "a license type outside AWS | BYOL",
             [one_disk(), vec![p("LicenseType", "FREE")]].concat(),
             400,
-            "InvalidParameterValue",
+            "InvalidParameter",
+        ),
+        (
+            "a license type differing from a published one only in case, which is served as that \
+             type and so reaches the import's own ceilings",
+            [one_disk(), vec![p("LicenseType", "byol"), p("DryRun", "true")]].concat(),
+            412,
+            "DryRunOperation",
         ),
         (
             "the uefi-preferred boot mode, which importing does not support",

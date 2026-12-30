@@ -28,6 +28,9 @@ use ::service_com_amazonaws_glue_awsglue::state as glue_state;
 mod access_analysis;
 /// The rule a request member supplied with NO CONTENT is held to, and the refusal it draws.
 mod blank_members;
+/// The ACCOUNT a Data Catalog identifier of a RESOURCE has to name, and the refusal a value
+/// naming none draws.
+mod catalog_account_ids;
 /// The COLUMNS the Data Catalog records for a table, and the rule a data cells filter's
 /// column lists are held to against them.
 mod catalog_columns;
@@ -48,6 +51,9 @@ mod grant_requests;
 /// catalog that has none is under.
 mod idp_settings;
 mod implicit_table_grants;
+/// Whether the LF-Tag expression an LF-Tag policy names is one a permission can be granted
+/// on, and the refusal a grant naming one the Data Catalog does not hold draws.
+mod lf_tag_policy_grants;
 /// WHICH permissions each kind of Lake Formation resource can hold, and the refusal a
 /// grant naming one it cannot draws.
 mod permission_scopes;
@@ -67,6 +73,7 @@ mod revoke_requests;
 mod row_filter_columns;
 pub use access_analysis::*;
 pub use blank_members::*;
+pub use catalog_account_ids::*;
 pub use catalog_columns::*;
 pub use catalog_id_size::*;
 pub use creator_table_grants::*;
@@ -74,6 +81,7 @@ pub use function_access::*;
 pub use grant_requests::*;
 pub use idp_settings::*;
 pub use implicit_table_grants::*;
+pub use lf_tag_policy_grants::*;
 pub use permission_scopes::*;
 pub use principals::*;
 pub use refusals::*;
@@ -487,9 +495,21 @@ impl ComAmazonawsLakeformationAwslakeformationState {
 
     /// Whether `catalog_id` holds an LF-tag under `tag_key`.
     pub fn holds_lf_tag(&self, catalog_id: &str, tag_key: &str) -> bool {
+        self.lf_tag_values(catalog_id, tag_key).is_some()
+    }
+
+    /// The values the LF-tag `tag_key` of `catalog_id` may take ("A list of possible values an
+    /// attribute can take" — `LFTagPair$TagValues`), or `None` when that catalog holds no tag
+    /// under the key.
+    ///
+    /// Reporting only: it reads what [`crate::ops::create_lf_tag`] and
+    /// [`crate::ops::update_lf_tag`] wrote. What an LF-Tag EXPRESSION may name is judged
+    /// against it ([`ungrantable_lf_tag_expression`]).
+    pub fn lf_tag_values(&self, catalog_id: &str, tag_key: &str) -> Option<&[String]> {
         self.lf_tags
             .get(catalog_id)
-            .is_some_and(|catalog| catalog.contains_key(tag_key))
+            .and_then(|catalog| catalog.get(tag_key))
+            .map(|tag| tag.tag_values.as_slice())
     }
 
     /// The data lake settings `catalog_id` reads back: the ones last written for it, else
@@ -1373,7 +1393,10 @@ pub const CATALOG_NAME_SEPARATOR: char = ':';
 const ACCOUNT_ID_DIGITS: usize = 12;
 
 /// Whether `value` is an account id: the twelve digits one is written as.
-fn is_account_id(value: &str) -> bool {
+///
+/// Read beside [`held_catalog_id`] by the rule that a RESOURCE's Data Catalog identifier has
+/// to name an account outright ([`validate_resource_catalog_accounts`]).
+pub fn is_account_id(value: &str) -> bool {
     value.len() == ACCOUNT_ID_DIGITS && value.chars().all(|c| c.is_ascii_digit())
 }
 

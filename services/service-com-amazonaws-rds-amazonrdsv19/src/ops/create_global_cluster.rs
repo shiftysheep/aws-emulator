@@ -218,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bounded before anything is resolved or stored, the same way this service bounds
         // every other stored request list.
         let tags = input.tags.unwrap_or_default();
-        crate::state::check_tags(&tags)
+        crate::state::check_created_tags(&tags, crate::state::tag_key_origin(ctx))
             .map_err(CreateGlobalClusterError::invalid_parameter_value)?;
 
         // Every value this request names is resolved BEFORE the store is touched, so a
@@ -390,17 +390,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         // The account's global database allowance: the store cannot be grown without
-        // bound, and the modelled fault says exactly this ("The number of global database
-        // clusters for this account is already at the maximum allowed").
+        // bound, and the modelled fault says exactly this. The sentence is the fault's own
+        // documented text — the number this emulator stops at is no AWS figure
+        // (`crate::state::GLOBAL_CLUSTER_QUOTA_PER_ACCOUNT`), so none is named in it.
         if store.global_clusters.len() >= crate::state::GLOBAL_CLUSTER_QUOTA_PER_ACCOUNT {
             return Err(
                 CreateGlobalClusterErrorModeled::GlobalClusterQuotaExceededFault(
                     GlobalClusterQuotaExceededFault {
-                        message: Some(format!(
-                            "the request would exceed the allowed number of global database \
-                             clusters ({} per account)",
-                            crate::state::GLOBAL_CLUSTER_QUOTA_PER_ACCOUNT
-                        )),
+                        message: Some(
+                            crate::state::GLOBAL_CLUSTER_QUOTA_EXCEEDED_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

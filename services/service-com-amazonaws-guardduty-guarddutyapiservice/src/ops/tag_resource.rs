@@ -14,8 +14,13 @@
 //! the same seam `UntagResource` writes through, which hands back the tag map on the
 //! resource's OWN record: a later
 //! `GetDetector`/`GetFilter`/`GetIPSet`/`GetThreatIntelSet`/`GetTrustedEntitySet`/
-//! `GetThreatEntitySet`/`DescribePublishingDestination` reports exactly the map this
-//! call left behind.
+//! `GetThreatEntitySet`/`DescribePublishingDestination`/`GetMalwareProtectionPlan`
+//! reports exactly the map this call left behind.
+//!
+//! The ARN form this endpoint admits is the set of ARNs this service mints for a
+//! resource that carries tags — a Malware Protection plan's among them — rather than
+//! the `@pattern` on `GuardDutyArn` below (see `ListTagsForResource`), which is why
+//! the member carries `skip_validation` in [`crate::ops::types`].
 //!
 //! An ARN this endpoint resolves no resource for is refused with HTTP 400 under the
 //! `InvalidInputException` class rather than answered with a hollow 204, and so is an

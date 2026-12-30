@@ -127,7 +127,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::{CachedToken, SessionState, TokenCacheKey};
+use crate::state::{SessionState, TokenCacheKey};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -376,10 +376,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Nothing valid is held (or the caller asked to bypass what is), so a token is
-        // obtained and then held until it expires.
-        let sequence = store.next_sequence();
-        let expires_at = crate::state::instant_after(now, provider.cached_token_lifetime());
-        let access_token = crate::state::mint_access_token(
+        // obtained and then held until it expires — through the store's one
+        // mint-expiry-and-hold sequence, so the token a consent session vends here is the same
+        // one its own binding would have minted. A token obtained against a consent session is
+        // held ON that session as well, so the next call naming it is answered with the token
+        // that session's own consent produced.
+        let Some(held_under) = store.obtain_token(
             &provider,
             &crate::state::TokenGrant {
                 grant_type: &input.grant_type,
@@ -389,28 +391,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 resources: &what_it_was_obtained_for.resources,
             },
             now,
-            expires_at,
-            sequence,
-        );
-        store.cache_token(
-            cache_key.clone(),
-            CachedToken {
-                access_token: access_token.clone(),
-                expires_at,
-                subject: what_it_was_obtained_for.subject.clone(),
-            },
-        );
+            what_it_was_obtained_for.session_uri.as_deref(),
+        ) else {
+            return Err(internal_server_error(
+                "the consent session the token was obtained for is no longer in the store",
+            ));
+        };
 
-        // A token obtained against a consent session is held ON that session, so the next call
-        // naming it is answered with the token that session's own consent produced.
         let output = if let Some(session_uri) = what_it_was_obtained_for.session_uri.as_deref() {
-            let Some(session) = store.session_mut(session_uri) else {
-                return Err(internal_server_error(
-                    "the consent session the token was obtained for is no longer in the store",
-                ));
-            };
-            session.access_token = Some(access_token);
-            session.expires_at = Some(expires_at);
             // Reported FROM the session, not from the local value.
             let Some((token, expires_at)) = store
                 .session(session_uri)
@@ -427,9 +415,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         } else {
             // Reported FROM the cache, not from the local value: what the caller is told is
-            // what this service holds, so the next call returns the same token.
+            // what this service holds, so the next call returns the same token. Read back
+            // under the key the token was HELD under, so the read cannot miss the write.
             let Some(held) = store.cached_token(
-                &cache_key,
+                &held_under,
                 now,
                 Some(&what_it_was_obtained_for.subject),
             ) else {

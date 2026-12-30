@@ -328,21 +328,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::INVALID_REQUEST_MESSAGE,
                 ));
             }
-            let requested = crate::state::ObjectEncryption {
-                sse_algorithm: input.server_side_encryption.clone(),
-                kms_key_id: input.ssekms_key_id.clone(),
-                kms_encryption_context: input.ssekms_encryption_context.clone(),
+            let requested = crate::service::object_write::StatedEncryption {
+                algorithm: input.server_side_encryption.as_deref(),
+                kms_key_id: input.ssekms_key_id.as_deref(),
+                encryption_context: input.ssekms_encryption_context.as_deref(),
                 bucket_key_enabled: input.bucket_key_enabled,
                 // A session carries no CUSTOMER-provided key: `CreateSession` binds no SSE-C
                 // member at all (`smithy_query(query="operation",operation="CreateSession")`).
-                ..crate::state::ObjectEncryption::default()
+                ..crate::service::object_write::StatedEncryption::default()
             }
-            // An S3 Bucket Key asked for beside no algorithm at all qualifies nothing this
-            // request named, so it is not part of what the session asked for
-            // ([`crate::state::ObjectEncryption::ignoring_an_unqualified_bucket_key`]) and the
-            // session inherits the bucket's default encryption as one naming no member does —
-            // the reading the three writes that bind the same members give it.
-            .ignoring_an_unqualified_bucket_key();
+            // Read the way the three writes that bind the same members read them
+            // ([`crate::service::object_write::StatedEncryption::managed_encryption`]): a member
+            // stated with no value states nothing at all, and an S3 Bucket Key asked for beside
+            // no algorithm qualifies nothing this request named, so such a session inherits the
+            // bucket's default encryption as one naming no member does.
+            .managed_encryption();
             if requested.names_no_member() {
                 bucket.default_object_encryption()
             } else {

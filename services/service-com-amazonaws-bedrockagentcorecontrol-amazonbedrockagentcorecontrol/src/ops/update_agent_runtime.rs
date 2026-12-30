@@ -437,8 +437,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The version a `clientToken` already published, when this request is a replay of one
-/// that was served; `None` for a fresh request.
+/// The answer a replay of this update is served with, when the `clientToken` it carries is
+/// one a served update already used; `None` for a fresh request.
+///
+/// "If this token matches a previous request, the service ignores the request, but doesn't
+/// return an error": the request is IGNORED, so no version is published for it and the
+/// answer reports the runtime AS IT STANDS — its current version, which is the one a read of
+/// the runtime would report at this instant, not the version the token published and which a
+/// later update may already have superseded. The token's own record is what says this is a
+/// replay at all: it names a runtime, and a version of it the store still holds.
 ///
 /// Read TWICE by the handler — once before the execution role is resolved against IAM,
 /// and once under the guard that writes — because the store guard cannot be held across
@@ -450,17 +457,17 @@ fn replayed_output(
     client_token: Option<&str>,
     now: ::std::time::SystemTime,
 ) -> Option<UpdateAgentRuntimeOutput> {
-    let (id, version) = store.replayed_result(operation, client_token)?;
+    let (id, _published) = store.replayed_result(operation, client_token)?;
     let record = store.agent_runtimes.get(&id)?;
-    let stored = record.versions.get(&version)?;
+    let current = record.versions.get(&record.latest_version)?;
     Some(UpdateAgentRuntimeOutput {
         agent_runtime_arn: record.agent_runtime_arn.clone(),
         agent_runtime_id: record.agent_runtime_id.clone(),
         workload_identity_details: record.workload_identity_details.clone(),
-        workload_identity_template_arn: stored.workload_identity_template_arn.clone(),
-        agent_runtime_version: stored.version_string(),
+        workload_identity_template_arn: current.workload_identity_template_arn.clone(),
+        agent_runtime_version: current.version_string(),
         created_at: crate::state::timestamp(record.created_at),
-        last_updated_at: crate::state::timestamp(stored.last_updated_at),
-        status: stored.status_at(now).to_string(),
+        last_updated_at: crate::state::timestamp(current.last_updated_at),
+        status: current.status_at(now).to_string(),
     })
 }

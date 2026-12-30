@@ -23,10 +23,10 @@
 //! `rev-` and a short alphanumeric suffix, and the `revisionArn` is derived from that same
 //! value, so the id a response reports and the id its ARN ends in are one.
 //!
-//! RULE, for an endpoint's published address: `domainName` is "the domain name assigned to the
+//! RULE, for an endpoint's published name: `domainName` is "the domain name assigned to the
 //! endpoint" (source: `smithy_query(query="shape", shape="DomainName")`), which a client reads
-//! off the endpoint and dials — so it is an address this emulator answers that endpoint at,
-//! the `host:port` of the listener opened for it.
+//! off the endpoint, resolves and dials — so it is a value of that shape, a DNS host name this
+//! emulator publishes that endpoint under and answers it at.
 //!
 //! Everything is read off the wire, and the rows span what each rule generalises over: which
 //! of the three operations reports the envelope, whether the create carries a revision, an
@@ -39,7 +39,7 @@ use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_lambdaweb_lambdaweb::state::{
-    is_a_served_endpoint_address, FUNCTION_ACTIVE_REASON, REVISION_ID_PREFIX,
+    is_a_published_endpoint_domain, FUNCTION_ACTIVE_REASON, REVISION_ID_PREFIX,
 };
 
 use super::web_function_lifecycle::{build_config, role_arn, Emulator, Reply};
@@ -255,9 +255,9 @@ async fn the_web_function_envelope_carries_the_modelled_wire_forms() {
                 .unwrap_or_default()
                 .to_string();
             assert!(
-                is_a_served_endpoint_address(&domain_name),
-                "case {case:?}: expected a domainName this emulator answers the endpoint at, got \
-                 {domain_name:?}"
+                is_a_published_endpoint_domain(&domain_name),
+                "case {case:?}: expected a domainName this emulator publishes the endpoint \
+                 under, got {domain_name:?}"
             );
             let served = endpoint
                 .get("revisionWeights")

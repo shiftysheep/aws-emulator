@@ -15,6 +15,12 @@
 //! * the `linuxParameters` members that configure the HOST the container runs on, each of
 //!   which says the same of itself ([`FARGATE_UNSUPPORTED_LINUX_PARAMETERS`]).
 //!
+//! Beside those container-level members are the TASK-LEVEL namespaces a revision declares
+//! ([`fargate_namespace_violation`]): `ipcMode` ("this parameter is not supported for Windows
+//! containers or tasks run on Fargate") and `pidMode` ("on Fargate for Linux containers, the
+//! only valid value is `task`"), each a namespace shared with the container instance under the
+//! task — which a Fargate task has none of.
+//!
 //! So the rule is read BOTH ways from here, as one statement of it: a registration that
 //! REQUIRES Fargate and declares one of these is refused before any revision exists
 //! ([`fargate_feature_violation`]), and a stored revision that declares one reports no
@@ -199,6 +205,59 @@ pub fn fargate_feature_violation(
     None
 }
 
+/// The member a revision declares its IPC resource namespace in, as the API spells it.
+pub const IPC_MODE_MEMBER: &str = "ipcMode";
+
+/// `ClientException$message` for a Fargate registration that declares an IPC resource
+/// namespace: `RegisterTaskDefinition$ipcMode` is "the IPC resource namespace to use for the
+/// containers in the task", whose own note says "this parameter is not supported for Windows
+/// containers or tasks run on Fargate" — Fargate capacity shares no IPC namespace with a
+/// container instance and offers none of the modes, so the sentence names the MEMBER and not a
+/// value: there is no value of it Fargate serves.
+pub fn fargate_member_unsupported_message(member: &str) -> String {
+    format!("Tasks using the Fargate launch type do not support {member}.")
+}
+
+/// `ClientException$message` for a Fargate registration whose PROCESS namespace is one Fargate
+/// does not serve: `RegisterTaskDefinition$pidMode` is "the process namespace to use for the
+/// containers in the task … On Fargate for Linux containers, the only valid value is `task`",
+/// so the sentence names the value the request asked for and the one Fargate serves.
+pub fn fargate_pid_mode_message(pid_mode: &str) -> String {
+    format!(
+        "Tasks using the Fargate launch type do not support pidMode '{pid_mode}'. The \
+         supported value for pidMode is '{}'.",
+        super::PID_MODE_TASK
+    )
+}
+
+/// The refusal a FARGATE revision earns for the TASK-LEVEL namespaces it declares, or `None`
+/// when it declares none Fargate is without.
+///
+/// The two namespace members are read in the order `RegisterTaskDefinition` declares them,
+/// `pidMode` before `ipcMode`. Each names a namespace a task would SHARE with the machine under
+/// it or hold on that machine's behalf, which is what Fargate capacity has none of for the
+/// caller: `ipcMode` is not served at all, and of the process namespaces only the one confined
+/// to the task itself is ([`super::PID_MODE_TASK`]). A member the request left out asks for
+/// nothing, and so does one spelling nothing at all.
+///
+/// Read BOTH ways, like every other rule of this module: a registration that REQUIRES Fargate
+/// is refused by it, and a stored revision that declares one of them reports no Fargate
+/// compatibility ([`TaskDefinitionRecord::needs_capacity_fargate_lacks`]).
+pub fn fargate_namespace_violation(
+    pid_mode: Option<&str>,
+    ipc_mode: Option<&str>,
+) -> Option<String> {
+    let stated = |mode: Option<&str>| {
+        mode.map(str::trim)
+            .filter(|mode| !mode.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(pid_mode) = stated(pid_mode).filter(|mode| mode != super::PID_MODE_TASK) {
+        return Some(fargate_pid_mode_message(&pid_mode));
+    }
+    stated(ipc_mode).map(|_| fargate_member_unsupported_message(IPC_MODE_MEMBER))
+}
+
 impl TaskDefinitionRecord {
     /// Whether this stored revision declares a feature Fargate provides nothing for, so
     /// Fargate is a launch type it was never validated against
@@ -206,6 +265,8 @@ impl TaskDefinitionRecord {
     /// is refused by, read off the record.
     pub fn needs_capacity_fargate_lacks(&self) -> bool {
         fargate_feature_violation(&self.container_definitions, &self.volumes).is_some()
+            || fargate_namespace_violation(self.pid_mode.as_deref(), self.ipc_mode.as_deref())
+                .is_some()
     }
 }
 

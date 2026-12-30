@@ -147,7 +147,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(StartApplicationErrorModeled::InvalidRequestException(
                 InvalidRequestException {
@@ -294,6 +293,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::STATUS_RUNNING,
             operation_id.clone(),
             now,
+        );
+        // The job this start runs writes its own lifecycle into the log stream the
+        // application's CloudWatch logging option names, from the instant the clock makes
+        // that run due (`crate::state::application_logs`).
+        crate::state::publish_job_events_when_due(
+            &self.engine,
+            ctx.callback(),
+            &mut store,
+            &name,
         );
 
         Ok(StartApplicationOutput {

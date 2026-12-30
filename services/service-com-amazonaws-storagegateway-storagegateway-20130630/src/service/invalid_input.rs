@@ -31,15 +31,24 @@
 //!   in whatever order the input shape happens to declare them in.
 //!
 //! The field list is the one variable part, and it is taken from the request: each entry is
-//! the WHOLE traversal from the operation's input to the member that was wrong, not the
-//! input member it started at. A break inside a list element names the element it was found
-//! in and the member of it that broke (`tags.1.member.key`), and a break under a nested
-//! structure names the member of that structure (`softwareUpdatePreferences.
+//! the traversal from the operation's input down to the MEMBER whose own value was wrong,
+//! not the input member it started at. A break inside a list element names the element it
+//! was found in and the member of it that broke (`tags.1.member.key`), and a break under a
+//! nested structure names the member of that structure (`softwareUpdatePreferences.
 //! automaticUpdatePolicy`), because the sentence is the only statement of WHICH field was
 //! rejected — the error carries no per-field structure — so a caller holding a twenty
 //! element list has to be able to find the one element and the one member that it is about.
 //! That traversal is already what the framework spells on a violation's path, segment by
 //! segment, so it is stated as given rather than cut down to its first segment.
+//!
+//! Where the traversal ENDS at an element of a collection rather than at a member — a list
+//! of ARNs, of ids, of days, whose element shape carries the `@length`, `@pattern` or
+//! `@range` the value broke — the field named is the collection MEMBER itself (`tapeARNs`,
+//! not `tapeARNs.1.member`), once however many of its elements broke something. An element
+//! is no field of the request: a caller maps the names in this sentence back to the
+//! parameters it sent, and it sent `tapeARNs`, so a position and the framework's synthetic
+//! element step name nothing it could correct, and would make the sentence vary with where
+//! in the list the wrong element happened to sit.
 //!
 //! # Why a front door and not the refusal seam alone
 //!
@@ -122,10 +131,11 @@ pub fn invalid_input_message(violations: &[Violation]) -> Option<String> {
 
 /// The request fields `violations` were found at, each named once and in name order.
 ///
-/// A field is the violation's whole path — the traversal from the operation's input to the
-/// member that broke a rule, as the framework spells it — so a break under a list element
-/// or a nested structure names the member that is actually wrong rather than the top-level
-/// member it was reached through.
+/// A field is the violation's path down to the MEMBER whose value broke a rule, as the
+/// framework spells it ([`field_of`]) — so a break under a list element or a nested
+/// structure names the member that is actually wrong rather than the top-level member it
+/// was reached through, while a break in an element's own value names the collection member
+/// that holds it.
 ///
 /// A field is named once however many of its constraints it broke — a value can be both
 /// too short and outside its pattern, and that is still one wrong field — and the list is
@@ -134,13 +144,33 @@ pub fn invalid_input_message(violations: &[Violation]) -> Option<String> {
 pub fn offending_fields(violations: &[Violation]) -> Vec<&str> {
     let mut fields: Vec<&str> = Vec::new();
     for violation in violations {
-        let field = violation.path.as_str();
+        let field = field_of(violation.path.as_str());
         if !field.is_empty() && !fields.contains(&field) {
             fields.push(field);
         }
     }
     fields.sort_unstable();
     fields
+}
+
+/// The request field a violation reported at `path` belongs to.
+///
+/// A path naming a member's own value IS the field. A path that ENDS at an element of a
+/// collection is a break of the collection member: the step into the element
+/// (`<1-based position>.member`, as the framework spells it) is dropped, and dropped again
+/// for a list nested directly in a list, so what is named is always a member of the request
+/// the caller can find among the parameters it sent. A step the traversal passed THROUGH to
+/// reach a member below it is kept, since that is what locates the member inside the list.
+///
+/// The element spelling is recognised by the workspace's own reader of it
+/// (`service_common::validation::list_of_element`), the one the validating walk's spelling
+/// belongs with, so this cannot drift from the paths it is handed.
+fn field_of(path: &str) -> &str {
+    let mut field = path;
+    while let Some(collection) = ::service_common::validation::list_of_element(field) {
+        field = collection;
+    }
+    field
 }
 
 /// The front door every modelled operation of this service is served behind, so a request
@@ -555,41 +585,81 @@ mod tests {
     fn a_break_under_a_structured_member_names_the_whole_path_to_it() {
         // The rows differ along the shape the traversal ran through: a member of a list
         // element, a member of a nested structure, a deeper nesting of the two, a scalar
-        // element of a list (which the framework names by position alone), and a map
-        // entry's key. Every path is one the framework's own spelling produces (member
-        // names in lowerCamel, a list element as `<1-based position>.member`).
-        let rows: [(&str, &str); 6] = [
+        // element of a list (which the framework names by position, and which is a break of
+        // the list member), a scalar element of a list reached through a list element, a
+        // list nested directly in a list, and a map entry's key. Every path is one the
+        // framework's own spelling produces (member names in lowerCamel, a list element as
+        // `<1-based position>.member`); the second column is the request field it is a
+        // break of.
+        let rows: [(&str, &str, &str); 8] = [
             (
                 "a member of a list element",
+                "bandwidthRateLimitIntervals.1.member.startHourOfDay",
                 "bandwidthRateLimitIntervals.1.member.startHourOfDay",
             ),
             (
                 "a member of a list element past the first",
                 "bandwidthRateLimitIntervals.7.member.endMinuteOfHour",
+                "bandwidthRateLimitIntervals.7.member.endMinuteOfHour",
             ),
             (
                 "a member of a nested structure",
                 "softwareUpdatePreferences.automaticUpdatePolicy",
+                "softwareUpdatePreferences.automaticUpdatePolicy",
             ),
             (
-                "a list inside a list element",
+                "an element of a list inside a list element",
                 "bandwidthRateLimitIntervals.2.member.daysOfWeek.3.member",
+                "bandwidthRateLimitIntervals.2.member.daysOfWeek",
             ),
-            ("a scalar list element", "diskIds.4.member"),
-            ("a map entry's key", "tags.1.member.key"),
+            ("a scalar list element", "diskIds.4.member", "diskIds"),
+            (
+                "a scalar list element past the first",
+                "tapeARNs.12.member",
+                "tapeARNs",
+            ),
+            (
+                "an element of a list directly inside a list",
+                "edges.1.member.2.member",
+                "edges",
+            ),
+            ("a map entry's key", "tags.1.member.key", "tags.1.member.key"),
         ];
-        for (case, path) in rows {
+        for (case, path, field) in rows {
             let violations = vec![violation(path, ViolationKind::MaxValue("23".to_string()))];
             let message = invalid_input_message(&violations);
             assert_eq!(
                 message.as_deref(),
                 Some(
-                    format!("The following request fields contain invalid input: {path}.")
+                    format!("The following request fields contain invalid input: {field}.")
                         .as_str()
                 ),
-                "case {case:?}: expected the whole path {path:?} named, got {message:?}"
+                "case {case:?}: expected the field {field:?} named for the path {path:?}, got \
+                 {message:?}"
             );
         }
+    }
+
+    #[test]
+    fn every_broken_element_of_one_list_names_that_list_once() {
+        // Several elements of one list wrong, at positions a caller chose and in no
+        // particular order, plus a flat member: the sentence names the list member once and
+        // carries no position at all.
+        let violations = vec![
+            violation("tapeARNs.3.member", ViolationKind::MinLength(50)),
+            violation(
+                "tapeARNs.3.member",
+                ViolationKind::Pattern("^arn:".to_string()),
+            ),
+            violation("tapeARNs.1.member", ViolationKind::MinLength(50)),
+            violation("gatewayARN", ViolationKind::MinLength(50)),
+        ];
+        assert_eq!(
+            offending_fields(&violations),
+            vec!["gatewayARN", "tapeARNs"],
+            "case \"two wrong elements of one list\": got {:?}",
+            offending_fields(&violations)
+        );
     }
 
     #[test]

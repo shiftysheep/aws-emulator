@@ -225,9 +225,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Modeled constraints (the enums, the tag key pattern, the member lengths) are
         // refused before this handler runs; what is left are the rules the SERVICE
         // enforces over a combination of members.
+        //
+        // The TAG SET is judged first, ahead of every other check this service makes about
+        // the request: a tag key no resource of this service may carry is what such a request
+        // is refused for, whatever else it also gets wrong
+        // ([`crate::state::invalid_tag_reason`]).
+        validate_tags(input.tags.as_deref())?;
         validate_configuration(&input.certificate_authority_configuration)?;
         validate_revocation_configuration(input.revocation_configuration.as_ref())?;
-        validate_tags(input.tags.as_deref())?;
         validate_service_affiliation(
             input.usage_mode.as_deref(),
             input.service_affiliation.as_ref(),
@@ -476,6 +481,12 @@ fn validate_configuration(
              distinguished name attribute",
         ));
     }
+    // A subject names one entity either by the attribute types the shape declares members
+    // for or by object identifiers of the caller's own, never by both
+    // ([`crate::state::subject_states_both_attribute_kinds`]).
+    if crate::state::subject_states_both_attribute_kinds(&configuration.subject) {
+        return Err(invalid_args(crate::state::MIXED_SUBJECT_MESSAGE));
+    }
     validate_algorithms(configuration)?;
     Ok(())
 }
@@ -530,7 +541,8 @@ fn validate_revocation_configuration(
                 member,
             )),
         ),
-        Some(crate::state::RevocationConfigurationFault::ConflictingMembers(rule)) => {
+        Some(crate::state::RevocationConfigurationFault::ConflictingMembers(rule))
+        | Some(crate::state::RevocationConfigurationFault::UnusableMember(rule)) => {
             Err(CreateCertificateAuthorityError::validation(rule))
         }
         Some(crate::state::RevocationConfigurationFault::Unserviceable(reason)) => {

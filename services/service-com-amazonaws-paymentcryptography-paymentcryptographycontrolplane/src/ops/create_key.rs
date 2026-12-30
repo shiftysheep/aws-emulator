@@ -233,6 +233,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides this call before anything of this service is read or written
+        // (`crate::service::authorization`). The key has no ARN yet, so the decision is taken
+        // over every key of this account and Region, with the tags the request passes in the
+        // condition context; a request that passes tags also performs this service's tagging
+        // action, so a caller that may create a key but may not tag one is refused and no key
+        // is minted.
+        let tags = input.tags.clone().unwrap_or_default();
+        let resource =
+            crate::service::authorization::every_key_resource(&crate::state::request_region(
+                ctx.parts(),
+            ));
+        crate::service::authorization::authorize_tagging(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &resource,
+            &tags,
+        )
+        .map_err(CreateKeyErrorModeled::AccessDeniedException)?;
+        crate::service::authorization::authorize_tag_on_create(&*self.engine, ctx, &resource, &tags)
+            .map_err(CreateKeyErrorModeled::AccessDeniedException)?;
         // Every modelled constraint on this input is refused by the centralized walk
         // before this body runs: `KeyAttributes` and `Exportable` being present, the
         // `KeyUsage` / `KeyClass` / `KeyAlgorithm` / `KeyCheckValueAlgorithm` /

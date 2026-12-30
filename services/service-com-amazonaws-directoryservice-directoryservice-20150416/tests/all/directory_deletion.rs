@@ -20,11 +20,11 @@
 //! naming the directory at all.
 //!
 //! That is what a delete-and-wait client reads its own deletion off: the stages tell it the
-//! teardown is still running, and the modelled not-found refusal the id then draws — from the
-//! filtered read as much as from every call whose SUBJECT the directory is, because the account
-//! holds no directory under the id and this service keeps no memory of one it minted — tells it
-//! the teardown is over. A delete of a directory whose teardown is already running finds
-//! nothing left to take away and is refused the same way.
+//! teardown is still running, and once the chain has run out the reads SCOPED by the id report
+//! nothing under it — a served page with no entry — while every call whose SUBJECT the directory
+//! is draws the modelled not-found refusal, because the account holds no directory under the id
+//! any more. A delete of a directory whose teardown is already running finds nothing left to
+//! take away and is refused the same way.
 //!
 //! The rows differ along what the three creates persist — create operation, directory type,
 //! size, edition and network type — and every pass keeps a control directory in the same
@@ -450,16 +450,22 @@ async fn a_delete_reports_the_stages_of_its_teardown_and_then_the_account_names_
         }
 
         // The id now names no directory of this account, so the reporting call filtered by
-        // it is REFUSED — the not-found answer a delete-and-wait client's poll settles on —
-        // exactly as an id no directory of this account was ever minted under is.
-        refused_with(
+        // it is SERVED and reports nothing under it — the answer a delete-and-wait client's
+        // poll settles on — while an id no directory of this account was ever minted under is
+        // refused as the unresolved filter value it is.
+        let served = ok(
             &router,
             "DescribeDirectories",
             json!({ "DirectoryIds": [id] }),
-            &invalid_directory_ids(&[id]),
             case,
         )
         .await;
+        assert_eq!(
+            descriptions(&served, case),
+            Vec::<Value>::new(),
+            "case {case:?}: expected the read filtered by the deleted {id} to report nothing, \
+             got {served}"
+        );
         refused_with(
             &router,
             "DescribeDirectories",
@@ -563,7 +569,7 @@ async fn the_account_names_the_directory_through_its_teardown_and_stops_when_it_
 }
 
 #[tokio::test]
-async fn a_deleted_id_and_one_never_minted_are_the_same_absence() {
+async fn a_deleted_id_is_served_as_nothing_while_one_never_minted_is_refused() {
     let router = service();
     let case = "the two absences";
     let deleted = create_directory(&router, minimal_create("told-apart.example.com"), case).await;
@@ -575,14 +581,13 @@ async fn a_deleted_id_and_one_never_minted_are_the_same_absence() {
     // one it is still taking away.
     await_teardown(&router, &deleted, case).await;
 
-    // A reporting call FILTERED by ids resolves each one against the directories the account
-    // HOLDS: an id it holds none under is a value the caller has to fix and is refused, naming
-    // every such value in filter order and each of them once — whether its directory was
-    // deleted or no directory was ever minted under it, because this service keeps no memory
-    // of the ids it has issued.
+    // A reporting call FILTERED by ids resolves each one against the ids this account WAS
+    // ISSUED: an id whose directory it held and has since deleted is resolved and contributes
+    // no entry to the page, while an id it was never issued is a value the caller has to fix
+    // and is refused, naming every such value in filter order and each of them once.
     //
     // The rows differ along which kinds of id the filter carries, how many of each, where the
-    // unresolved ones sit in the list and whether a live id sits beside them.
+    // never-issued ones sit in the list and whether a live id sits beside them.
     let never_a = NEVER_ISSUED[0];
     let never_b = NEVER_ISSUED[1];
     let never_c = NEVER_ISSUED[2];
@@ -601,20 +606,20 @@ async fn a_deleted_id_and_one_never_minted_are_the_same_absence() {
         FilterRow {
             subject: "the id whose directory is gone, alone",
             filter: vec![gone],
-            unresolved: vec![gone],
+            unresolved: vec![],
             reported: vec![],
         },
         FilterRow {
             subject: "the id whose directory is gone beside a live one",
             filter: vec![gone, live],
-            unresolved: vec![gone],
-            reported: vec![],
+            unresolved: vec![],
+            reported: vec![live],
         },
         FilterRow {
             subject: "the id whose directory is gone, twice over, before a live one",
             filter: vec![gone, gone, live],
-            unresolved: vec![gone],
-            reported: vec![],
+            unresolved: vec![],
+            reported: vec![live],
         },
         FilterRow {
             subject: "an id no directory was ever minted under, alone",
@@ -631,13 +636,13 @@ async fn a_deleted_id_and_one_never_minted_are_the_same_absence() {
         FilterRow {
             subject: "one of each kind, the gone id first",
             filter: vec![gone, never_b, live],
-            unresolved: vec![gone, never_b],
+            unresolved: vec![never_b],
             reported: vec![],
         },
         FilterRow {
             subject: "one of each kind, the never-minted id first",
             filter: vec![never_c, gone, never_a],
-            unresolved: vec![never_c, gone, never_a],
+            unresolved: vec![never_c, never_a],
             reported: vec![],
         },
         FilterRow {

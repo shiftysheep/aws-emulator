@@ -322,24 +322,24 @@ impl ObjectEncryption {
 
     /// The header name of the first member here that only SSE-KMS has, or `None` when this
     /// record names none of them: what a caller is told it may not combine with another
-    /// algorithm. An S3 Bucket Key counts only when it is switched ON — "Setting this
-    /// header to true causes Amazon S3 to use an S3 Bucket Key"
-    /// (`PutObjectRequest$BucketKeyEnabled`), so `false` asks for nothing KMS-only — and only
-    /// beside an algorithm the request NAMED: a write that names none asks for the encryption
-    /// its bucket's default settles, which may be an SSE-KMS one, so the member contradicts
-    /// nothing and is ignored rather than refused
-    /// ([`Self::ignoring_an_unqualified_bucket_key`] is where it is dropped). The two members
-    /// that carry a VALUE S3 would have to encrypt with — the key id and the encryption context
-    /// — are refused without that header whatever the bucket's default is (recorded behaviour).
+    /// algorithm.
+    ///
+    /// The two members that carry a VALUE S3 would have to encrypt with — the key id and the
+    /// encryption context — are refused without an SSE-KMS algorithm whatever the bucket's
+    /// default is (recorded behaviour). An S3 Bucket Key is not one of them: the member "causes
+    /// Amazon S3 to use an S3 Bucket Key for object encryption with SSE-KMS"
+    /// (`PutObjectRequest$BucketKeyEnabled`), so it states something about an SSE-KMS write and
+    /// nothing at all about any other, and a write naming it beside another algorithm — or
+    /// beside none, where the bucket's default settles the encryption — contradicts nothing and
+    /// is SERVED with the flag ignored ([`Self::ignoring_an_unqualified_bucket_key`] is where it
+    /// is dropped, and such an answer reports no S3 Bucket Key,
+    /// [`Self::reported_bucket_key_enabled`]).
     pub fn kms_only_member(&self) -> Option<&'static str> {
         if self.kms_key_id.is_some() {
             return Some("x-amz-server-side-encryption-aws-kms-key-id");
         }
         if self.kms_encryption_context.is_some() {
             return Some("x-amz-server-side-encryption-context");
-        }
-        if self.bucket_key_enabled == Some(true) && self.sse_algorithm.is_some() {
-            return Some("x-amz-server-side-encryption-bucket-key-enabled");
         }
         None
     }
@@ -349,15 +349,16 @@ impl ObjectEncryption {
     ///
     /// The member "causes Amazon S3 to use an S3 Bucket Key for object encryption with SSE-KMS"
     /// (`PutObjectRequest$BucketKeyEnabled`), so it qualifies an SSE-KMS encryption and states
-    /// nothing on its own: a write that names no algorithm at all has asked for the encryption
-    /// its bucket's default settles, and this ask is dropped so that such a write inherits that
-    /// default ([`Self::names_no_member`]) and the object records no bucket key of its own —
-    /// which is what the answer reports ([`Self::reported_bucket_key_enabled`]). Recorded
-    /// behaviour: such a write is SERVED, and its answer states the bucket's own encryption and
-    /// no bucket key.
+    /// nothing on its own: a write that names ANOTHER algorithm has asked for an encryption no
+    /// bucket key belongs to, and one that names none at all has asked for the encryption its
+    /// bucket's default settles, so the ask is dropped in both cases — such a write inherits that
+    /// default where it named nothing else ([`Self::names_no_member`]) and the object records no
+    /// bucket key of its own, which is what the answer reports
+    /// ([`Self::reported_bucket_key_enabled`]). Recorded behaviour: such a write is SERVED, and
+    /// its answer states the encryption in force and no bucket key.
     #[must_use]
     pub fn ignoring_an_unqualified_bucket_key(mut self) -> Self {
-        if self.sse_algorithm.is_none() {
+        if !self.uses_kms() {
             self.bucket_key_enabled = None;
         }
         self

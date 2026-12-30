@@ -229,6 +229,41 @@ const NUMERIC_RELATIONS: &[&str] = &["=", "<", "<=", ">", ">="];
 /// policies", filter policy constraints).
 pub const MAX_FILTER_POLICY_KEYS: usize = 5;
 
+/// How many BYTES one filter policy document may hold: the published size of a subscription
+/// filter policy (256 KiB, Amazon SNS Developer Guide, "Amazon SNS subscription filter
+/// policies", filter policy constraints), measured in UTF-8 bytes of the document as the
+/// caller sent it.
+///
+/// A document at the ceiling is stored and one byte past it is refused, with the policy the
+/// subscription already holds left in place.
+pub const MAX_FILTER_POLICY_BYTES: usize = 256 * 1024;
+
+/// The WHOLE message a filter policy past [`MAX_FILTER_POLICY_BYTES`] is refused with, or
+/// `None` when the document fits.
+///
+/// The size is a fact about the document rather than about what it says, so it is judged
+/// before the document is parsed at all: a value past the ceiling is refused for its size
+/// whether or not it reads as a policy. The sentence names the attribute whose value was
+/// measured, the ceiling and the encoding the bytes are counted in, and nothing of the
+/// document; it is reported under the member the write arrived in
+/// ([`super::AttributeMember::refusal`]) exactly as every other refusal of an attribute's
+/// value is — a document carried in the `Attributes` MAP of a `Subscribe` is told which
+/// member of the request holds the value at fault, while one given the attribute BY NAME
+/// needs no such frame.
+///
+/// Shared by every operation that writes a `FilterPolicy`, so a document one call accepts
+/// cannot be one another refuses.
+pub fn size_refusal(document: &str, member: super::AttributeMember) -> Option<String> {
+    (document.len() > MAX_FILTER_POLICY_BYTES).then(|| {
+        member.refusal(
+            FILTER_POLICY_ATTRIBUTE,
+            &format!(
+                "must be at most {MAX_FILTER_POLICY_BYTES} bytes long in UTF-8 encoding"
+            ),
+        )
+    })
+}
+
 /// How many combinations of values ONE filter policy may come to — the product of the
 /// conditions its properties list, which is what the published constraint bounds (Amazon
 /// SNS Developer Guide, "Amazon SNS subscription filter policies", filter policy

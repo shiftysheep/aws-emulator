@@ -637,12 +637,28 @@ async fn deleting_a_directory_deletes_the_snapshots_taken_of_it() {
         )
         .await;
     }
-    refused(
+    // The id of the directory itself is one this account WAS issued, so the listing scoped by
+    // it is served and reports the snapshots that are there — none, because they went with the
+    // directory; only an id this account was never issued is refused.
+    let gone = ok(
         &router,
         "DescribeSnapshots",
         json!({ "DirectoryId": first }),
-        "EntityDoesNotExistException",
         "the deleted directory",
+    )
+    .await;
+    assert_eq!(
+        gone["Snapshots"],
+        json!([]),
+        "case \"the deleted directory\": expected its snapshots to be reported as none, got \
+         {gone}"
+    );
+    refused(
+        &router,
+        "DescribeSnapshots",
+        json!({ "DirectoryId": "d-00000000ff" }),
+        "EntityDoesNotExistException",
+        "an id no directory was ever minted under",
     )
     .await;
 }

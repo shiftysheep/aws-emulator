@@ -189,12 +189,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `Entries` is modelled `len 1..25` and refused at the boundary; read it
-        // fallibly all the same, so a handler reached with an empty list answers the
+        // fallibly all the same ([`crate::state::empty_list_refusal`], this crate's one
+        // statement of that rule), so a handler reached with an empty list answers the
         // modelled error rather than reporting a batch that wrote nothing as a success.
-        if input.entries.is_empty() {
-            return Err(validation(
-                "Entries must carry at least one BatchWriteRecordEntry",
-            ));
+        if let Some(message) = crate::state::empty_list_refusal(
+            "Entries",
+            "BatchWriteRecordEntry",
+            input.entries.len(),
+        ) {
+            return Err(validation(message));
         }
 
         // The REQUEST-level `TtlDuration` "applies to all entries that do not specify
@@ -267,9 +270,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // collected here and written after it. No other lock is taken inside it either.
         {
         let mut store = state.lock();
-        // The fan-out is bounded by the request: `Entries` is modelled `len 1..25`,
-        // refused at the boundary before this handler runs, so no cardinality check is
-        // repeated here.
+        // The fan-out is bounded by the request: `Entries` is modelled `len 1..25`, held to
+        // its minimum above as well as at the boundary, so the batch never reaches here
+        // empty.
         //
         // One resolution per entry, in the order the entries arrive, so each entry is
         // written to the group IT named.
@@ -279,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let ttl_duration = entry.ttl_duration.as_ref().or(input.ttl_duration.as_ref());
 
             if let Some(message) =
-                crate::state::undeclared_target_store(entry.target_stores.as_ref())
+                crate::state::target_stores_refusal(entry.target_stores.as_ref())
             {
                 errors.push(entry_error(
                     entry,

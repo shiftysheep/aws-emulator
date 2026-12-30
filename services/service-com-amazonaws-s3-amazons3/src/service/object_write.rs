@@ -28,8 +28,9 @@
 //!    limits `crate::state::tag_set_from_header` judges the set against), then
 //! 6. the canned ACL it asks the object to be stored with
 //!    (`crate::service::wire::rejected_canned_acl`), then
-//! 7. the ENCRYPTION it asks for ([`rejected_encryption_method`], the members that
-//!    qualify it and the customer-provided key it supplies), then
+//! 7. the ENCRYPTION it asks for ([`asked_encryption`], which judges the method, the members
+//!    that qualify an SSE-KMS write and the customer-provided key the request supplies in the
+//!    order S3 answers them in), then
 //! 8. the checksum TYPE that arrived with no algorithm beside it, which states the
 //!    composition of a checksum the write named nothing to compute — the one checksum
 //!    statement judged after the encryption rather than with the values above (recorded
@@ -399,9 +400,10 @@ pub fn unreadable_retain_until_date<E>(
 /// or `None` for a write whose encryption members belong together.
 ///
 /// "This parameter is allowed if and only if `SSEAlgorithm` is set to `aws:kms` or
-/// `aws:kms:dsse`" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`): a KMS key id, an
-/// encryption context or an S3 Bucket Key names something only SSE-KMS has
-/// ([`state::ObjectEncryption::kms_only_member`]), so one of them without SSE-KMS is a
+/// `aws:kms:dsse`" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`): a KMS key id and an
+/// encryption context each name a VALUE only SSE-KMS has
+/// ([`state::ObjectEncryption::kms_only_member`], which carries why the S3 Bucket Key beside
+/// them is IGNORED rather than refused), so one of them without SSE-KMS is a
 /// parameter that is not valid for the request — `InvalidArgument` (400), in ONE class
 /// whichever member asked for it and whether the write named a non-SSE-KMS algorithm or named
 /// none at all: what the caller has to do either way is make `x-amz-server-side-encryption`
@@ -459,27 +461,187 @@ pub fn governance_bypass_refusal<E>(
     })
 }
 
-/// The refusal a write naming a member that only QUALIFIES an SSE-KMS write — the encryption
-/// context or the S3 Bucket Key — without naming that encryption earns, or `None` when it names
-/// neither.
+/// What a write STATES about the SERVER-SIDE ENCRYPTION of the object it stores: the members as
+/// the request sent them, which [`asked_encryption`] judges whole.
 ///
-/// The same rule as [`kms_only_member_refusal`], reached with the KMS KEY left out, and taken
-/// BEFORE the customer-provided key a request may also have brought: neither of these two
-/// members names an encryption METHOD, so a request carrying one without the header is told
-/// which header to add whatever else it carried (recorded response), where a KMS key beside a
-/// customer key is a second method and is refused as the combination it is
-/// (`state::ManagedEncryptionAsk`). ONE place, so the three writes that bind these members take
-/// that precedence identically.
-pub fn kms_qualifier_member_refusal<E>(
-    algorithm: Option<&str>,
-    encryption_context: Option<&str>,
-    bucket_key_enabled: Option<bool>,
-) -> Option<crate::scaffolded::Scaffolded<E>> {
-    kms_only_member_refusal(&state::ObjectEncryption {
-        sse_algorithm: algorithm.map(str::to_string),
-        kms_encryption_context: encryption_context.map(str::to_string),
-        bucket_key_enabled,
-        ..state::ObjectEncryption::default()
+/// The four S3-MANAGED members are `PutObject`'s own `ServerSideEncryption`, `SSEKMSKeyId`,
+/// `SSEKMSEncryptionContext` and `BucketKeyEnabled`, and the three beside them are the
+/// CUSTOMER-provided key's `SSECustomerAlgorithm`, `SSECustomerKey` and `SSECustomerKeyMD5`
+/// (`smithy_query(query="operation",operation="PutObject")` reports all seven as `@httpHeader`
+/// members of its input, and `CopyObject` and `CreateMultipartUpload` bind the same set).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StatedEncryption<'a> {
+    /// The algorithm the write asks the object to be encrypted under, as the codec took it — a
+    /// value the member does not publish is withheld from the codec and read back off the request
+    /// instead ([`stated_encryption_method`], which [`asked_encryption`] asks for both).
+    pub algorithm: Option<&'a str>,
+    /// The KMS key an SSE-KMS write names.
+    pub kms_key_id: Option<&'a str>,
+    /// The additional encryption context that key's data key is to be bound to.
+    pub encryption_context: Option<&'a str>,
+    /// Whether the write asks for an S3 Bucket Key.
+    pub bucket_key_enabled: Option<bool>,
+    /// The algorithm a write supplying its OWN key names it for.
+    pub customer_algorithm: Option<&'a str>,
+    /// That key itself.
+    pub customer_key: Option<&'a str>,
+    /// The client's own digest of it.
+    pub customer_key_md5: Option<&'a str>,
+}
+
+impl<'a> StatedEncryption<'a> {
+    /// These members as the request STATED them: one sent with NO VALUE states nothing at all,
+    /// so it is neither stored nor refused — the reading every encryption header of this service
+    /// is given (`state::unsupported_read_encryption_header` gives a read's the same one, and
+    /// `state::requested_customer_key` the three SSE-C members), and the one that keeps a write
+    /// naming an empty key id from being refused for a key it never asked for (recorded
+    /// behaviour: such a write is SERVED, under the encryption its bucket settles).
+    #[must_use]
+    fn stated(self) -> Self {
+        fn stated(member: Option<&str>) -> Option<&str> {
+            member.map(str::trim).filter(|value| !value.is_empty())
+        }
+        Self {
+            algorithm: stated(self.algorithm),
+            kms_key_id: stated(self.kms_key_id),
+            encryption_context: stated(self.encryption_context),
+            ..self
+        }
+    }
+
+    /// What the request asks of S3's OWN encryption — the four managed members, read as the
+    /// configuration an object stored under them records.
+    ///
+    /// An S3 Bucket Key asked for beside an algorithm that is not an SSE-KMS one — or beside no
+    /// algorithm at all — qualifies nothing the request named, so it is not part of what the
+    /// write asked for (`state::ObjectEncryption::ignoring_an_unqualified_bucket_key`): such a
+    /// write is served under the encryption it did name, or under the bucket's default where it
+    /// named none, and records no bucket key of its own.
+    #[must_use]
+    pub fn managed_encryption(self) -> state::ObjectEncryption {
+        let stated = self.stated();
+        state::ObjectEncryption {
+            sse_algorithm: stated.algorithm.map(str::to_string),
+            kms_key_id: stated.kms_key_id.map(str::to_string),
+            kms_encryption_context: stated.encryption_context.map(str::to_string),
+            bucket_key_enabled: stated.bucket_key_enabled,
+            ..state::ObjectEncryption::default()
+        }
+        .ignoring_an_unqualified_bucket_key()
+    }
+}
+
+/// What a write's encryption members settle once every rule above has held: the
+/// customer-provided key it supplied, and the configuration the object would be stored under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedEncryption {
+    /// The key the write supplied itself, `None` for a write that supplied none.
+    pub customer_key: Option<state::CustomerKey>,
+    /// The encryption the write ASKED for — that key's algorithm and digest for a write
+    /// supplying its own, else the S3-managed members it named. A record naming no member at
+    /// all is a write that asked for the encryption its bucket's default settles
+    /// (`state::ObjectEncryption::names_no_member`).
+    pub requested: state::ObjectEncryption,
+}
+
+/// The encryption a write asks for, or the refusal S3 answers it with — step 7 of the order
+/// this module's header states, judged whole and in ONE place so the three writes that bind
+/// these members (`PutObject`, `CopyObject` and `CreateMultipartUpload`) answer the same request
+/// alike.
+///
+/// A request that breaks several of these rules at once earns exactly one refusal, and WHICH is
+/// fixed (recorded responses):
+///
+/// 1. the CUSTOMER-PROVIDED key it supplied (`state::requested_customer_key` holds the order its
+///    own three members are judged in) — the secret S3 is asked to encrypt with is answered for
+///    before anything the S3-managed members say, so a set supplying no usable key is told so
+///    whatever else the request carried;
+/// 2. the encryption CONTEXT's own encoding: "a Base64-encoded string holding a UTF-8 encoded
+///    JSON of additional encryption context key-value pairs"
+///    (`PutObjectRequest$SSEKMSEncryptionContext`) — anything else is a value KMS could never be
+///    handed, which is answered for the VALUE before the combination it was sent in;
+/// 3. a member only SSE-KMS has, stated without an SSE-KMS algorithm ([`kms_only_member_refusal`]);
+/// 4. and last the algorithm itself, where it names a method S3 does not implement
+///    ([`unsupported_encryption_method`]) — after 3, because a request naming such a value
+///    BESIDE a KMS-only member is told to make the header carry an SSE-KMS value rather than
+///    that the value it sent is unsupported (recorded response).
+///
+/// What is NOT here is the S3 Bucket Key header carrying a text no BOOLEAN can read: the member
+/// is one of these, but WHEN a write that got it wrong is answered for it differs by operation
+/// (recorded responses), so each handler asks for that one where its own order puts it
+/// (`crate::service::wire::rejected_boolean_header`).
+///
+/// `parts` and `input_schema` are the request and the operation's own input, from which the
+/// value the codec never took is read back: the method as the request SENT it
+/// ([`stated_encryption_method`]).
+pub fn asked_encryption<E>(
+    stated: StatedEncryption<'_>,
+    parts: &::http::request::Parts,
+    input_schema: &::aws_smithy_schema::Schema,
+) -> Result<AskedEncryption, crate::scaffolded::Scaffolded<E>> {
+    let method = stated_encryption_method(stated.algorithm, parts, input_schema);
+    let stated = StatedEncryption {
+        algorithm: method.as_deref(),
+        ..stated
+    }
+    .stated();
+    let customer_key = state::requested_customer_key(
+        stated.customer_algorithm,
+        stated.customer_key,
+        stated.customer_key_md5,
+        state::ManagedEncryptionAsk {
+            algorithm: stated.algorithm,
+            kms_key_id: stated.kms_key_id,
+        },
+    )
+    .map_err(crate::scaffolded::Scaffolded::customer_key)?;
+    if let Some(value) = state::sse_kms::malformed_encryption_context(stated.encryption_context) {
+        return Err(crate::scaffolded::Scaffolded::invalid_argument(
+            state::sse_kms::ENCRYPTION_CONTEXT_HEADER,
+            Some(value),
+            state::sse_kms::ENCRYPTION_CONTEXT_MESSAGE,
+        ));
+    }
+    let managed = stated.managed_encryption();
+    if let Some(refusal) = kms_only_member_refusal(&managed) {
+        return Err(refusal);
+    }
+    if let Some(algorithm) = stated
+        .algorithm
+        .filter(|algorithm| !crate::ops::types::SERVER_SIDE_ENCRYPTION_VALUES.contains(algorithm))
+    {
+        return Err(unsupported_encryption_method(algorithm));
+    }
+    let requested = match &customer_key {
+        Some(key) => state::customer_key_encryption(key),
+        None => managed,
+    };
+    Ok(AskedEncryption {
+        customer_key,
+        requested,
+    })
+}
+
+/// The encryption method a write STATED, as it sent it: the member the codec took, and the text
+/// of the header itself for a value withheld from the codec because the member does not publish
+/// it (`crate::service::wire::unpublished_header_violation` is the one place such a value is read
+/// back).
+///
+/// One reading, so the rules above are judged against the value the request sent whether or not
+/// it is one the member publishes — and so a write filling the member by no header at all (the
+/// browser-form upload, `crate::service::post_object`) states it the same way.
+pub fn stated_encryption_method(
+    member: Option<&str>,
+    parts: &::http::request::Parts,
+    input_schema: &::aws_smithy_schema::Schema,
+) -> Option<String> {
+    member.map(str::to_string).or_else(|| {
+        crate::service::wire::unpublished_header_violation(
+            parts,
+            input_schema,
+            state::SERVER_SIDE_ENCRYPTION_HEADER,
+        )
+        .and_then(|violation| violation.value)
     })
 }
 

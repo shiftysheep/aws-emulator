@@ -419,16 +419,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Configures ENA Express for the network interface that this action attaches to the
         // instance" (`EnaSrdSpecification`): the request's shape and the one the attachment
         // reports carry the same two settings, so what the caller asked for round-trips
-        // through `DescribeNetworkInterfaces` rather than being dropped.
+        // through `DescribeNetworkInterfaces` rather than being dropped — read through the one
+        // reading of that specification this crate has, which reports the setting the request
+        // did not name as the OFF it asked for.
         let ena_srd_specification = input.ena_srd_specification.as_ref().map(|asked| {
-            AttachmentEnaSrdSpecification {
-                ena_srd_enabled: asked.ena_srd_enabled,
-                ena_srd_udp_specification: asked.ena_srd_udp_specification.as_ref().map(|udp| {
-                    AttachmentEnaSrdUdpSpecification {
-                        ena_srd_udp_enabled: udp.ena_srd_udp_enabled,
-                    }
-                }),
-            }
+            state::requested_ena_srd_specification(
+                asked.ena_srd_enabled,
+                asked
+                    .ena_srd_udp_specification
+                    .as_ref()
+                    .and_then(|udp| udp.ena_srd_udp_enabled),
+            )
         });
 
         // The write: the attachment is made `attaching` and the clock owes it `attached`,

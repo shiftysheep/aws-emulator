@@ -387,6 +387,8 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         eks_identity_provider_config::EKS_IDENTITY_PROVIDER_CONFIG => {
             Some(Provisioner::EksIdentityProviderConfig)
         }
+        eks_capabilities::EKS_CAPABILITY => Some(Provisioner::EksCapability),
+        eks_capabilities::EKS_CERTIFICATE_AUTHORITY => Some(Provisioner::EksCertificateAuthority),
         APIGATEWAY_DOMAIN_NAME => Some(Provisioner::ApiGatewayDomainName),
         APIGATEWAY_BASE_PATH_MAPPING => Some(Provisioner::ApiGatewayBasePathMapping),
         APIGATEWAYV2_API => Some(Provisioner::ApiGatewayV2Api),

@@ -445,24 +445,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             return Err(refusal);
         }
 
-        // And every header this write binds a BOOLEAN member from has to carry one of the two
-        // forms a boolean takes. Judged HERE for the reason the two above are — the refusal
-        // names the header in an `<ArgumentName>` of its own, which only a handler's envelope
-        // can carry, where the codec behind this service can only report a parse failure in a
-        // sentence about Rust types — through the one reading of such a value
-        // ([`crate::service::wire::rejected_boolean_header`], which is also what withholds it
-        // from that codec) and the one envelope S3 answers it with
-        // ([`crate::scaffolded::Scaffolded::invalid_boolean_header`]). After the two values
-        // above, which S3 answers for a request carrying both: a PUBLISHED value set is judged
-        // ahead of a value no type can read.
-        if let Some(header) = crate::service::wire::rejected_boolean_header(
-            ctx.parts(),
-            super::types::PUT_OBJECT_INPUT_SCHEMA,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
-                &header,
-            ));
-        }
+        // The header this write binds a BOOLEAN member from — the S3 Bucket Key — is an
+        // ENCRYPTION member, so a value no boolean can read in it is answered with this write's
+        // other encryption asks, where that argument is judged (below).
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Without the store the object cannot be recorded at all, and none of the
@@ -623,34 +608,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         }
 
         // `ServerSideEncryption` is an enum member whose value is withheld from the codec when
-        // it is outside the published set, so this is where such a value is answered: an
-        // algorithm this emulator recorded and reported back without S3 knowing it would be
-        // a value no later reader could make sense of. "The value of the parameter is not
-        // valid" is `InvalidArgument` (400), answered through the one envelope every write
-        // and the boundary itself refuse an unsupported encryption method with
-        // ([`crate::service::object_write::rejected_encryption_method`]), and
-        // `PutBucketEncryption` holds a default rule's `SSEAlgorithm` to the same published
-        // set. After the tag set and the ACL above, which S3 answers for a write carrying
-        // both.
-        if let Some(refusal) = crate::service::object_write::rejected_encryption_method(
-            ctx.parts(),
-            super::types::PUT_OBJECT_INPUT_SCHEMA,
-        ) {
-            return Err(refusal);
-        }
-        // And the MEMBER itself, for the write that does not arrive as a request header at
-        // all: the browser-form upload fills this input from a form FIELD and performs the
-        // same write (`crate::service::post_object`), so a form naming a method outside the
-        // published set reaches here with the member set and no header to read. Judged through
-        // the same envelope ([`crate::service::object_write::unsupported_encryption_method`]),
-        // so one refusal is worded one way whichever way the value arrived.
-        if let Some(algorithm) = input.server_side_encryption.as_deref() {
-            if !SERVER_SIDE_ENCRYPTION_VALUES.contains(&algorithm) {
-                return Err(
-                    crate::service::object_write::unsupported_encryption_method(algorithm),
-                );
-            }
-        }
+        // it is outside the published set, so the value the request STATED is read back off the
+        // request itself and answered with the other encryption asks below — after the tag set
+        // and the ACL above, which S3 answers for a write carrying both. The same reading serves
+        // the write that arrives as no request header at all: the browser-form upload fills this
+        // input from a form FIELD and performs the same write
+        // (`crate::service::post_object`), so a form naming a method outside the published set
+        // states it exactly as a header does.
 
         // Members whose semantics this emulator cannot carry out faithfully. Each one
         // decides something about the write that the stored object could not then
@@ -731,39 +695,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             }
         }
 
-        // The members that QUALIFY an SSE-KMS write — the encryption context and the S3 Bucket
-        // Key — are judged BEFORE the key the request supplies itself, through the one place
-        // that precedence lives
-        // ([`crate::service::object_write::kms_qualifier_member_refusal`]): neither names an
-        // encryption method of its own, so a request carrying one without
-        // `x-amz-server-side-encryption: aws:kms` is answered about the header it is MISSING
-        // whatever else it carried (recorded response), where the KMS KEY, which does name such
-        // a method, is answered with this write's other encryption asks below.
-        if let Some(refusal) = crate::service::object_write::kms_qualifier_member_refusal(
-            input.server_side_encryption.as_deref(),
-            input.ssekms_encryption_context.as_deref(),
-            input.bucket_key_enabled,
+        // The one header this write binds a BOOLEAN member from is the S3 BUCKET KEY, which is
+        // an encryption member of its own
+        // (`smithy_query(query="operation",operation="PutObject")` reports `BucketKeyEnabled`
+        // as the only boolean `@httpHeader` member of this input), so a text naming neither
+        // state is answered for HERE, with the encryption asks the member belongs to: a write
+        // that also got an EARLIER argument wrong — the canned ACL it asks the object to be
+        // stored with, say — is answered for that argument instead (recorded response), where
+        // the copy beside this write answers its own boolean ahead of the class
+        // (`crate::ops::copy_object`), so the moment is each operation's own. The reading of
+        // such a value and the envelope S3 answers it with are the ones every operation of this
+        // service judges a boolean header by
+        // ([`crate::service::wire::rejected_boolean_header`], which is also what withholds the
+        // value from the codec, and
+        // [`crate::scaffolded::Scaffolded::invalid_boolean_header`]).
+        if let Some(header) = crate::service::wire::rejected_boolean_header(
+            ctx.parts(),
+            super::types::PUT_OBJECT_INPUT_SCHEMA,
         ) {
-            return Err(refusal);
+            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
+                &header,
+            ));
         }
 
-        // And the key itself, read off the three members that carry it through the one rule
-        // every call of this service reads them by
-        // ([`crate::state::requested_customer_key`]): the algorithm S3 serves, a key of the
-        // length it takes, and the client's own digest of that key, which is the integrity check
-        // the third member exists for. Any of the three that does not hold is a value the
-        // request carried that S3 cannot use, refused before anything is stored — as is a
-        // request that names S3-managed encryption beside the key it brought.
-        let customer_key = crate::state::requested_customer_key(
-            input.sse_customer_algorithm.as_deref(),
-            input.sse_customer_key.as_deref(),
-            input.sse_customer_key_md5.as_deref(),
-            crate::state::ManagedEncryptionAsk {
+        // The ENCRYPTION this write asks for, judged whole and in the order S3 answers these
+        // members in, through the one place that order lives for every write of this service
+        // ([`crate::service::object_write::asked_encryption`]): the CUSTOMER-PROVIDED key the
+        // three SSE-C members carry, the encryption CONTEXT's own encoding, a member only
+        // SSE-KMS has stated without an SSE-KMS algorithm, and last a method S3 does not
+        // implement. Nothing is stored under an encryption any of them refuses.
+        //
+        // What comes back is what the write ASKED for: the key it supplied, whose algorithm and
+        // DIGEST are all an object records of one — exactly what S3 itself keeps, which is what
+        // every later read of the object is matched against (`crate::state::sse_customer`) — and
+        // the CONFIGURATION the object would be stored under, which is not a key and not a
+        // ciphertext: this emulator holds the bytes in this process's memory and performs no
+        // cryptography, and the configuration is what `PutObject`, `GetObject` and `HeadObject`
+        // report back as `x-amz-server-side-encryption` and its companions. A request that names
+        // none of those members inherits the bucket's default configuration instead, resolved
+        // below once the store is reachable.
+        let crate::service::object_write::AskedEncryption {
+            customer_key,
+            requested,
+        } = crate::service::object_write::asked_encryption(
+            crate::service::object_write::StatedEncryption {
                 algorithm: input.server_side_encryption.as_deref(),
                 kms_key_id: input.ssekms_key_id.as_deref(),
+                encryption_context: input.ssekms_encryption_context.as_deref(),
+                bucket_key_enabled: input.bucket_key_enabled,
+                customer_algorithm: input.sse_customer_algorithm.as_deref(),
+                customer_key: input.sse_customer_key.as_deref(),
+                customer_key_md5: input.sse_customer_key_md5.as_deref(),
             },
-        )
-        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
+            ctx.parts(),
+            super::types::PUT_OBJECT_INPUT_SCHEMA,
+        )?;
 
         // The Object Lock this write asks for the version it stores to be locked under, read
         // off the members that carry it through the one rule every write in this service
@@ -876,65 +862,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             .or_else(|| {
                 crate::service::chunked_upload::trailer_checksum_algorithm(ctx.parts())
             });
-
-        // The encryption configuration this write ASKED for, taken from the modelled
-        // members the request carried: `ServerSideEncryption` and the three that qualify
-        // it, or — for a write supplying its OWN key — that key's algorithm and digest.
-        // What is recorded is the CONFIGURATION, not a key and not a ciphertext — this
-        // emulator holds the bytes in this process's memory and performs no cryptography —
-        // and it is exactly what `PutObject`, `GetObject` and `HeadObject` report back as
-        // `x-amz-server-side-encryption` and its companions. A request that names none of
-        // them inherits the bucket's default configuration instead, resolved below once
-        // the store is reachable.
-        //
-        // A customer-provided key and an S3-managed one are alternatives, which the reading
-        // above already refused; what is left here is which of the two this write records.
-        let requested = match &customer_key {
-            Some(key) => crate::state::customer_key_encryption(key),
-            None => crate::state::ObjectEncryption {
-                sse_algorithm: input.server_side_encryption.clone(),
-                kms_key_id: input.ssekms_key_id.clone(),
-                kms_encryption_context: input.ssekms_encryption_context.clone(),
-                bucket_key_enabled: input.bucket_key_enabled,
-                ..crate::state::ObjectEncryption::default()
-            }
-            // An S3 Bucket Key asked for beside no algorithm at all qualifies nothing this
-            // request named, so it is not part of what this write asked for
-            // ([`crate::state::ObjectEncryption::ignoring_an_unqualified_bucket_key`]) and the
-            // write inherits the bucket's default encryption as one naming no member does.
-            .ignoring_an_unqualified_bucket_key(),
-        };
-        // The encryption context "is stored as object metadata and automatically gets passed
-        // on to Amazon Web Services KMS" (`PutObjectOutput$SSEKMSEncryptionContext`), and an S3
-        // Bucket Key is SSE-KMS's own: each names something only SSE-KMS has, so one of them
-        // beside another algorithm, or beside none at all, is a parameter that is not valid for
-        // this request, which S3 answers with `InvalidArgument` (400); the alternative would be
-        // storing a key id the object's encryption does not use. WHICH sentence that refusal
-        // carries is decided where every write that binds these members decides it
-        // ([`crate::service::object_write::kms_only_member_refusal`], which the two qualifying
-        // members of such a write have already been judged by above): a write that named no
-        // encryption header at all is told to ADD it, and one that named another algorithm is
-        // told the member is only valid with an SSE-KMS one.
-        if let Some(refusal) = crate::service::object_write::kms_only_member_refusal(&requested) {
-            return Err(refusal);
-        }
-
-        // And the context itself has to be the MAP that member is declared to carry: "a
-        // Base64-encoded string holding a UTF-8 encoded JSON of additional encryption context
-        // key-value pairs" (`PutObjectRequest$SSEKMSEncryptionContext`) — anything else is a
-        // value KMS could never be handed as an encryption context, so the write is refused
-        // `InvalidArgument` with the sentence that refusal publishes and the value echoed
-        // beside it ([`crate::state::sse_kms::ENCRYPTION_CONTEXT_MESSAGE`]), and nothing is
-        // stored under a context no reader could decode.
-        if let Some(value) = crate::state::sse_kms::malformed_encryption_context(
-            requested.kms_encryption_context.as_deref(),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                crate::state::sse_kms::ENCRYPTION_CONTEXT_HEADER,
-                Some(value),
-                crate::state::sse_kms::ENCRYPTION_CONTEXT_MESSAGE,
-            ));
-        }
 
         // WHO is asking is resolved BEFORE the store is locked, so the STS and IAM stores
         // this service reads the calling principal and its policies from are never reached

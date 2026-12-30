@@ -275,10 +275,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|record| (record.snapshot_identifier.clone(), record.to_wire()))
             .collect();
 
-        // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a
-        // token this codec could not have produced is refused: see `crate::state::paginate`.
-        let page = crate::state::paginate(matching, input.marker.as_deref(), page_size)
-            .map_err(DescribeDBClusterSnapshotsError::invalid_parameter_value)?;
+        // A `Marker` names the last record a page of THIS report served, so the page resumes
+        // beyond that record; a token naming no record it holds is refused, NAMING the token
+        // it could not place (`crate::state::paginate_naming_the_token`).
+        let page =
+            crate::state::paginate_naming_the_token(matching, input.marker.as_deref(), page_size)
+                .map_err(DescribeDBClusterSnapshotsError::invalid_parameter_value)?;
         Ok(DescribeDBClusterSnapshotsOutput {
             marker: page.next_marker,
             db_cluster_snapshots: Some(page.items),

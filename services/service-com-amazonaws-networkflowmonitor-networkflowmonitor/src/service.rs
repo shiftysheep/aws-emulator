@@ -23,7 +23,8 @@
 //! - `override_operation` — EDITED HERE. It serves the operation the generated routing
 //!   table names, under the layer that finishes every response of this service: one
 //!   request id, reported in the header this protocol names a request in (see
-//!   [`sdk_envelope`]). The routing decision itself is still the
+//!   [`sdk_envelope`]), and in front of it the two refusals this service decides from the
+//!   request LINE alone (see [`front_door`]). The routing decision itself is still the
 //!   model's.
 //! - `override_refusal` — EDITED HERE. How this service words a request the
 //!   framework refused before any handler ran: AWS's own envelope and clauses, with
@@ -55,6 +56,7 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 pub mod date_time_members;
+pub mod front_door;
 pub mod sdk_envelope;
 
 /// `refusal` with every enum requirement's value set listed in ASCENDING ORDER of
@@ -202,12 +204,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<aws_smithy_runtime_api::http::Response> {
         // The router calls this when a request reached this service but named no
         // modeled operation — neither `override_operation` nor the generated
-        // routing table resolved it. Returning `None` renders the protocol-correct
-        // default for this service's envelope (query -> 400 InvalidAction text/xml,
-        // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
-        // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        // routing table resolved it.
+        //
+        // ONE such request is answered by this service rather than by the entry: one whose
+        // TARGET is longer than the front door serves ([`front_door`]). That length is
+        // decided before any route is looked at, so the door cannot be shut for the routes
+        // the model binds and open for a method it does not — and the answer is the one the
+        // door gives a routed request, named by the id every answer of this service reports
+        // ([`sdk_envelope::report`]).
+        //
+        // Everything else keeps `None`, which renders the protocol-correct default for this
+        // service's envelope (query -> 400 InvalidAction text/xml, awsJson -> 404,
+        // rpcv2Cbor -> 404, rest -> 501).
+        front_door::over_long_request_target(req.uri())
+            .then(|| sdk_envelope::report(front_door::uri_too_long_response()))
     }
 
     fn override_framework_error(

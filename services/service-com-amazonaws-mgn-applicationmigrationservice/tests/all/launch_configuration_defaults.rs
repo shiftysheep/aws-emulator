@@ -43,12 +43,12 @@ const DELETE_ON_TERMINATION: &[&str] = DELETE_ON_TERMINATION_VALUES;
 
 /// A `sourceServerID` of the shape the model requires: `^s-[0-9a-zA-Z]{17}$`, length
 /// 19..19.
-fn server_id(ordinal: usize) -> String {
+pub(crate) fn server_id(ordinal: usize) -> String {
     format!("s-{ordinal:017}")
 }
 
 /// Seed `count` source servers of the emulator's account into the store.
-fn seed_source_servers(mgn: &Mgn, count: usize) {
+pub(crate) fn seed_source_servers(mgn: &Mgn, count: usize) {
     let store = mgn.store();
     let mut state = store.lock();
     for ordinal in 0..count {

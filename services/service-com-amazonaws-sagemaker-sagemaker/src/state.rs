@@ -245,7 +245,7 @@ pub use admission::{
     names_an_s3_location, no_s3_objects_found, s3_input_prefix_does_not_exist, s3_listing_refusal,
     transform_input_refusal, vpc_placement_is_incomplete, vpc_placement_refusal,
     EXECUTION_ROLE_SESSION, PROCESSING_VALIDATION_SESSION, SECURITY_GROUPS_NOT_SPECIFIED,
-    SERVICE_PRINCIPAL,
+    SERVICE_PRINCIPAL, TEMPLATE_PREVIEW_SESSION,
 };
 
 /// The Amazon S3 ACCESS slice: the one reading of an Amazon S3 location a request names and
@@ -265,7 +265,21 @@ pub use s3_access::{
 /// execution role a job's work reads it as open it, which is KMS's own decision.
 /// Re-exported below, so a handler names them as `crate::state::…` like every other slice.
 pub mod object_key_access;
-pub use object_key_access::{object_read_refusal, DECRYPT_OPERATION};
+pub use object_key_access::{
+    object_read_refusal, object_session_read_refusal, ReadingIdentity, DECRYPT_OPERATION,
+};
+
+/// The WORKER UI slice: the Liquid a worker UI template renders through, and the addresses it
+/// hands a worker for the Amazon S3 objects the task it renders references. Re-exported below,
+/// so a handler names them as `crate::state::…` like every other slice.
+pub mod ui_template;
+pub use ui_template::{
+    granted_object_path, granted_read_refusal, human_task_ui_does_not_exist,
+    not_authorized_to_assume, render_worker_ui, task_input_is_not_json, GrantedObjectRead,
+    RenderedUi, RenderingFailure, UiTemplateRefusal, ASSUME_ROLE_ERROR_CODE,
+    BOTH_TEMPLATE_SOURCES, GRANT_READ_ACCESS_FILTER, HUMAN_TASK_UI_ENTITY, NO_TEMPLATE_TO_RENDER,
+    RENDER_BOUND_CODE, S3_PRESIGN_FILTER, TASK_OBJECT_PLANE_SEGMENT, TEMPLATE_ERROR_CODE,
+};
 
 /// The CONTAINER IMAGE slice: the one reading of a container image path a request names, and
 /// the sentence a path that is no reference at all is refused with. Re-exported below, so a
@@ -1758,6 +1772,12 @@ pub use tag_namespace::*;
 pub mod hub_content;
 pub use hub_content::*;
 
+/// The hub content ARTIFACT slice: the files one stored content version holds, where each of
+/// them lives, and the pre-signed address a caller downloads it from. Re-exported below, so a
+/// handler names them as `crate::state::…` like every other slice.
+pub mod hub_content_artifacts;
+pub use hub_content_artifacts::*;
+
 /// The AWS-MANAGED PUBLIC HUB slice: the hub Amazon Web Services publishes its model
 /// catalogue in and the catalogue entry a reference to one of its models resolves to.
 /// Re-exported below, so a handler names them as `crate::state::…` like every other slice.
@@ -3186,6 +3206,12 @@ pub fn model_package_lookup_key(identifier: &str) -> &str {
 /// Per-service state for com-amazonaws-sagemaker-sagemaker. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsSagemakerSagemakerState {
+    /// The addresses rendered worker UI templates handed a worker, each naming the Amazon S3
+    /// object it serves and the role that read is made as ([`GrantedObjectRead`]). A list
+    /// rather than a map because it is a bounded HISTORY, oldest first out
+    /// (`record_granted_object_read`), the way the presigned-URL grants of a resource are
+    /// kept; `crate::service::task_object` resolves a fetch against it.
+    pub granted_object_reads: Vec<GrantedObjectRead>,
     /// HyperPod clusters and the cluster policies on them: one field for that whole
     /// slice, whose records, quota, statuses and id mint live in [`cluster_policy`].
     pub cluster_policies: cluster_policy::Store,

@@ -703,9 +703,9 @@ async fn a_security_group_whose_network_or_id_is_unknown_is_refused() {
             "case {case:?}: expected {REFUSED_READ_STATUS}, got {status} with {body}"
         );
         assert_eq!(
-            body["message"].as_str(),
+            body.as_str(),
             Some(SECURITY_GROUP_READ_REFUSED_MESSAGE),
-            "case {case:?}: expected the fixed refusal sentence, got {body}"
+            "case {case:?}: expected the fixed refusal sentence as the whole body, got {body}"
         );
     }
 

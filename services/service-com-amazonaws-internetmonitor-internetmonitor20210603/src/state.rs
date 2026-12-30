@@ -988,6 +988,73 @@ pub const INVALID_TIME_WINDOW_MESSAGE: &str = "Invalid time window specified";
 /// [`crate::service::addressed_monitor`].
 pub const INVALID_MONITOR_NAME_MESSAGE: &str = "Monitor name contains invalid characters";
 
+/// The message `ListInternetEvents` words a page size outside the range its own page-size
+/// member publishes with, carried by the modelled `ValidationException` (HTTP 400).
+///
+/// Fixed text, like [`INVALID_TIME_WINDOW_MESSAGE`]: it states the class of the failure and
+/// interpolates neither the rejected size nor either bound. Where it applies is
+/// [`crate::service::enforced_bounds`].
+pub const INVALID_MAX_RESULTS_MESSAGE: &str = "Invalid max results";
+
+/// The least a percentage of a monitor's health-event configuration may be: the minimum
+/// `Percentage` publishes (`smithy_query(query="shape",shape="Percentage")` — `double`,
+/// `@range` 0..100, `@default` 0), which is also every such member's modelled default.
+pub const PERCENTAGE_MIN: f64 = 0.0;
+
+/// The maximum `Percentage` publishes (see [`PERCENTAGE_MIN`]), and the first value a
+/// health-event percentage is refused at: Internet Monitor stores such a percentage below
+/// the whole 100%, so the accepted interval is [`PERCENTAGE_MIN`] up to but NOT including
+/// this bound. Both bounds are what a refusal states ([`percentage_out_of_range_message`]).
+pub const PERCENTAGE_MAX: f64 = 100.0;
+
+/// How a refusal closes the interval of a SCORE threshold — the health-event thresholds of
+/// a monitor's configuration — stating a maximum the member's values stop below.
+pub const PERCENTAGE_MAX_EXCLUDED: char = ')';
+
+/// How a refusal closes the interval of the traffic share a local health event needs
+/// (`MinTrafficImpact`), stating the maximum as one of that member's own values. The bound
+/// enforced is the same ([`stored_percentage`]); only the interval this service states for
+/// the member differs, as Internet Monitor words each of them.
+pub const PERCENTAGE_MAX_INCLUDED: char = ']';
+
+/// Whether `value` is a health-event percentage this service stores: at least
+/// [`PERCENTAGE_MIN`] and below [`PERCENTAGE_MAX`].
+///
+/// One rule for every percentage of a monitor's health-event configuration — the two
+/// thresholds `HealthEventsConfig` carries and the two members of each
+/// `LocalHealthEventsConfig` under it — so no two of them are bounded differently.
+pub fn stored_percentage(value: f64) -> bool {
+    (PERCENTAGE_MIN..PERCENTAGE_MAX).contains(&value)
+}
+
+/// Whether `value` is inside the range `Percentage` PUBLISHES, both bounds included.
+///
+/// That range is what the framework's own boundary walk measures a percentage against, and
+/// it refuses a value outside it as the input-validation failure this service words with
+/// [`INVALID_REQUEST_BODY_MESSAGE`]. So a value has to be inside the published range before
+/// this service's own, narrower bound ([`stored_percentage`]) is the one that refuses it —
+/// which is the only class [`percentage_out_of_range_message`] states.
+pub fn modelled_percentage(value: f64) -> bool {
+    (PERCENTAGE_MIN..=PERCENTAGE_MAX).contains(&value)
+}
+
+/// The message this service words a health-event percentage it will not store with, carried
+/// by the modelled `ValidationException` (HTTP 400): the member `member_path` names, the
+/// interval that member's values lie in, and the value the request carried.
+///
+/// The fixed text is the frame around them; the member path comes from the request's own
+/// configuration (the member under `HealthEventsConfig` that carried the value, and the
+/// local configuration it sits in), the bounds are the published ones, `closing` is how the
+/// interval of that member ends ([`PERCENTAGE_MAX_EXCLUDED`], [`PERCENTAGE_MAX_INCLUDED`]),
+/// and the value is rendered to six fractional digits as this service renders a rejected
+/// percentage.
+pub fn percentage_out_of_range_message(member_path: &str, closing: char, value: f64) -> String {
+    format!(
+        "{member_path} not within expected range [{PERCENTAGE_MIN:?}; {PERCENTAGE_MAX:?}{closing}: \
+         {value:.6}"
+    )
+}
+
 /// Refuse a time window whose start instant lies after its end instant, which selects no
 /// instant at all.
 ///

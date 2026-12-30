@@ -584,6 +584,11 @@ pub struct BuildPrincipal<'a> {
 /// `None` — withhold nothing — for everything that is not an answer, as [`role_withholds`]
 /// reads those.
 ///
+/// Both documents are decided against the condition context the CALL itself carries
+/// ([`build_call_context`]), so a statement scoped to the principal a build's call is made by —
+/// or to the project it is made for — is decided against what that call really carries rather
+/// than against a key nothing supplies.
+///
 /// Amazon ECR's own in-process pull gate combines the same two documents for a compute service
 /// pulling an image (`service-com-amazonaws-ecr-amazonec2containerregistry-v20150921`'s
 /// `state::registry_pull`); it reads the IAM store directly, which this crate cannot, so the two
@@ -598,6 +603,9 @@ pub async fn withholds(
 ) -> Option<Withheld> {
     use ::service_common::iam_authorization::Decision;
 
+    // What the call ITSELF carries, which both documents are decided against: the project the
+    // build belongs to and the principal the call is made by ([`build_call_context`]).
+    let context = build_call_context(as_whom.role_arn, as_whom.project_arn);
     let stated = shared.map_or(Decision::NotStated, |document| {
         shared_decision(
             document,
@@ -605,6 +613,7 @@ pub async fn withholds(
             resource,
             as_whom.principal,
             as_whom.role_arn,
+            &context,
         )
     });
     // The resource's own document says no, which no identity-based grant can lift.
@@ -617,7 +626,7 @@ pub async fn withholds(
         as_whom.role_arn,
         action,
         resource,
-        &build_request_context(as_whom.project_arn),
+        &context,
     )
     .await;
     // Nothing denies, and the resource shares itself with this role: the call is allowed
@@ -642,12 +651,17 @@ pub async fn withholds(
 /// The document arrives already READ (`::service_common::iam_authorization::PreparedDocument`):
 /// one push decides every action it performs against the same policy, so the text is parsed once
 /// per push rather than once per question asked of it.
+///
+/// `context` is what the call carries ([`build_call_context`]): a statement of such a document is
+/// routinely scoped to the principal that may act on the resource — `aws:PrincipalArn` — and a
+/// clause over a key the decision carries no value for is decided for neither side.
 fn shared_decision(
     document: &::service_common::iam_authorization::PreparedDocument,
     action: &str,
     resource: &str,
     principal: &str,
     role_arn: &str,
+    context: &[(String, String)],
 ) -> ::service_common::iam_authorization::Decision {
     use ::service_common::iam_authorization as iam;
 
@@ -655,8 +669,13 @@ fn shared_decision(
     let mut with_account = named.to_vec();
     with_account.extend(iam::account_principals(role_arn));
     let decided = |principals: &[String]| {
-        iam::resource_outcome_prepared(document, &iam::Request::new(action, resource, principals))
-            .decision
+        iam::resource_outcome_prepared(
+            document,
+            &iam::Request::new(action, resource, principals)
+                .with_context(context)
+                .with_published_keys(PRINCIPAL_CONTEXT_KEYS),
+        )
+        .decision
     };
     if decided(&with_account) == iam::Decision::Denied {
         return iam::Decision::Denied;
@@ -689,7 +708,7 @@ pub async fn role_withholds(
         role_arn,
         action,
         resource,
-        &build_request_context(project_arn),
+        &build_call_context(role_arn, project_arn),
     )
     .await
     .withheld
@@ -700,10 +719,11 @@ pub async fn role_withholds(
 /// key, is read against the ARN of the project whose build is making the call.
 const PROJECT_ARN_CONTEXT_KEY: &str = "codebuild:projectArn";
 
-/// The condition context ONE call made FOR a build carries: what CodeBuild states about that
-/// build in the request it makes on the build's behalf, as the `(key, value)` pairs the
-/// simulation of the role's policies is asked with
-/// (`::service_common::iam_role::role_action_decision_through`).
+/// The SERVICE-SPECIFIC half of the condition context ONE call made FOR a build carries: what
+/// CodeBuild states about that build in the request it makes on the build's behalf, as the
+/// `(key, value)` pairs the simulation of the role's policies is asked with
+/// (`::service_common::iam_role::role_action_decision_through`). The keys that name the principal
+/// such a call is made BY are the other half ([`build_call_context`]).
 ///
 /// A build runs as its project's service role, and a grant on such a role is routinely scoped
 /// to the project it is granted FOR — written as the policy variable `${codebuild:projectArn}`
@@ -722,6 +742,53 @@ pub(super) fn build_request_context(project_arn: &str) -> Vec<(String, String)> 
         PROJECT_ARN_CONTEXT_KEY.to_string(),
         project_arn.to_string(),
     )]
+}
+
+/// The global condition keys that name the PRINCIPAL a call is made by: "aws:PrincipalArn — the
+/// ARN of the principal that made the request" and "aws:PrincipalAccount — the account the
+/// principal belongs to" (AWS General Reference, *Global condition context keys*).
+///
+/// "For IAM roles, the request context returns the ARN of the role, not the ARN of the user that
+/// assumed the role" (`aws:PrincipalArn`), so a call made FOR a build — which is made by an
+/// assumed-role session of the project's service role — answers the key with the ROLE's ARN,
+/// whatever session a refusal of it names.
+const PRINCIPAL_ARN_CONTEXT_KEY: &str = "aws:PrincipalArn";
+/// See [`PRINCIPAL_ARN_CONTEXT_KEY`].
+const PRINCIPAL_ACCOUNT_CONTEXT_KEY: &str = "aws:PrincipalAccount";
+
+/// The two keys above, which a decision about a build's call MODELS: this emulator knows the
+/// identity such a call is made by exactly, so a statement asking whether one of them is present
+/// — rather than what it equals — is decided rather than left undecided.
+const PRINCIPAL_CONTEXT_KEYS: &[&str] =
+    &[PRINCIPAL_ARN_CONTEXT_KEY, PRINCIPAL_ACCOUNT_CONTEXT_KEY];
+
+/// The WHOLE condition context ONE call made for a build carries: what CodeBuild states about the
+/// build ([`build_request_context`]) together with the keys that name the principal the call is
+/// made by ([`PRINCIPAL_ARN_CONTEXT_KEY`]).
+///
+/// Both documents in force are decided against it ([`withholds`]): a bucket policy that admits
+/// only the build's service role is routinely written as a `Deny` of every principal whose
+/// `aws:PrincipalArn` is not that role, and a clause over a key the decision carries no value for
+/// is decided for neither side — which, on a `Deny`, withholds the call. The principal keys are
+/// NOT among the pairs recorded for the calls this build makes to another service
+/// ([`super::build_role_session`]): the service serving such a call answers them from the
+/// credential it was signed with, which speaks for this very session.
+///
+/// A value that names no role of this account carries no account to state, so only the ARN key
+/// travels for it — exactly as nothing else about such a role can be established.
+fn build_call_context(role_arn: &str, project_arn: &str) -> Vec<(String, String)> {
+    let mut context = build_request_context(project_arn);
+    context.push((
+        PRINCIPAL_ARN_CONTEXT_KEY.to_string(),
+        role_arn.to_string(),
+    ));
+    if let Some(account) = ::service_common::arn::parse(role_arn)
+        .map(|parsed| parsed.account.to_string())
+        .filter(|account| !account.is_empty())
+    {
+        context.push((PRINCIPAL_ACCOUNT_CONTEXT_KEY.to_string(), account));
+    }
+    context
 }
 
 /// The ARN of the project the build `build_id` belongs to, which is what

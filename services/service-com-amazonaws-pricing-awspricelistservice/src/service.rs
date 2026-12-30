@@ -135,27 +135,44 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The MESSAGE itself is the shared one
         // (`service_common::validation_message::aws_validation_refusal`): the same
         // `<N> validation error(s) detected: ` envelope over the same clauses, with the
-        // two renderings AWS words differently from the framework applied — a `@pattern`
+        // rendering AWS words differently from the framework applied — a `@pattern`
         // requirement quoted WITHOUT the pair of anchors a whole-value pattern wraps it
-        // in, and a collection that broke its `@length` stated with no value. The CHECK
-        // still runs the model's pattern as written; only the quoting changes. Only the
-        // CODE is this service's, so the two cannot drift. That one call also decides
-        // WHICH refusals are restated — it answers `None` for anything that is not a
-        // constraint refusal — so the only guard spelled here is the destructuring the
+        // in. The CHECK still runs the model's pattern as written; only the quoting
+        // changes. Only the CODE is this service's, so the two cannot drift. That one call
+        // also decides WHICH refusals are restated — it answers `None` for anything that is
+        // not a constraint refusal — so the only guard spelled here is the destructuring the
         // restatement below needs, which declines exactly what that call declines.
+        //
+        // The VALUE half of a clause is restored before this seam is reached, around the
+        // operation ([`super::stated_error_bodies`]): this seam is handed the violations
+        // alone, so neither the whole value the framework elided nor the collection it
+        // summarised can be recovered here.
         //
         // The one thing restated BEFORE that call is the value set an enumerated member's
         // clause quotes, which this service states as it publishes it rather than as the
         // model declares it ([`enum_value_set`], which holds only this service's data and
         // defers the restatement itself to the same shared home). The check is untouched
         // there too: only the quoting moves.
+        //
+        // The ORDER the clauses of ONE member are stated in is this service's as well, and
+        // it is not the order the walk collected them in: the EXPRESSION a value had to
+        // match is stated ahead of every other requirement of the same member, because the
+        // expression is the shape of the value and a length bound is a bound ON that shape.
+        // Members stay where the walk found them. That derivation is the shared one
+        // (`service_common::validation_message::in_pattern_first_order`); only the choice of
+        // it is this service's, and nothing but the order changes — each clause, its member
+        // path and its requirement stay the framework's.
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
+        let restated: Vec<smithy_server_runtime::Violation> = violations
+            .iter()
+            .map(enum_value_set::as_this_service_states_it)
+            .collect();
         let stated = Refusal::Invalid(
-            violations
-                .iter()
-                .map(enum_value_set::as_this_service_states_it)
+            ::service_common::validation_message::in_pattern_first_order(&restated)
+                .into_iter()
+                .cloned()
                 .collect(),
         );
         let stated = ::service_common::validation_message::aws_validation_refusal(&stated)?;

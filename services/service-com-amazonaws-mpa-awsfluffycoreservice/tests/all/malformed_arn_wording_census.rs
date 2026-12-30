@@ -93,29 +93,42 @@ impl Wording {
     }
 }
 
-/// One ARN-valued member of this service, named by the operation that takes it. The
-/// members of all three classes are represented: two that address an approval team (the
-/// two member names the model uses for it), both that address an identity source, and four
-/// of the rest, spanning a session's ARN, both policy references and a `ResourceArn`.
+/// One ARN-valued member of this service, named by the operation that takes it. Every
+/// member an operation of this service is ADDRESSED BY is represented, across all three
+/// classes: all six that address an approval team (both member names the model uses for
+/// it, over the reads and the writes alike), both that address an identity source, and
+/// five of the rest, spanning both members that address a session, both policy references
+/// and a `ResourceArn` — so the census covers each member the model gives an ARN
+/// `@pattern` as well as the members whose grammar this service declares itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Member {
     GetApprovalTeam,
+    UpdateApprovalTeam,
+    StartActiveApprovalTeamDeletion,
+    DeleteInactiveApprovalTeamVersion,
+    StartApprovalTeamBaseline,
     ListSessions,
     GetIdentitySource,
     DeleteIdentitySource,
     GetSession,
+    CancelSession,
     GetPolicyVersion,
     ListPolicyVersions,
     ListTagsForResource,
 }
 
 impl Member {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 13] = [
         Self::GetApprovalTeam,
+        Self::UpdateApprovalTeam,
+        Self::StartActiveApprovalTeamDeletion,
+        Self::DeleteInactiveApprovalTeamVersion,
+        Self::StartApprovalTeamBaseline,
         Self::ListSessions,
         Self::GetIdentitySource,
         Self::DeleteIdentitySource,
         Self::GetSession,
+        Self::CancelSession,
         Self::GetPolicyVersion,
         Self::ListPolicyVersions,
         Self::ListTagsForResource,
@@ -126,10 +139,15 @@ impl Member {
     /// clause states in lowerCamel.
     fn wording(self) -> Wording {
         match self {
-            Self::GetApprovalTeam => Wording::ConstraintReport("arn"),
+            Self::GetApprovalTeam
+            | Self::UpdateApprovalTeam
+            | Self::StartActiveApprovalTeamDeletion
+            | Self::DeleteInactiveApprovalTeamVersion
+            | Self::StartApprovalTeamBaseline => Wording::ConstraintReport("arn"),
             Self::ListSessions => Wording::ConstraintReport("approvalTeamArn"),
             Self::GetIdentitySource | Self::DeleteIdentitySource => Wording::IdentitySource,
             Self::GetSession
+            | Self::CancelSession
             | Self::GetPolicyVersion
             | Self::ListPolicyVersions
             | Self::ListTagsForResource => Wording::Fixed,
@@ -144,6 +162,34 @@ impl Member {
             Self::GetApprovalTeam => {
                 harness
                     .call("GET", &format!("/approval-teams/{label}"), None)
+                    .await
+            }
+            Self::UpdateApprovalTeam => {
+                harness
+                    .call(
+                        "PATCH",
+                        &format!("/approval-teams/{label}"),
+                        Some(json!({ "Description": "a new description" })),
+                    )
+                    .await
+            }
+            Self::StartActiveApprovalTeamDeletion => {
+                harness
+                    .call("POST", &format!("/approval-teams/{label}?Delete"), None)
+                    .await
+            }
+            Self::DeleteInactiveApprovalTeamVersion => {
+                harness
+                    .call("DELETE", &format!("/approval-teams/{label}/1"), None)
+                    .await
+            }
+            Self::StartApprovalTeamBaseline => {
+                harness
+                    .call(
+                        "POST",
+                        &format!("/approval-teams/{label}/baseline"),
+                        Some(json!({})),
+                    )
                     .await
             }
             Self::ListSessions => {
@@ -166,6 +212,7 @@ impl Member {
                     .await
             }
             Self::GetSession => harness.call("GET", &format!("/sessions/{label}"), None).await,
+            Self::CancelSession => harness.call("PUT", &format!("/sessions/{label}"), None).await,
             Self::GetPolicyVersion => {
                 harness
                     .call("GET", &format!("/policy-versions/{label}"), None)
@@ -196,7 +243,12 @@ impl Member {
         let policy = "arn:aws:mpa:::aws:policy/IdentityCenter/MPAApprovalTeamPolicy".to_string();
         let policy_version = format!("{policy}/$DEFAULT");
         match self {
-            Self::GetApprovalTeam | Self::ListSessions => vec![
+            Self::GetApprovalTeam
+            | Self::UpdateApprovalTeam
+            | Self::StartActiveApprovalTeamDeletion
+            | Self::DeleteInactiveApprovalTeamVersion
+            | Self::StartApprovalTeamBaseline
+            | Self::ListSessions => vec![
                 ("an identity source's ARN", identity_source),
                 ("an approval session's ARN", session),
             ],
@@ -204,7 +256,7 @@ impl Member {
                 ("an approval team's ARN", team),
                 ("an approval session's ARN", session),
             ],
-            Self::GetSession => vec![
+            Self::GetSession | Self::CancelSession => vec![
                 ("an approval team's ARN", team),
                 ("an identity source's ARN", identity_source),
                 (

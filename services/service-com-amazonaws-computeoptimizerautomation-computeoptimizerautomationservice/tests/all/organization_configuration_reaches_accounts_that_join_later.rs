@@ -227,7 +227,10 @@ pub(crate) fn join_organization(
 }
 
 /// The whole recommended-action inventory an enabled account holds, by id.
-fn whole_inventory(account_id: &str) -> Vec<String> {
+///
+/// `pub(crate)` so the sibling suites read the inventory an enablement produces
+/// through ONE spelling of it.
+pub(crate) fn whole_inventory(account_id: &str) -> Vec<String> {
     state::recommended_action_inventory(account_id)
         .into_iter()
         .map(|(action_id, _)| action_id)

@@ -64,7 +64,7 @@ type PublishedRecord = (
 /// Source: the published cluster-parameter record of a `docdb` family. A parameter whose value
 /// is a SELECTION of words publishes those words as its domain and `list` as its data type; a
 /// numeric one publishes `<low>-<high>`.
-const PUBLISHED: [PublishedRecord; 9] = [
+const PUBLISHED: [PublishedRecord; 10] = [
     (
         "audit_logs",
         "4.0.0",
@@ -100,11 +100,19 @@ const PUBLISHED: [PublishedRecord; 9] = [
         ENGINE_SOURCE,
     ),
     (
+        "planner_version",
+        "8.0.0",
+        "float",
+        "1.0,2.0,3.0",
+        "Planner version to execute the query",
+        PUBLISHED_SOURCE,
+    ),
+    (
         "profiler",
         "4.0.0",
         "string",
         "enabled,disabled",
-        "Enables database profiler.",
+        "Enables profiling for slow operations",
         PUBLISHED_SOURCE,
     ),
     (
@@ -112,7 +120,7 @@ const PUBLISHED: [PublishedRecord; 9] = [
         "4.0.0",
         "float",
         "0.0-1.0",
-        "Fraction of slow operations that should be profiled or logged.",
+        "Sampling rate for logged operations",
         PUBLISHED_SOURCE,
     ),
     (

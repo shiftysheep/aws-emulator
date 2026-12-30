@@ -170,6 +170,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.option_group_description,
         )
         .map_err(CreateOptionGroupError::invalid_parameter_value)?;
+        // `Tags` are STORED on the group, so the published tag bounds are checked before
+        // anything is stored, and the reserved namespaces `Tag$Key` and `Tag$Value` publish
+        // bind the caller that named them: a key or value under one refuses the whole request
+        // and creates no group, while the in-process path a resource is provisioned for a
+        // stack on still carries the records AWS writes there itself
+        // ([`crate::state::check_created_tags`]).
+        crate::state::check_created_tags(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(CreateOptionGroupError::invalid_parameter_value)?;
 
         // No store means this service was mounted on an engine it has no state in,
         // so it cannot serve the operation at all. Unreachable with the engine the

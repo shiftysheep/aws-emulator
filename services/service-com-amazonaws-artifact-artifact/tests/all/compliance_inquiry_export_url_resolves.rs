@@ -29,7 +29,7 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// The path prefix the export documents are published under (`crate::state`'s
 /// `EXPORT_DOCUMENT_PATH_PREFIX`), spelled out here so a change to it has to be made
 /// deliberately in both places.
-const EXPORT_DOCUMENT_PATH_PREFIX: &str = "/v1/compliance-inquiry/download";
+const EXPORT_DOCUMENT_PATH_PREFIX: &str = "/_aws/artifact/compliance-inquiry/download";
 
 /// The host an announced URL names when the request carried no endpoint to read: a
 /// loopback literal (`crate::state`'s `LOOPBACK_HOST`), because this emulator is what
@@ -374,7 +374,7 @@ async fn a_host_that_is_not_an_endpoint_is_not_announced() {
     // space, and the empty value. Each must announce the loopback literal instead of
     // being reflected back into a URL this service hands out.
     for forged in [
-        "elsewhere.example.com/v1/compliance-inquiry/download",
+        "elsewhere.example.com/_aws/artifact/compliance-inquiry/download",
         "elsewhere.example.com?x=1",
         "user@elsewhere.example.com",
         "elsewhere example com",
@@ -442,7 +442,7 @@ async fn an_unusable_host_leaves_the_uri_authority_to_be_announced() {
     // as the case above, each now beside an endpoint on the request URI.
     const AUTHORITY: &str = "127.0.0.1:9297";
     for forged in [
-        "elsewhere.example.com/v1/compliance-inquiry/download",
+        "elsewhere.example.com/_aws/artifact/compliance-inquiry/download",
         "elsewhere.example.com?x=1",
         "user@elsewhere.example.com",
         "elsewhere example com",

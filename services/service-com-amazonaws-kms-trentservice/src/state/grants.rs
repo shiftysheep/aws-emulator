@@ -405,6 +405,103 @@ pub fn issuing_account_arn() -> String {
     ::engine::emulator_arn("iam", "", "root")
 }
 
+/// Issue the grant an AWS SERVICE holds on `key_identifier` for the key operations it
+/// performs ON ITS OWN BEHALF, answering the `GrantId` minted for it.
+///
+/// # Why this exists beside `CreateGrant`
+///
+/// "Encryption context grant constraints … apply only to cryptographic operations that
+/// support an encryption context" and a grant carrying one "must include only operations
+/// that support an encryption context"
+/// (`smithy_query(query="doc",shape="GrantConstraints")`,
+/// `smithy_query(query="doc",shape="CreateGrantRequest",member="Operations")`), so the key
+/// operations a service performs for ITSELF — reading the key's metadata, giving an
+/// authorization back — cannot live under the constraint that confines a resource's data-key
+/// operations to that resource. They are therefore held in a SECOND grant to the service
+/// principal with NO constraints at all, which `CreateGrant` cannot express: "when you specify
+/// a GranteeServicePrincipal, you must also specify a SourceArn grant constraint"
+/// (`smithy_query(query="doc",shape="CreateGrantRequest",member="GranteeServicePrincipal")`),
+/// and `GranteePrincipal` takes an AWS principal's ARN rather than a service principal
+/// ([`names_a_principal_arn`]). This is the path an AWS service's own grant on a customer
+/// managed key is issued through, and `kms:ListGrants` reports it beside the constrained one,
+/// which is what a key owner auditing the key reads.
+///
+/// The authorization is still KMS's OWN decision, taken for `caller` exactly as `CreateGrant`
+/// takes it for a request that arrives through that service
+/// ([`authorization::authorize_use`]), and the same bounds apply — so a caller the authorities
+/// in force do not reach, a key whose state admits no use and a key already holding
+/// [`MAX_GRANTS_PER_KEY`] grants mint nothing.
+///
+/// `Err` carries why nothing was minted, for the asking service to log: this is not a request
+/// of a client's, so there is no response to word it in.
+///
+/// `service_principal` is the service's regional endpoint name, which is BOTH the grantee the
+/// grant is issued to and the `kms:ViaService` value the authorization decision is taken
+/// under: the grant covers the calls that service makes to this one through its own endpoint.
+pub fn issue_service_grant(
+    state: &mut super::ComAmazonawsKmsTrentserviceState,
+    caller: &authorization::Caller,
+    region: &str,
+    key_identifier: &str,
+    service_principal: &str,
+    operations: &[&str],
+) -> Result<String, String> {
+    let (key_id, key_arn) = {
+        let super::KeyRef::Found(key) = state.resolve(region, key_identifier) else {
+            return Err(format!("{region} holds no key {key_identifier} names"));
+        };
+        // "The KMS key that you use for this operation must be in a compatible key state"
+        // (`smithy_query(query="doc",shape="CreateGrant")`) — the same pre-condition the
+        // public operation holds a request to.
+        if key.key_state != super::KEY_STATE_ENABLED {
+            return Err(super::invalid_state_message(key));
+        }
+        authorization::authorize_use(
+            caller,
+            state,
+            region,
+            key,
+            authorization::RequestedUse::through_service("CreateGrant", service_principal),
+            None,
+            None,
+        )?;
+        (key.key_id.clone(), key.arn.clone())
+    };
+    if state.grants_for_key(region, &key_id).len() >= MAX_GRANTS_PER_KEY
+        || !state.has_room_for_another_grant()
+    {
+        return Err(format!(
+            "{key_arn} already holds every grant this endpoint can hold for it"
+        ));
+    }
+    let Some(grant_id) = mint_grant_id() else {
+        return Err("the KMS random source is unavailable".to_string());
+    };
+    state.insert_grant(Grant {
+        grant_id: grant_id.clone(),
+        key_id,
+        key_arn,
+        region: region.to_string(),
+        issuing_account: issuing_account_arn(),
+        // Unnamed, as a grant an AWS service issues for itself is: `Name` is the member a
+        // RETRY of a `CreateGrant` is recognised by, and nothing retries this.
+        name: None,
+        creation_date: SystemTime::now(),
+        // The grantee IS the service, which is what a grant reader reports under
+        // `GranteePrincipal` ([`Grant::grantee_identity`]) and what says the grantee is a
+        // service.
+        grantee_principal: None,
+        grantee_service_principal: Some(service_principal.to_string()),
+        retiring_principal: None,
+        // The principal that takes this authorization is the one that gives it back.
+        retiring_service_principal: Some(service_principal.to_string()),
+        operations: operations.iter().map(|operation| (*operation).to_string()).collect(),
+        // NO constraints: that is the whole point of this grant (see above).
+        constraints: None,
+    });
+    Ok(grant_id)
+}
+
 /// How a `GrantId` that cannot name any grant is refused: `InvalidGrantIdException`'s
 /// message names the value the request gave, since that string is the whole of what
 /// is wrong with it.

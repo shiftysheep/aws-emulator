@@ -36,11 +36,19 @@
 //! such a service reads its own token back through [`read_unsecured`], which applies every
 //! other rule here and leaves the issuer judgement to the claims.
 //!
-//! Services with their own copy of this reading — `service/jwt.rs` in
-//! `service-com-amazonaws-apigatewayv2-apigatewayv2` and `parse_service_account_token` in
-//! `service-com-amazonaws-eksauth-eksauthfrontend` — are to be MIGRATED onto it, each in
-//! the change that owns its service (the convention [`crate::iam_client`] records for the
-//! same situation). Nothing new should read a token by hand.
+//! A service with its own copy of this reading — `service/jwt.rs` in
+//! `service-com-amazonaws-apigatewayv2-apigatewayv2` — is to be MIGRATED onto it, in the
+//! change that owns that service (the convention [`crate::iam_client`] records for the same
+//! situation). Nothing new should read a token by hand.
+//!
+//! A service that reads only the HEADER of a presented token — because who the token names
+//! comes from its own records rather than from a claim — shares that much of the reading
+//! without adopting the claim-set decode: [`split_compact`] is the size bound and the
+//! segment split, and [`read_jose_header`] is the header segment read as the JOSE header it
+//! has to be. [`read`] is those two plus the claim set, so the two readings cannot disagree
+//! about what a token IS, and the size a reader reads up to is a PARAMETER of that one check
+//! ([`split_compact_within`], defaulting to [`MAX_TOKEN_BYTES`]) rather than a second guard
+//! written beside it.
 //!
 //! A presentation prefix is NOT this module's concern: a token travelling in an
 //! `Authorization` header carries the RFC 6750 `Bearer` scheme in front of it, which
@@ -68,7 +76,9 @@
 //! * [`jwk_thumbprint`] / [`canonical_jwk`] — RFC 7638, which is how a public key is
 //!   IDENTIFIED;
 //! * [`encode_base64url`] / [`decode_base64url`] — the one coding every JOSE value travels
-//!   in.
+//!   in;
+//! * [`split_compact`] / [`read_jose_header`] — the compact serialization's own two steps,
+//!   for a reader that stops at the header.
 
 /// The largest token this module reads, in bytes.
 ///
@@ -367,28 +377,14 @@ fn read_form(presented: &str) -> Result<(CompactJws, bool), FormDefect> {
     if token.is_empty() {
         return Err(FormDefect::Empty);
     }
-    if token.len() > MAX_TOKEN_BYTES {
-        return Err(FormDefect::TooLarge);
-    }
-    let mut segments = token.split('.');
-    let (Some(header), Some(claims), Some(signature), None) = (
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-    ) else {
-        return Err(FormDefect::Segments);
-    };
-    let header = json_segment(header).ok_or(FormDefect::Header)?;
-    let algorithm = header
-        .get(ALGORITHM_HEADER)
-        .and_then(::serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|algorithm| !algorithm.is_empty())
+    let segments = split_compact(token)?;
+    let header = read_jose_header(segments.header)?;
+    let algorithm = named_algorithm(&header)
         .ok_or(FormDefect::Algorithm)?
         .to_string();
-    let claims = json_segment(claims).ok_or(FormDefect::Claims)?;
-    let unsecured = algorithm.eq_ignore_ascii_case(UNSECURED_ALGORITHM) || signature.is_empty();
+    let claims = json_object_segment(segments.claims).map_err(|_| FormDefect::Claims)?;
+    let unsecured =
+        algorithm.eq_ignore_ascii_case(UNSECURED_ALGORITHM) || segments.signature.is_empty();
     Ok((
         CompactJws {
             algorithm,
@@ -397,6 +393,139 @@ fn read_form(presented: &str) -> Result<(CompactJws, bool), FormDefect> {
         },
         unsecured,
     ))
+}
+
+/// The three `.`-separated segments a compact JWS is presented as: `base64url(header)`,
+/// `base64url(payload)` and the signature over them (RFC 7515 §3.1, §7.1).
+///
+/// The segments as PRESENTED, undecoded — which is what a signature is computed over, and
+/// what a reader that decodes only some of them starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactSegments<'a> {
+    /// The first segment: the JOSE header, base64url-encoded.
+    pub header: &'a str,
+    /// The second segment: the claim set, base64url-encoded.
+    pub claims: &'a str,
+    /// The third segment: the signature over the first two.
+    pub signature: &'a str,
+}
+
+impl CompactSegments<'_> {
+    /// Whether every one of the three segments carries something.
+    ///
+    /// A segment that is EMPTY is still a segment, so what it means is the reader's rule and
+    /// not this split's: an empty signature segment is the unsecured form [`read`] refuses
+    /// as such, while a reader that requires all three to carry something reports the value
+    /// as one that is not three segments at all.
+    #[must_use]
+    pub fn all_present(&self) -> bool {
+        !self.header.is_empty() && !self.claims.is_empty() && !self.signature.is_empty()
+    }
+}
+
+/// Split `presented` into the three segments of the compact serialization, refusing a value
+/// past [`MAX_TOKEN_BYTES`] unread ([`FormDefect::TooLarge`]) and one that is not exactly
+/// three `.`-separated segments ([`FormDefect::Segments`]).
+///
+/// The size bound is applied HERE, before anything is decoded, because that is the point of
+/// it: it caps the base64 decode and the JSON parse one caller-supplied value can ask for.
+/// So every reader that starts from this split is bounded.
+///
+/// `presented` is read exactly as given: stripping a presentation prefix
+/// ([`without_bearer_scheme`]) or surrounding space belongs to the caller that received it,
+/// since a value's surroundings are a property of where it travelled and not of the token.
+pub fn split_compact(presented: &str) -> Result<CompactSegments<'_>, FormDefect> {
+    split_compact_within(presented, MAX_TOKEN_BYTES)
+}
+
+/// The same split, bounded by `limit` bytes rather than by [`MAX_TOKEN_BYTES`].
+///
+/// A service that documents the size of the values IT reads — because the issuer it serves
+/// mints a token of a known shape — states that size beside its own constant and passes it
+/// here, so the bound is a PARAMETER of this one check rather than a second guard written
+/// beside it. [`split_compact`] is this module's own bound, which is what a reader with no
+/// size of its own takes.
+///
+/// A caller that passes its own `limit` words its own refusal for a value past it:
+/// [`FormDefect`]'s rendering of [`FormDefect::TooLarge`] names this module's bound, which
+/// is the one [`split_compact`] applied.
+pub fn split_compact_within(
+    presented: &str,
+    limit: usize,
+) -> Result<CompactSegments<'_>, FormDefect> {
+    if presented.len() > limit {
+        return Err(FormDefect::TooLarge);
+    }
+    let mut segments = presented.split('.');
+    let (Some(header), Some(claims), Some(signature), None) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return Err(FormDefect::Segments);
+    };
+    Ok(CompactSegments {
+        header,
+        claims,
+        signature,
+    })
+}
+
+/// Why a token's header segment does not read as the JOSE header it has to be, reported one
+/// step finer than [`FormDefect`] so a reader that words a separate refusal per step can
+/// state them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoseHeaderDefect {
+    /// The segment is not base64url at all, so nothing was decoded.
+    Encoding,
+    /// It is base64url, but what it decodes to is not a JSON object.
+    NotJsonObject,
+    /// It is a JSON object, but not a JOSE header: the one parameter JWS makes mandatory
+    /// (`alg`, RFC 7515 §4.1.1) is absent, or is not a string.
+    NoAlgorithm,
+}
+
+impl From<JoseHeaderDefect> for FormDefect {
+    fn from(defect: JoseHeaderDefect) -> Self {
+        match defect {
+            // Either way the segment did not read as base64url-encoded JSON, which is the one
+            // thing a caller is told about it.
+            JoseHeaderDefect::Encoding | JoseHeaderDefect::NotJsonObject => Self::Header,
+            JoseHeaderDefect::NoAlgorithm => Self::Algorithm,
+        }
+    }
+}
+
+/// Read a token's header segment as the JOSE header it has to be: base64url of a JSON object
+/// naming the algorithm its signature was produced with.
+///
+/// What the header NAMES is the reader's rule and is left to it — whether the algorithm is
+/// one that reader can check a signature under, whether a parameter holding nothing but
+/// blank space counts as naming something, and which other parameters the reader requires.
+/// This reports the header object, in which `alg` is a string.
+pub fn read_jose_header(
+    segment: &str,
+) -> Result<::serde_json::Map<String, ::serde_json::Value>, JoseHeaderDefect> {
+    let header = json_object_segment(segment)?;
+    if !matches!(
+        header.get(ALGORITHM_HEADER),
+        Some(::serde_json::Value::String(_))
+    ) {
+        return Err(JoseHeaderDefect::NoAlgorithm);
+    }
+    Ok(header)
+}
+
+/// The algorithm a JOSE header NAMES: its `alg`, trimmed, or `None` when the parameter is
+/// absent, is not a string, or holds nothing but blank space — none of which names an
+/// algorithm.
+fn named_algorithm(header: &::serde_json::Map<String, ::serde_json::Value>) -> Option<&str> {
+    header
+        .get(ALGORITHM_HEADER)
+        .and_then(::serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|algorithm| !algorithm.is_empty())
 }
 
 /// The JOSE header parameter naming WHICH of an issuer's keys signed a JWS — "a hint
@@ -522,13 +651,9 @@ pub fn verify(
     };
     // `read` already established that the value is three `.`-separated segments; they are
     // re-split here because the SIGNATURE is computed over the encoded ones, which the
-    // decoded header and claim set no longer carry.
-    let mut segments = presented.trim().split('.');
-    let (Some(header), Some(claims), Some(signature)) =
-        (segments.next(), segments.next(), segments.next())
-    else {
-        return Err(SignatureDefect::Form(FormDefect::Segments));
-    };
+    // decoded header and claim set no longer carry. Under the same bound `read` applied, so
+    // a value that read cannot fail here on its size.
+    let segments = split_compact(presented.trim()).map_err(SignatureDefect::Form)?;
     let named_key = token.header.get(KEY_ID_HEADER).and_then(::serde_json::Value::as_str);
     let keys = key_set
         .get("keys")
@@ -551,8 +676,8 @@ pub fn verify(
     // A signature segment that is not base64url, or not the encoding the token's
     // algorithm puts in that segment, is no signature of any key: each algorithm
     // below accepts only its own encoding.
-    let signature = decode_base64url(signature).ok_or(SignatureDefect::Invalid)?;
-    let signing_input = format!("{header}.{claims}");
+    let signature = decode_base64url(segments.signature).ok_or(SignatureDefect::Invalid)?;
+    let signing_input = format!("{}.{}", segments.header, segments.claims);
     let mut refused = None;
     for key in candidates {
         match checks_out(algorithm, key, signing_input.as_bytes(), &signature) {
@@ -797,13 +922,35 @@ pub fn canonical_jwk(jwk: &::serde_json::Value) -> Option<String> {
     Some(canonical)
 }
 
-/// One base64url segment of a token, read as a JSON object. `None` when the segment is not
-/// base64url or does not decode to a JSON object — neither is a JOSE header or a claim set.
-fn json_segment(segment: &str) -> Option<::serde_json::Map<String, ::serde_json::Value>> {
-    let bytes = decode_base64url(segment)?;
+/// Why one base64url segment does not read as the JSON object a JOSE header and a claim set
+/// each have to be — which of the two steps it failed at, since a reader of the header
+/// reports them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SegmentDefect {
+    /// The segment is not base64url at all, so nothing was decoded.
+    Encoding,
+    /// It is base64url, but what it decodes to is not a JSON object.
+    NotJsonObject,
+}
+
+impl From<SegmentDefect> for JoseHeaderDefect {
+    fn from(defect: SegmentDefect) -> Self {
+        match defect {
+            SegmentDefect::Encoding => Self::Encoding,
+            SegmentDefect::NotJsonObject => Self::NotJsonObject,
+        }
+    }
+}
+
+/// One base64url segment of a token, read as the JSON object a JOSE header and a claim set
+/// each have to be.
+fn json_object_segment(
+    segment: &str,
+) -> Result<::serde_json::Map<String, ::serde_json::Value>, SegmentDefect> {
+    let bytes = decode_base64url(segment).ok_or(SegmentDefect::Encoding)?;
     match ::serde_json::from_slice::<::serde_json::Value>(&bytes) {
-        Ok(::serde_json::Value::Object(members)) => Some(members),
-        _ => None,
+        Ok(::serde_json::Value::Object(members)) => Ok(members),
+        _ => Err(SegmentDefect::NotJsonObject),
     }
 }
 

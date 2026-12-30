@@ -29,14 +29,16 @@
 //! the same span every other clock-owed transition of this service uses, and every stage-gated
 //! operation is refused for them because the directory is no longer `Active`.
 //!
-//! What the final removal leaves behind is NOTHING: from that instant the account holds no
-//! directory under the id, and this service keeps no memory of an id it once minted. So every
-//! call that resolves the id — a mutation of the directory, a read whose subject it is, and a
-//! read FILTERED by it alike — is refused with the modelled not-found error exactly the way one
-//! naming an id that was never minted is. That refusal is the END of the teardown a
-//! delete-and-wait client's poll settles on, and the only end such a client can read: a page
-//! that merely omits the id is the same answer the account gives for a directory it is still
-//! building, so it marks no end at all.
+//! What the final removal leaves behind is the ID ITSELF: from that instant the account holds no
+//! directory under it, so every call that ACTS on the directory — a mutation of it, and a read
+//! whose SUBJECT the directory itself is — is refused with the modelled not-found error exactly
+//! the way one naming an id that was never minted is. But the id stays one this account WAS
+//! issued ([`ComAmazonawsDirectoryserviceDirectoryservice20150416State::resolves_directory_id`]),
+//! so a reporting call SCOPED by it is served rather than refused: it reports the records held
+//! under the id, which once the teardown has run out is none at all. That served, empty page is
+//! the END of the teardown a delete-and-wait client's poll settles on — the stages of the chain
+//! were reported under the same id a look earlier — while an id this account was NEVER issued
+//! stays refused, so a client can still tell an id it made up from one it deleted.
 //!
 //! Everything that describes nothing without the directory goes with its record: the snapshots
 //! taken of it, the trusts it is one party to and the shares consumer accounts hold on it.
@@ -136,14 +138,34 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
 
     /// Whether this account holds a directory under `directory_id` NOW.
     ///
-    /// THE one question every call that resolves a directory id asks of it, whether the
-    /// directory is the call's SUBJECT or one of the ids a reporting call is FILTERED by: a
-    /// directory this account does not hold is one it cannot act on, report, or report
-    /// anything under, and an id whose directory has been deleted is no different from one
-    /// that was never minted — this service keeps no memory of the ids it has issued, so
-    /// neither does this answer.
+    /// THE one question every call that ACTS on a directory asks of its id — a mutation of the
+    /// directory, and a read whose SUBJECT the directory itself is: a directory this account
+    /// does not hold is one it cannot act on or describe, and for that question an id whose
+    /// directory has been deleted is no different from one that was never minted.
+    ///
+    /// A reporting call merely SCOPED by the id asks the wider [`Self::resolves_directory_id`]
+    /// instead, because an id whose directory this account deleted is still one it was issued.
     pub fn holds_directory(&self, directory_id: &str) -> bool {
         self.directories.contains_key(directory_id)
+    }
+
+    /// Whether `directory_id` is an id this account WAS ISSUED: one it holds a directory under
+    /// now, or one it held a directory under and has since deleted.
+    ///
+    /// THE one question every call that merely RESOLVES a directory id asks of it — the
+    /// `DirectoryIds` filter of the inventory, and the listings of the records held under one
+    /// directory. Such a call reports what is there under the id, and an id whose directory
+    /// this account deleted has nothing under it any more — the teardown took the directory's
+    /// records away with it ([`Self::retire_directory`]) — so the answer is a served page with
+    /// no entry in it rather than a refusal: the caller is not being told to fix the value it
+    /// sent, it is being told the delete it ordered has finished. Only an id this account was
+    /// never issued is a value to fix, and that one is still refused.
+    pub fn resolves_directory_id(&self, directory_id: &str) -> bool {
+        self.holds_directory(directory_id)
+            || self
+                .retired_directory_ids
+                .iter()
+                .any(|retired| retired == directory_id)
     }
 
     /// Materialise every leg of a teardown chain the clock has already made due at `now`.
@@ -195,14 +217,16 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// so it stays reserved against the id it was created for and a later `CreateAlias`
     /// asking for it is refused.
     ///
-    /// Nothing is kept of the id: the account holds no directory under it from this instant,
-    /// so every call that resolves it — a read of the directory, a read FILTERED by it, and a
-    /// mutation of it alike — is refused the way one naming an id that was never minted is
-    /// ([`Self::holds_directory`]).
+    /// What is kept of the id is the ID: the account holds no directory under it from this
+    /// instant, so every call that ACTS on the directory is refused the way one naming an id
+    /// that was never minted is ([`Self::holds_directory`]) — but the id stays one this account
+    /// WAS issued ([`Self::resolves_directory_id`]), so a reporting call scoped by it reports
+    /// the records that are there, which is none.
     fn retire_directory(&mut self, directory_id: &str) {
-        if self.directories.remove(directory_id).is_none() {
+        let Some(retired) = self.directories.remove(directory_id) else {
             return;
-        }
+        };
+        self.remember_retired_directory(retired.directory_id);
         // A snapshot is a snapshot OF this directory, so it does not outlive it: real
         // Directory Service deletes a directory's snapshots with the directory ("all
         // snapshots of a directory are deleted when the directory is deleted"), and keeping
@@ -231,4 +255,34 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
                 || assessment.directory_id.as_deref() != Some(directory_id)
         });
     }
+
+    /// Record that this account HELD a directory under `directory_id` and has deleted it.
+    ///
+    /// THE one writer of [`Self::retired_directory_ids`], called by the end of a teardown, so
+    /// what a later read of that id answers is a fact of the delete having finished. An id
+    /// already remembered is not recorded twice.
+    ///
+    /// BOUNDED by [`MAX_RETIRED_DIRECTORY_IDS`]: a create/delete cycle can be run without end,
+    /// so once the list is full the id retired EARLIEST leaves it. A dropped id reads as one
+    /// this account was never issued again, which is the conservative direction: it refuses
+    /// rather than serving a page under an id this store can no longer account for.
+    fn remember_retired_directory(&mut self, directory_id: String) {
+        if self.retired_directory_ids.contains(&directory_id) {
+            return;
+        }
+        self.retired_directory_ids.push(directory_id);
+        while self.retired_directory_ids.len() > MAX_RETIRED_DIRECTORY_IDS {
+            self.retired_directory_ids.remove(0);
+        }
+    }
 }
+
+/// The most ids [`ComAmazonawsDirectoryserviceDirectoryservice20150416State::retired_directory_ids`]
+/// keeps.
+///
+/// NOT an AWS quota: a resource guard. An id outlives the directory it was minted for, so this
+/// list is one a caller can grow without deleting anything (create, delete, repeat). Stated as
+/// its own figure, well above the [`MAX_DIRECTORIES`] directories a Region holds at once, so a
+/// client that tears its directories down and confirms each delete finds every id it held
+/// remembered.
+pub const MAX_RETIRED_DIRECTORY_IDS: usize = 100;

@@ -718,9 +718,9 @@ fn json_text(value: &str) -> String {
 /// under `Principal`, the action and the bus ARN as the `Resource`, in that
 /// member order. `Principal` is "the 12-digit Amazon Web Services account ID
 /// that you are permitting to put events to your default event bus. Specify "*"
-/// to permit any account", and the statement states that value as the request
-/// supplied it ([`rendered_principal`]): a NAMED account under
-/// `AWS`, and the WILDCARD as the bare
+/// to permit any account", and the statement states that value VERBATIM
+/// ([`rendered_principal`]): a NAMED account as the bare id the request carried,
+/// under `AWS`, and the WILDCARD as the bare
 /// string `"*"` ([`WILDCARD_PRINCIPAL`]) the policy language writes "every
 /// principal" as. A named account is an Amazon Web Services principal and is
 /// rendered under `AWS`. `condition` is
@@ -769,28 +769,26 @@ pub const WILDCARD_PRINCIPAL: &str = "*";
 /// The policy language writes "every principal" as the bare string `"*"` and a
 /// NAMED principal as an object keyed by the kind of principal it is, so an
 /// account is an Amazon Web Services principal under `AWS` while the wildcard is
-/// the string itself. A whole ACCOUNT named by the bare id the request supplied —
-/// "the 12-digit Amazon Web Services account ID that you are permitting"
-/// (`PutPermission$Principal`) — is written under `AWS` as that account's ROOT
-/// ARN, which is the spelling a policy store reports an account principal in
-/// ([`::service_common::iam_policy_principals::account_root_principal`], shared
-/// with every other policy store of this tree): a read of the bus reports the
-/// principal in that one spelling whichever of the two the grant named (RECORDED).
-/// The bare id and the root ARN name one principal all the same, and a request
-/// presenting either is authorized against this statement
-/// (`service_common::iam_authorization::account_principals` answers both spellings
-/// for one caller).
+/// the string itself. The VALUE under `AWS` is the one the request supplied, byte
+/// for byte — "the 12-digit Amazon Web Services account ID that you are
+/// permitting" (`PutPermission$Principal`, whose `@pattern ^(\d{12}|\*)$` admits
+/// nothing else) — because the grant a client installed is the grant it has to find
+/// when it reads the policy back: a statement rendered around some other spelling of
+/// that account reads as a grant to a principal the client never named, so an
+/// idempotent re-grant, a drift check or a policy diff sees a change on every poll.
+/// Either spelling authorizes the same caller all the same
+/// (`service_common::iam_authorization::account_principals` answers an account's
+/// bare id beside its root ARN for one caller), so echoing the id costs no
+/// authorization fidelity.
 ///
-/// It is a FIXED POINT — a root ARN is no account id, so a value it wrote is one it
-/// leaves alone — which is what lets a client read the document back and install it
-/// again as a whole `Policy` unchanged.
+/// It is a FIXED POINT — the rendering is the identity on the value it states — which
+/// is what lets a client read the document back and install it again as a whole
+/// `Policy` unchanged.
 fn rendered_principal(principal: &str) -> String {
     if principal == WILDCARD_PRINCIPAL {
         return json_text(principal);
     }
-    let named = ::service_common::iam_policy_principals::account_root_principal(principal)
-        .unwrap_or_else(|| principal.to_string());
-    format!("{{\"AWS\":{}}}", json_text(&named))
+    format!("{{\"AWS\":{}}}", json_text(principal))
 }
 
 /// The policy a caller supplied as one whole document, or why it is not a

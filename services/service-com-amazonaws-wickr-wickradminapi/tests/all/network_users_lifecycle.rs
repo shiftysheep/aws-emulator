@@ -504,6 +504,13 @@ fn well_formed_network_names() -> Vec<(&'static str, String)> {
         ("letters and digits", "demonet7".to_string()),
         ("an internal space", "demo net".to_string()),
         ("a hyphen and an underscore", "demo-net_1".to_string()),
+        // RECORDED: a twenty-character name carrying a period beside letters, digits and a
+        // space is CREATED, so a period is one of the separators a name is built from.
+        ("a period", "demo.net".to_string()),
+        (
+            "the documented maximum with a period and a space",
+            "Probe Net 1.0 abcdef".to_string(),
+        ),
         ("a letter outside ASCII", "démonet".to_string()),
         (
             "the longest name in multi-byte characters",
@@ -546,7 +553,6 @@ fn malformed_network_names() -> Vec<(&'static str, String)> {
             "far past the longest name",
             "n".repeat(NETWORK_NAME_MAX_CHARS * 2 + 2),
         ),
-        ("a dot", "demo.net".to_string()),
         ("an exclamation mark", "demo!net".to_string()),
         ("a slash", "demo/net".to_string()),
         ("an at sign", "demo@net".to_string()),

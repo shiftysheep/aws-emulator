@@ -2,20 +2,20 @@
 
 //! WHEN a metric alarm may reach an evaluated verdict, end to end over the wire.
 //!
-//! ONE rule, asserted over a table: **a datapoint in the period the clock is IN decides nothing
-//! yet where the series can still hold another value inside that period — an evaluation grades the
-//! periods of its range that have CLOSED ("the evaluated range advances each time the alarm is
-//! evaluated, forming a rolling time window",
-//! `smithy_query(query="doc",shape="SlidingWindow")`) — so the verdict over that datapoint is the
-//! one the evaluation whose range REACHES it computes, and the decision record the alarm then
-//! reports names it. What the alarm reports MEANWHILE is its missing-data arm's to say over the
-//! closed periods, which hold nothing at all: `ignore` and the default `missing` substitute
-//! nothing for them and leave the alarm where it stands, while `breaching` and `notBreaching`
-//! substitute a datapoint and decide it — a verdict the evaluation that reaches the real datapoint
-//! then takes over, explanation included.** "Sets how this alarm is to handle missing data points"
+//! ONE rule, asserted over a table: **the verdict over a datapoint is the one the evaluation whose
+//! range REACHES it computes, and the decision record the alarm then reports names it — a sliding
+//! window's range advances with the evaluation ("the evaluated range advances each time the alarm
+//! is evaluated, forming a rolling time window",
+//! `smithy_query(query="doc",shape="SlidingWindow")`), so a datapoint published into the period the
+//! clock is IN is graded by the next evaluation of the alarm. What the alarm reports while its
+//! series holds NOTHING is its missing-data arm's to say over the empty periods of that range:
+//! `ignore` and the default `missing` substitute nothing for them and leave the alarm where it
+//! stands, while `breaching` and `notBreaching` substitute a datapoint and decide it — a verdict the
+//! evaluation that reaches the real datapoint then takes over, explanation included.** "Sets how
+//! this alarm is to handle missing data points"
 //! (`smithy_query(query="doc",shape="MetricAlarm",member="TreatMissingData")`) is about the
-//! periods that hold no datapoint, which is what every closed period of a series just published
-//! into for the first time is. `StateReasonData` is "an explanation for the alarm state, in JSON
+//! periods that hold no datapoint, which is what every period of a series nothing has published
+//! into is. `StateReasonData` is "an explanation for the alarm state, in JSON
 //! format" (`smithy_query(query="shape",shape="MetricAlarm")`), so a state an arm decided is
 //! explained by a record naming no datapoint, and the state the real datapoint decides is
 //! explained by one that names it — which is how a consumer tells the two apart even where the
@@ -30,10 +30,10 @@
 //! reaches.
 //!
 //! The second test is the recorded case at its own cadence: a one-minute metric-math alarm over
-//! two source metrics, whose sources are stored at the minute — so the minute the client published
-//! into is graded by the first evaluation that runs once it has CLOSED — driven through both legs:
-//! the OK verdict over the computed ratio, and the `ALARM` one the raised numerator produces while
-//! every raw input stays below the threshold, read back out of `DescribeAlarmHistory`.
+//! two source metrics, whose sources are stored at the minute — so the minute the client publishes
+//! into is the one the next evaluation grades — driven through both legs: the OK verdict over the
+//! computed ratio, and the `ALARM` one the raised numerator produces while every raw input stays
+//! below the threshold, read back out of `DescribeAlarmHistory`.
 
 use std::time::{Duration, Instant};
 
@@ -51,23 +51,20 @@ const NAMESPACE: &str = "Custom/HeldVerdicts";
 /// The shortest cadence an alarm may be evaluated on ("Valid values are 10, 20, 30, and any
 /// multiple of 60", `smithy_query(query="doc",shape="PutMetricAlarmInput",member="Period")`).
 ///
-/// Every row of the table is evaluated on it, because a HIGH-RESOLUTION alarm's rolling range
-/// ends at the newest granule boundary its series has a value at: the period the clock is in is
-/// therefore always past the end of that range, so a datapoint published into it is one no
-/// evaluation running now has reached — the table needs no phase of the clock to arrange that.
+/// Every row of the table is evaluated on it, so the evaluation that grades what a row publishes
+/// falls due on the narrowest cadence there is and the table needs no phase of the clock to arrange
+/// anything.
 const SHORT_PERIOD_SECS: i32 = 10;
 
-/// How much of the period must still be ahead when a row publishes: enough for the publish, the
-/// alarm write and the first read after the evaluation delay to all happen while the period the
-/// datapoint landed in is STILL open.
+/// How much of the period must still be ahead when a row publishes: enough for the publish and the
+/// read after the evaluation delay to all happen while the period the datapoint landed in is STILL
+/// open, which is the period the rule is about. Nothing is asserted about how long they take.
 const OPEN_WINDOW_ROOM_SECS: f64 = 6.0;
 
-/// How long a row's datapoint may take to be graded once its period closes, and how often a
-/// poll looks.
+/// How long a row's datapoint may take to be graded, and how often a poll looks.
 ///
-/// The wait covers the CLOSE of the period the datapoint was published into — a minute for the
-/// recorded case below — plus the evaluation that follows it, with room to spare: what the tests
-/// assert is the verdict, never how long it took.
+/// The wait covers the evaluation the publish makes due, with room to spare: what the tests assert
+/// is the verdict, never how long it took.
 const GRADED_WITHIN: Duration = Duration::from_secs(120);
 /// See [`GRADED_WITHIN`].
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
@@ -95,9 +92,9 @@ struct Row {
     expression: Option<(&'static str, &'static str)>,
     /// The alarm's `TreatMissingData`.
     treat_missing_data: &'static str,
-    /// The `StateValue` the row reports while the period its datapoint fell in is still open:
-    /// what its own arm makes of the closed periods, which hold nothing — the state the write
-    /// set, for an arm that substitutes nothing for them.
+    /// The `StateValue` the row reports while its series holds NOTHING: what its own arm makes of
+    /// the empty periods of the range — the state the write set, for an arm that substitutes
+    /// nothing for them.
     before_grading: &'static str,
     /// The alarm's `ComparisonOperator`.
     comparison: &'static str,
@@ -399,35 +396,22 @@ fn cited_datapoints(case: &str, alarm: &Value) -> Vec<f64> {
 }
 
 #[tokio::test]
-async fn a_verdict_waits_for_the_datapoint_the_evaluation_has_not_reached_yet() {
+async fn a_verdict_is_the_one_the_evaluation_that_reaches_the_datapoint_computes() {
     let router = build_router();
     let period = f64::from(SHORT_PERIOD_SECS);
 
-    // Every row publishes into the period the clock is IN, with most of that period still
-    // ahead: a high-resolution alarm's range ends at the start of that period, so the datapoint
-    // is one no evaluation running now has reached.
-    wait_for_period_room(period, OPEN_WINDOW_ROOM_SECS).await;
-    let published_at = now_secs();
+    // Every row's alarm is written over a series that holds NOTHING, so what the first evaluation
+    // reports is its own arm's verdict over the empty periods of its range.
     let mut names: Vec<String> = Vec::with_capacity(ROWS.len());
     for (index, row) in ROWS.iter().enumerate() {
         let name = format!("held-verdict-{index}");
-        ok(
-            &router,
-            "PutMetricData",
-            &json!({
-                "Namespace": NAMESPACE,
-                "MetricData": metric_data(row, index, published_at),
-            }),
-        )
-        .await;
         ok(&router, "PutMetricAlarm", &alarm_request(row, index, &name)).await;
         names.push(name);
     }
 
-    // The evaluation the write made due has now run, and the period its datapoints are in is
-    // still open, so it graded none of them: what each row reports is what its own missing-data
-    // arm makes of the closed periods of its range, which hold nothing at all — and the record
-    // of such a verdict names no datapoint, while an arm that substitutes nothing reports no
+    // The evaluation the write made due has now run, and the series hold nothing: what each row
+    // reports is what its own missing-data arm makes of the empty periods of its range — and the
+    // record of such a verdict names no datapoint, while an arm that substitutes nothing reports no
     // record at all.
     wait_for_evaluation();
     for (row, name) in ROWS.iter().zip(&names) {
@@ -438,8 +422,8 @@ async fn a_verdict_waits_for_the_datapoint_the_evaluation_has_not_reached_yet() 
         assert_eq!(
             alarm.get("StateValue").and_then(Value::as_str),
             Some(row.before_grading),
-            "case {case:?}: expected the arm {:?} to leave the alarm in {} while the period its \
-             datapoint fell in is still open, got {alarm}",
+            "case {case:?}: expected the arm {:?} to leave the alarm in {} while its series holds \
+             nothing, got {alarm}",
             row.treat_missing_data,
             row.before_grading
         );
@@ -458,9 +442,26 @@ async fn a_verdict_waits_for_the_datapoint_the_evaluation_has_not_reached_yet() 
         }
     }
 
-    // Once the period those datapoints are in has closed, each row's verdict IS computed over
-    // them — and no reading in between ever carried a record of an empty window for a row whose
-    // arm substitutes nothing.
+    // Now each row publishes into the period the clock is IN, with most of that period still
+    // ahead: a sliding window's range advances into that period, so the datapoint is one the next
+    // evaluation reaches.
+    wait_for_period_room(period, OPEN_WINDOW_ROOM_SECS).await;
+    let published_at = now_secs();
+    for (index, row) in ROWS.iter().enumerate() {
+        ok(
+            &router,
+            "PutMetricData",
+            &json!({
+                "Namespace": NAMESPACE,
+                "MetricData": metric_data(row, index, published_at),
+            }),
+        )
+        .await;
+    }
+
+    // The evaluation that reaches those datapoints computes each row's verdict over them — and no
+    // reading in between ever carried a record of an empty window for a row whose arm substitutes
+    // nothing.
     let deadline = Instant::now() + GRADED_WITHIN;
     let mut graded: Vec<Option<Value>> = vec![None; ROWS.len()];
     loop {
@@ -511,13 +512,11 @@ const MINUTE_PERIOD_SECS: i32 = 60;
 
 /// How much of the minute the recorded leg needs still ahead of it when it publishes.
 ///
-/// A one-minute alarm's rolling range ends at the newest minute boundary the clock has passed, so
-/// the minute the clock is in is outside that range until it closes — which is the phase in which a
-/// client publishing into that minute and polling at once reads a verdict nothing graded. This is
-/// the room that publish, the alarm write and the read after the evaluation delay have inside that
-/// minute; nothing is asserted about how long they take, and a minute that closed meanwhile is
-/// only the next thing the leg waits for anyway.
-const OPEN_MINUTE_ROOM_SECS: f64 = 8.0;
+/// A one-minute alarm's rolling range advances into the minute the clock is in, so a client
+/// publishing into that minute is answered by the next evaluation — which is the phase the recorded
+/// flow runs in. This is the room that publish and the read after the evaluation delay have inside
+/// that minute; nothing is asserted about how long they take.
+const OPEN_MINUTE_ROOM_SECS: f64 = 20.0;
 
 /// The recorded case's query array, over the two source metrics of `namespace`.
 fn recorded_metrics(namespace: &str) -> Value {
@@ -594,11 +593,10 @@ async fn a_minute_long_metric_math_alarm_reaches_its_verdicts_over_the_computed_
     let case = "a one-minute alarm on a ratio of two sources";
 
     // The phase the recorded flow starts in: the minute the client is about to publish into has
-    // room left for the leg below, and is still outside the range the next evaluation covers.
+    // room left for the leg below.
     wait_for_period_room(f64::from(MINUTE_PERIOD_SECS), OPEN_MINUTE_ROOM_SECS).await;
     let minute =
         (now_secs() / f64::from(MINUTE_PERIOD_SECS)).floor() * f64::from(MINUTE_PERIOD_SECS);
-    publish_sources(&router, namespace, 5.0, minute).await;
     ok(
         &router,
         "PutMetricAlarm",
@@ -615,10 +613,9 @@ async fn a_minute_long_metric_math_alarm_reaches_its_verdicts_over_the_computed_
     )
     .await;
 
-    // The first evaluation has run. The minute the client published into is the one the clock is
-    // in, which is still being published into, so no window of this alarm's range covers it yet:
-    // what the alarm reports is what its `notBreaching` arm makes of the closed windows, which
-    // hold nothing at all, and the record of a state an arm decided names no datapoint.
+    // The first evaluation has run over a series that holds nothing: what the alarm reports is what
+    // its `notBreaching` arm makes of the empty windows of its range, and the record of a state an
+    // arm decided names no datapoint.
     wait_for_evaluation();
     let alarm = described_alarm(&router, AlarmKind::Metric, name)
         .await
@@ -626,19 +623,20 @@ async fn a_minute_long_metric_math_alarm_reaches_its_verdicts_over_the_computed_
     assert_eq!(
         alarm.get("StateValue").and_then(Value::as_str),
         Some("OK"),
-        "case {case:?}: the computed ratio is under the threshold, so the alarm is in OK whether \
-         the verdict came from the expression or from the arm, got {alarm}"
+        "case {case:?}: an empty series under the notBreaching arm leaves the alarm in OK, got \
+         {alarm}"
     );
     assert!(
         cited_datapoints(case, &alarm).is_empty(),
-        "case {case:?}: while the minute the sources were published into is still open, the \
-         verdict is the arm's and its record names no datapoint, got {alarm}"
+        "case {case:?}: while nothing has been published, the verdict is the arm's and its record \
+         names no datapoint, got {alarm}"
     );
 
-    // Once that minute has closed, the OK verdict over the expression replaces the one the arm had
-    // reached: one value per evaluation period, the ratio of the two sources, with the alarm's own
-    // threshold echoed beside it — the state is the same, so only this record tells the two
-    // verdicts apart.
+    // The client now publishes into the minute the clock is in. The evaluation that reaches those
+    // sources replaces the arm's verdict with the OK one over the expression: one value per
+    // evaluation period, the ratio of the two sources, with the alarm's own threshold echoed beside
+    // it — the state is the same, so only this record tells the two verdicts apart.
+    publish_sources(&router, namespace, 5.0, minute).await;
     let alarm = awaited_window(&router, name, case, &[25.0]).await;
     assert_eq!(
         alarm.get("StateValue").and_then(Value::as_str),

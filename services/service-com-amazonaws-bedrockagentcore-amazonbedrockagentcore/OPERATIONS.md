@@ -26,7 +26,7 @@ contents — read that shape in the model above when you need its own members.
 ## CompleteResourceTokenAuth
 
 - **Route:** `POST /identities/CompleteResourceTokenAuth`
-- **Input:** `userIdentifier` (UserIdentifier, required), `sessionUri` (string, len 1..1024, pattern ^urn:ietf:params:oauth:request_uri:[a-zA-Z0-9-._~]+$, required)
+- **Input:** `userIdentifier` (UserIdentifier, required), `sessionUri` (string, len 1..1024, pattern ^urn:ietf:params:oauth:request_uri:[a-zA-Z0-9-._~]+$, required), `completionCode` (string, len ..128, pattern ^[A-Za-z0-9_-]+$)
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `UnauthorizedException (HTTP 401)`, `ValidationException (HTTP 400)`
 

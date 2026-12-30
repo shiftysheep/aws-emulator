@@ -574,21 +574,26 @@ async fn a_replayed_client_token_applies_the_update_once() {
         "the first update must apply, got {status} ({applied})"
     );
 
-    // (case, the body the replay carries)
-    let rows: [(&str, Value); 2] = [
-        ("the identical body", first.clone()),
+    // (case, the body sent again, the status it is answered with)
+    let rows: [(&str, Value, u16); 2] = [
+        ("the identical body", first.clone(), 202),
         (
+            // One token stands for ONE request: asking for another description under it is
+            // another request, which is refused rather than applied.
             "a body asking for another description",
             json!({"description": "never applied", "clientToken": token}),
+            409,
         ),
     ];
-    for (case, body) in rows {
+    for (case, body, expected) in rows {
         let (status, replayed) = update_manager(&router, &id, &body).await;
         assert_eq!(
-            status, 202,
-            "case {case:?}: a replayed token answers rather than failing, got {status} \
-             ({replayed})"
+            status, expected,
+            "case {case:?}: expected HTTP {expected}, got {status} ({replayed})"
         );
+        if expected != 202 {
+            continue;
+        }
         assert_eq!(
             (
                 replayed["paymentManagerId"].clone(),
@@ -608,6 +613,6 @@ async fn a_replayed_client_token_applies_the_update_once() {
     assert_eq!(
         settled["description"],
         json!("the applied description"),
-        "the replays must not have applied a change of their own, got {settled}"
+        "the repeats must not have applied a change of their own, got {settled}"
     );
 }

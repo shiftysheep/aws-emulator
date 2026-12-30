@@ -22,8 +22,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // The one copy of the harness every permission suite shares: the Glue+LakeFormation
 // emulator, the seeded catalog, the `restJson1` wire path and the error-code extractor.
 use crate::glue_catalog::{
-    account_catalog, create_database, create_database_with_input, create_table, emulator,
-    error_code, lake_formation as call, permissions_not_held_message,
+    account_catalog, create_database, create_database_with_input, create_lf_tag, create_table,
+    emulator, error_code, lake_formation as call, permissions_not_held_message,
     revoke_default_database_grant, revoke_table_default_grants, NOTHING_TO_REVOKE,
 };
 
@@ -69,12 +69,17 @@ type PartialRevokeCase = (
 /// first, the same reason its rows revoke the database's creation-time default. Those
 /// grants are covered by the `creator_table_grants.rs` and `table_default_grants.rs`
 /// suites.
+///
+/// It also holds the `env` LF-tag, because a grant on an LF-Tag POLICY is a grant on the
+/// LF-Tag expression it names and the Data Catalog has to hold those tags for the policy to
+/// be a resource at all (`lf_tag_policy_grants.rs` covers that rule itself).
 async fn emulator_with_catalog() -> MultiServiceRouter {
     let router =
         crate::glue_catalog::emulator_with_catalog(&[("sales", &["orders", "returns"])]).await;
     for table in ["orders", "returns"] {
         revoke_table_default_grants(&router, "sales", table).await;
     }
+    create_lf_tag(&router, "env", &["dev", "prod"]).await;
     router
 }
 

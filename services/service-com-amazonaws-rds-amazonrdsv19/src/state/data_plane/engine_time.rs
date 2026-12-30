@@ -42,6 +42,11 @@ pub fn family_of(wire: Option<EngineWire>) -> Option<SqlEngineFamily> {
     match wire? {
         EngineWire::MySql => Some(SqlEngineFamily::MySql),
         EngineWire::Postgres => Some(SqlEngineFamily::PostgreSql),
+        // The SQL Server wire belongs to NEITHER family: the time functions this endpoint
+        // answers from its own clock are those two dialects', so a T-SQL session's call of
+        // one is planned by the engine like any other expression rather than being answered
+        // as a function of a family it is not in.
+        EngineWire::Tds => None,
     }
 }
 

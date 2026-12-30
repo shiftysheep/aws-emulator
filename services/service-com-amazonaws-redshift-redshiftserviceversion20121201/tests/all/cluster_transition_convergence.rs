@@ -16,11 +16,17 @@
 //! The transient status is still reported, and the table asserts that too: the
 //! call that asked for the change answers with the work in progress, whatever the
 //! change is — bringing a cluster up, rebooting it, or applying a role set to one
-//! that is already running — and so does the read a client takes straight
-//! afterwards, so the asynchronous call is never indistinguishable from one that
+//! that is already running — and so does the read a client takes inside the
+//! window, so the asynchronous call is never indistinguishable from one that
 //! changed nothing. Nothing in this service sleeps a transition out on a client's
 //! behalf: the due instant is stored and the client polls, exactly as it does
 //! against Amazon Redshift.
+//!
+//! The window is held open by the clock the spans are measured against — stopped
+//! before any work starts and advanced by one span when a row is ready to cross
+//! it — so no row depends on how fast the host runs, and the poll loop that
+//! follows each advance is still the client's own read loop reaching the settled
+//! state.
 //!
 //! The table spans the mutating calls that start such a transition — the create,
 //! an association, an association of an ARN naming a role that does not exist, a
@@ -132,6 +138,9 @@ fn role_params(cluster: &str, add: &[&str], remove: &[&str]) -> Vec<(String, Str
 #[tokio::test]
 async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
     let emulator = Emulator::new();
+    // Stopped BEFORE any work starts, so each row's window stays open for the
+    // read it takes inside it and only the advance below crosses the span.
+    emulator.stop_clock();
     let cluster = "convergence-cluster";
 
     // The node type is read out of the catalog the service publishes rather than
@@ -226,9 +235,8 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
 
         // … and the work is STILL in flight for the read a client takes straight
         // afterwards, so the asynchronous change is distinguishable from one that
-        // was over before the caller could look. This is the dual of the
-        // convergence below: a window the next request out-waits is the same thing
-        // as no window at all.
+        // was over before the caller could look. The window is the stopped clock's,
+        // so this holds however long the host takes over the two calls.
         let straight_after = emulator
             .call("DescribeClusters", &[("ClusterIdentifier", cluster)])
             .await;
@@ -243,6 +251,10 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
              flight, got body {}",
             straight_after.body
         );
+
+        // The clock crosses the span, and the client's own poll loop then reaches
+        // the settled state — which is the convergence this suite is about.
+        emulator.advance_clock(state::PROVISIONING_SPAN);
 
         let expected = settled_set(settled);
         let (read, polls) = poll_until(&emulator, case, cluster, |body| {

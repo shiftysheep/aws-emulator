@@ -326,8 +326,9 @@ async fn a_monitor_is_read_only_where_its_role_is_permitted_to_read_it() {
         )
         .await;
 
-        // A row that must COMPLETE has to get past the bake window the caller declared, and
-        // that window keeps its declared minutes: the row drives the clock it is owed by. A row
+        // A row that must COMPLETE has to get past the bake window AppConfig monitors it over,
+        // and that window ends at an instant of its own: the row drives the clock it is owed by.
+        // A row
         // that must roll back is owed its rollback INSIDE that window, so it waits for the
         // condition instead.
         if row.outcome == Outcome::Completes {

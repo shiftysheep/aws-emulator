@@ -55,7 +55,13 @@ use ::service_common::validation::refusing_violations;
 use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, Refused, Service,
 };
-use std::marker::PhantomData;
+use ::aws_smithy_schema::Schema;
+use ::aws_smithy_schema_server::constraints::Violation;
+use ::smithy_server_runtime::ServerHttpProtocol;
+
+/// How one operation's request is read for a violation set: a collecting walk of
+/// `::service_common`, already instantiated for that operation's input shape.
+type CollectingViolations = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
 
 /// One modelled operation of this service, served so that every constraint its request
 /// breaks is stated — the ones the boundary validator applies and the ones it declares and
@@ -67,22 +73,32 @@ use std::marker::PhantomData;
 /// wrapper has nothing to say about is handed to it untouched — so the framework still owns
 /// the whole deserialize -> validate -> handle -> serialize sequence and every status, shape
 /// and message it answers with.
-pub(super) struct ApplyingEveryModelledPattern<Op> {
+pub(super) struct ApplyingEveryModelledPattern {
     /// The operation as this service otherwise serves it.
     served: Box<dyn ErasedOperation>,
     /// The error code a constraint refusal of this service carries.
     refusal_code: &'static str,
     /// How this service answers a response one of its layers rendered.
     answered_as: AnsweredAs,
-    /// The operation this wrapper stands in front of, carried as a TYPE alone: the check
-    /// needs its input shape to read the request into and its input schema to read the
-    /// declared expressions off, and nothing else.
-    operation: PhantomData<fn() -> Op>,
+    /// The wrapped operation's input schema: what the request is read against, and what the
+    /// clause order of the refusal is read off.
+    ///
+    /// What the check needs of the operation it stands in front of is this schema and the two
+    /// walks below — nothing that varies at the TYPE level once those are in hand — so they
+    /// are held as values rather than as a type parameter: the decision below is then ONE
+    /// compiled body serving every operation of this service, instead of one per operation in
+    /// a binary that links every service of this workspace.
+    input_schema: &'static Schema,
+    /// The expressions the boundary validator declares and cannot apply, for this operation.
+    unapplied: CollectingViolations,
+    /// The constraints that validator DOES apply, from the same shared collecting walk its own
+    /// refusal travels through.
+    walked: CollectingViolations,
 }
 
-impl<Op> ApplyingEveryModelledPattern<Op> {
-    /// Serve `served` behind this check, under `refusal_code`.
-    pub(super) fn new(
+impl ApplyingEveryModelledPattern {
+    /// Serve `served` — the operation `Op` — behind this check, under `refusal_code`.
+    pub(super) fn new<Op: Operation>(
         served: Box<dyn ErasedOperation>,
         refusal_code: &'static str,
         answered_as: AnsweredAs,
@@ -91,12 +107,14 @@ impl<Op> ApplyingEveryModelledPattern<Op> {
             served,
             refusal_code,
             answered_as,
-            operation: PhantomData,
+            input_schema: Op::INPUT_SCHEMA,
+            unapplied: unapplied_violations::<Op>,
+            walked: refusing_violations::<Op>,
         }
     }
 }
 
-impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
+impl ApplyingEveryModelledPattern {
     /// How this service refuses `req` when it breaks an expression the boundary validator
     /// will not apply, or `None` when it breaks none — which leaves the request to the
     /// layers behind this one, whose refusals are unchanged.
@@ -115,15 +133,15 @@ impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
         // Read first, and for most requests the whole of this layer's work: an operation
         // whose input declares no such expression, and a request whose values satisfy the
         // ones it does, is handed straight on.
-        let unapplied = unapplied_violations::<Op>(protocol, req);
+        let unapplied = (self.unapplied)(protocol, req);
         if unapplied.is_empty() {
             return None;
         }
         // The constraints the boundary DOES apply, from the same shared collecting walk the
         // framework's own refusal travels through — with each clause's value restored to the
         // bytes the caller sent, which is what an AWS constraint message echoes.
-        let walked = refusing_violations::<Op>(protocol, req);
-        let violations = stated_together(Op::INPUT_SCHEMA, walked, unapplied);
+        let walked = (self.walked)(protocol, req);
+        let violations = stated_together(self.input_schema, walked, unapplied);
         // `stated_message` answers `None` for an empty violation set alone, which the guard
         // above has already left to the operation.
         let message = super::enum_value_sets::stated_message(&violations)?;
@@ -139,10 +157,7 @@ impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
     }
 }
 
-impl<Op> ErasedOperation for ApplyingEveryModelledPattern<Op>
-where
-    Op: Operation,
-{
+impl ErasedOperation for ApplyingEveryModelledPattern {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,

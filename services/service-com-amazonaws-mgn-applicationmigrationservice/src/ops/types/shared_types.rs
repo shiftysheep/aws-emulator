@@ -437,6 +437,7 @@ pub struct NetworkMigrationMapperSegmentConstruct {
     pub properties: Option<std::collections::HashMap<String, String>>,
     pub enriched_properties: Option<std::collections::HashMap<String, ::aws_smithy_types::Document>>,
     pub configuration: Option<OperationConfigurationUnion>,
+    pub resource_configuration: Option<ResourceConfiguration>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.mgn#OperationConfigurationUnion")]
@@ -465,6 +466,18 @@ pub struct SecurityGroupAssociations {
 #[derive(Debug, Clone, Default)]
 pub struct SecurityGroupRuleConfiguration {
     pub enable_referencing: Option<bool>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#ResourceConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceConfiguration {
+    pub subnet: Option<SubnetConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mgn#SubnetConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SubnetConfiguration {
+    pub availability_zone_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mgn#S3Configuration")]

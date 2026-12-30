@@ -104,8 +104,9 @@ use crate::ops::types::{
 /// (`OPERATIONS.md`, "Wire protocol": ARN namespace `ecr-public`).
 pub const ARN_NAMESPACE: &str = "ecr-public";
 
-/// The Regions an `api.ecr-public` endpoint is published in — every Region whose DNS name
-/// resolves to this surface.
+/// The Regions an `api.ecr-public` endpoint is published in — every Region whose own DNS
+/// name resolves to a regional front door of this API, the first of them its primary one
+/// ([`API_REGION`]).
 ///
 /// `UnsupportedCommandException` ("The action isn't supported in this Region", client,
 /// HTTP 400) is a SERVICE-level error in this model: it is bound to every one of the 23
@@ -113,40 +114,62 @@ pub const ARN_NAMESPACE: &str = "ecr-public";
 /// it under `common_errors`), and `endpointResolution` is an endpoint rule set that
 /// templates a host per Region (`endpointPrefix` `api.ecr-public`) — so the model says any
 /// ECR Public call CAN be refused for the Region it was signed for, and says nothing about
-/// which Regions the service answers in. AWS's service-endpoint reference lists exactly
-/// these two for `api.ecr-public`.
+/// WHICH Region performs which action. AWS's service-endpoint reference lists exactly these
+/// two for `api.ecr-public`.
 ///
-/// ADDRESSING this API from a Region is NOT the same as an action being performed there:
-/// recorded behaviour shows a well-formed call signed for the second Region on this list
-/// refused all the same, so what decides whether an action is served is the one Region this
-/// API performs its actions in ([`API_REGION`], [`serves_region`]) and not this list. It is
-/// kept because it is what a Region refusal is stated AGAINST: reaching the surface from a
-/// published endpoint still does not make the action supported there.
+/// WHERE THIS API PERFORMS ITS ACTIONS is this list: a caller signed for a Region that
+/// publishes no front door of this API never reached ECR Public there at all, and is refused
+/// every action for it, while a caller signed for either published Region is served the
+/// actions performed at that front door ([`serves_region`]). The account-global control
+/// action is narrower again ([`REGION_SCOPED_OPERATIONS`]).
 pub const ENDPOINT_REGIONS: &[&str] = &["us-east-1", "us-west-2"];
 
-/// The ONE Region this API performs its actions in: every ECR Public call is served there
-/// and refused everywhere else, which is the primary Region of its surface (the first of
-/// [`ENDPOINT_REGIONS`]).
-///
-/// It is the Region the Region refusal below directs a caller to, and the Region every call
-/// of this service is signed for.
+/// The PRIMARY Region of this API's surface (the first of [`ENDPOINT_REGIONS`]): the one
+/// Region the account-global control actions of this API are performed in
+/// ([`REGION_SCOPED_OPERATIONS`]), and the Region a Region refusal directs a caller to.
 pub const API_REGION: &str = ENDPOINT_REGIONS[0];
 
-/// Whether a call a request names `region` for is performed there: AWS performs every ECR
-/// Public action in exactly one Region ([`API_REGION`]), and
-/// `UnsupportedCommandException` says the action is not supported in the caller's Region, so
-/// only a request whose credential scope names that Region is served.
+/// The actions AWS performs ONLY in [`API_REGION`]: the account-global registry-catalog
+/// write, which rebrands the account's single public registry for the whole gallery rather
+/// than acting on anything regional, so even the other front door this API publishes refuses
+/// it.
 ///
-/// A Region that merely publishes an endpoint of this API ([`ENDPOINT_REGIONS`]) is NOT
-/// enough: a caller reaches the surface there and the action is still refused.
+/// Every other action acts on the account's registry, its repositories, their images and the
+/// uploads in flight, and is performed at either front door this API publishes
+/// ([`ENDPOINT_REGIONS`]).
+pub const REGION_SCOPED_OPERATIONS: &[&str] = &["PutRegistryCatalogData"];
+
+/// Whether `operation` is one of the actions performed only in [`API_REGION`]
+/// ([`REGION_SCOPED_OPERATIONS`]), so even a caller that reached this API at its other
+/// published front door is refused it.
+pub fn performed_only_in_the_api_region(operation: &str) -> bool {
+    REGION_SCOPED_OPERATIONS
+        .iter()
+        .any(|scoped| scoped.eq_ignore_ascii_case(operation))
+}
+
+/// Whether this API performs actions at all for a caller whose credential scope names
+/// `region`: it does exactly where it publishes a front door ([`ENDPOINT_REGIONS`]).
 ///
 /// A Region name is case-insensitive, so the comparison is too.
 pub fn serves_region(region: &str) -> bool {
-    region.eq_ignore_ascii_case(API_REGION)
+    ENDPOINT_REGIONS
+        .iter()
+        .any(|published| published.eq_ignore_ascii_case(region))
 }
 
-/// The `UnsupportedCommandException` a call naming `region` is refused with, or `None` when
-/// that Region is the one the call is performed in ([`serves_region`]).
+/// Whether a call of `operation` by a caller whose credential scope names `region` is
+/// performed: this API performs its actions where it publishes a front door
+/// ([`serves_region`]), and its account-global control action at the primary one alone
+/// ([`performed_only_in_the_api_region`]).
+pub fn performs_in_region(region: &str, operation: &str) -> bool {
+    serves_region(region)
+        && (!performed_only_in_the_api_region(operation)
+            || region.eq_ignore_ascii_case(API_REGION))
+}
+
+/// The `UnsupportedCommandException` a call of `operation` naming `region` is refused with,
+/// or `None` when that Region performs it ([`performs_in_region`]).
 ///
 /// The message is a deterministic function of the request and of the service: the operation
 /// the caller named, then the Region such a caller is directed to ([`API_REGION`]).
@@ -154,7 +177,7 @@ pub fn unsupported_for_region(
     region: &str,
     operation: &str,
 ) -> Option<UnsupportedCommandException> {
-    if serves_region(region) {
+    if performs_in_region(region, operation) {
         return None;
     }
     Some(UnsupportedCommandException {
@@ -167,13 +190,12 @@ pub fn unsupported_for_region(
 /// The `UnsupportedCommandException` an ECR Public call signed for a Region that does not
 /// perform it is refused with, or `None` when it is served ([`unsupported_for_region`]).
 ///
-/// This is the gate EVERY operation of this service is served behind, consulted by the one
+/// This is the gate every operation of this service is served behind, consulted by the one
 /// Region admission in front of the dispatch (`crate::service`'s `region_gate`) rather than
-/// by a handler: the action a caller asked for is not supported outside the one Region that
-/// performs it, so the call is refused before its input is validated against the model and
-/// before any handler reads or writes registry, repository, image or upload state — what
-/// this registry holds decides nothing about such a call, and a refused one reveals nothing
-/// about it.
+/// by a handler: an action the caller's Region does not perform is refused before its input
+/// is validated against the model and before any handler reads or writes registry,
+/// repository, image or upload state — what this registry holds decides nothing about such a
+/// call, and a refused one reveals nothing about it.
 ///
 /// The Region a request carries is the one in its SigV4 credential scope, parsed by
 /// `emulator_server::sigv4_credential_scope` (the single source of SigV4-scope parsing). A

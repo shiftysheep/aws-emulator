@@ -44,6 +44,10 @@ const FUNCTION_NAME_PROPERTY: &str = "FunctionName";
 /// same way — `PutFunctionEventInvokeConfig$Qualifier` is an `@httpQuery` member.
 const QUALIFIER_PROPERTY: &str = "Qualifier";
 
+/// How the two properties that ADDRESS the configuration are joined into the identifier this
+/// resource publishes: the separator CloudFormation joins a composite primary identifier with.
+const COMPOSITE_IDENTIFIER_SEPARATOR: char = '|';
+
 /// Every property `AWS::Lambda::EventInvokeConfig` publishes. A declared property this list
 /// does not carry is REFUSED rather than dropped, so a destination is never reported as
 /// configured with less than its declaration asked for.
@@ -291,8 +295,15 @@ impl Addressed {
     }
 
     /// The pair as one value, which is what this resource's physical id is.
+    ///
+    /// Joined by the separator CloudFormation joins a COMPOSITE primary identifier with: this
+    /// type's identifier is the two properties that address the configuration
+    /// (`FunctionName` and `Qualifier`), and a resource whose primary identifier is more than
+    /// one property publishes them joined by `|` — which is what a `Ref` to the resource
+    /// returns and what a client reads the resource back by. A colon would be no separator at
+    /// all here: a function reference may itself carry one.
     fn physical_id(&self) -> String {
-        format!("{}:{}", self.function, self.qualifier)
+        format!("{}{COMPOSITE_IDENTIFIER_SEPARATOR}{}", self.function, self.qualifier)
     }
 }
 
@@ -399,28 +410,28 @@ mod tests {
                 "orders",
                 "$LATEST",
                 "/2019-09-25/functions/orders/event-invoke-config?Qualifier=%24LATEST",
-                "orders:$LATEST",
+                "orders|$LATEST",
             ),
             (
                 "a name and a published version",
                 "orders",
                 "7",
                 "/2019-09-25/functions/orders/event-invoke-config?Qualifier=7",
-                "orders:7",
+                "orders|7",
             ),
             (
                 "a name and an alias",
                 "orders",
                 "live",
                 "/2019-09-25/functions/orders/event-invoke-config?Qualifier=live",
-                "orders:live",
+                "orders|live",
             ),
             (
                 "a full function ARN",
                 "arn:aws:lambda:us-east-1:000000000000:function:orders",
                 "$LATEST",
                 "/2019-09-25/functions/arn%3Aaws%3Alambda%3Aus-east-1%3A000000000000%3Afunction%3Aorders/event-invoke-config?Qualifier=%24LATEST",
-                "arn:aws:lambda:us-east-1:000000000000:function:orders:$LATEST",
+                "arn:aws:lambda:us-east-1:000000000000:function:orders|$LATEST",
             ),
         ];
         for (case, function, qualifier, uri, physical_id) in rows {

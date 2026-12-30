@@ -82,6 +82,10 @@ const INVENTORY_CODES: &[(&str, &str)] = &[
     ("end-user-messaging", "AWS End User Messaging"),
     ("network-security-manager", "AWS Network Security Manager"),
     ("osm", "Amazon OpenSearch Memory"),
+    // A code whose published rows this catalog does not carry yet, so the rule below is
+    // asserted over both sides: an inventoried code answers its listing whether or not the
+    // catalog holds rows for it.
+    ("snow-device-management", "AWS Snow Device Management"),
 ];
 
 /// The rows this suite pins: the quota each of these codes publishes.

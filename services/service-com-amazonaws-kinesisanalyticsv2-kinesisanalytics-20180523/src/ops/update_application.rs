@@ -648,6 +648,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 operation_id.clone(),
                 now,
             );
+            // The restart cancels the job the application was running and runs a new one, and
+            // both are reported in the log stream the application's CloudWatch logging option
+            // now names — the one this update may just have re-pointed
+            // (`crate::state::application_logs`).
+            crate::state::publish_job_events_when_due(
+                &self.engine,
+                ctx.callback(),
+                &mut store,
+                &name,
+            );
             operation_id
         } else {
             store.record_completed_operation(&name, Self::NAME, now)

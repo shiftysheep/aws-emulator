@@ -19,7 +19,10 @@
 //! [`crate::state::is_form_type_name`] — the one predicate every handler that takes or
 //! reports a form type name shares — and `model`'s `smithy` member against its modelled
 //! length, rather than at the boundary: a negative lookahead and a constraint on a union
-//! member are the two the centralized request walk cannot enforce.
+//! member are the two the centralized request walk cannot enforce. Both are nonetheless
+//! BOUNDARY checks, so they are settled first in `handle` — before the caller's permission
+//! in the named domain and before any resource is resolved — exactly where the walk settles
+//! every constraint it can check itself.
 //!
 //! A name the SERVICE defines ([`crate::state::managed_form_type`]) is refused: those
 //! form types are registered in every domain already, so no caller create mints one or
@@ -216,31 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             FORM_TYPE_NAME_PATTERN, FORM_TYPE_STATUS_ENABLED, PROJECT_STATUS_ACTIVE,
         };
 
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            CreateFormTypeErrorModeled::InternalServerException(InternalServerException {
-                message: "the DataZone store is unavailable".to_string(),
-            })
-        })?;
-        // WHO is calling, resolved before this service's own store is locked: that answer
-        // lives in the token service's and IAM's stores.
-        let acting_identity = crate::state::acting_identity_arn(&*self.engine, ctx);
-        let mut store = state.lock();
-        let now = now_ms();
-        store.settle_clock(now);
-
-        // Authorization comes FIRST, ahead of every check this handler makes of the request's
-        // own body: a DataZone permission is held on a domain, so a caller holds none on an
-        // identifier this store serves no domain for, and the request is denied before
-        // anything about the body is examined rather than reported as a miss or as bad input.
-        if !store.authorizes_domain(&input.domain_identifier) {
-            return Err(CreateFormTypeErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::not_permitted_message(Self::NAME),
-                },
-            )
-            .into());
-        }
-
+        // A constraint the MODEL declares on an input member is a property of the request's
+        // SHAPE alone, so it is settled before the caller's permission in the named domain and
+        // before any resource is resolved — the place the centralized request walk settles
+        // every constraint it can check itself. These two it cannot: `FormTypeName`'s pattern
+        // needs a negative lookahead, and a union's active member is not walked. Deciding them
+        // here keeps a request whose value no form type could carry answered as the bad input
+        // it is, whatever domain it named.
         if !is_form_type_name(&input.name) {
             return Err(CreateFormTypeErrorModeled::ValidationException(ValidationException {
                 // The member is `@sensitive` (smithy_query shape="FormTypeName"), so the
@@ -269,6 +254,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     MODEL_SMITHY_LENGTH.end()
                 ),
             })
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateFormTypeErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = crate::state::acting_identity_arn(&*self.engine, ctx);
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes next, ahead of every check this handler makes of the request's
+        // own MEANING: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the request is denied before
+        // anything is looked up rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CreateFormTypeErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
             .into());
         }
 

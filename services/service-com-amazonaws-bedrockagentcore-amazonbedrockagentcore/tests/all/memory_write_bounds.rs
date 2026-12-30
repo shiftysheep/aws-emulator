@@ -9,11 +9,16 @@
 //!
 //! 1. a request whose BODY passes what the endpoint reads is answered with the status alone
 //!    (HTTP 413) and nothing that names an error shape, and the write never happens;
-//! 2. the DATA a write carries is bounded in bytes: a json payload entry reaching 100 KiB, and
-//!    several entries reaching it together, are refused with the modelled
-//!    `ValidationException` and nothing is written, while a conversational entry is bounded by
-//!    the character length its own member declares instead;
-//! 3. content SUBMITTED for long-term extraction goes to a memory that has a memory strategy:
+//! 2. the CONTENT an EVENT carries is counted over its json entries, each as the JSON text of
+//!    the document it carries: one AT 100 KiB is served and one PAST it is refused with the
+//!    modelled `ValidationException` and nothing is written, while a conversational entry is
+//!    bounded by the character length its own member declares instead;
+//! 3. the content a SUBMISSION carries is counted over EVERY payload item — a json entry as
+//!    the JSON text of its document, a turn as its text's bytes plus a fixed per-item
+//!    overhead — and over nothing else of the request: a submission inside that size is served
+//!    whichever kind of item carries it, one REACHING it is refused with the size the service
+//!    counted, and nothing of a refused submission is ingested;
+//! 4. content SUBMITTED for long-term extraction goes to a memory that has a memory strategy:
 //!    a container with none is refused until it gains one, and the same call is then served.
 //!
 //! The rows of each span what that rule generalises over: which of the two calls carries the
@@ -145,9 +150,34 @@ fn json_entry(characters: usize) -> Value {
     json!({"json": {"content": "x".repeat(characters)}})
 }
 
+/// What a json entry counts for: the JSON text its document is written in, which for a string
+/// of `characters` characters is those characters inside the quotes rendering them.
+fn json_entry_size(characters: usize) -> usize {
+    characters + 2
+}
+
 /// One conversational entry of `characters` characters.
 fn turn(characters: usize) -> Value {
     json!({"conversational": {"content": {"text": "a".repeat(characters)}, "role": "USER"}})
+}
+
+/// The size a payload's content may reach, in bytes, and what one SUBMITTED conversational
+/// item costs beside the bytes of the text it carries (`src/service/memory_write_size.rs`).
+const PAYLOAD_BOUND: usize = 102_400;
+/// See [`PAYLOAD_BOUND`].
+const TURN_OVERHEAD: usize = 4;
+
+/// How many submissions this emulator holds for one session of [`ACTOR`] in `memory`.
+fn stored_ingestions(engine: &engine::InMemoryEngine, memory: &str, session: &str) -> usize {
+    let state = agentcore::state::service_state(engine).expect("the service state");
+    let store = state.lock();
+    store
+        .session(
+            &agentcore::state::normalize_memory_id(memory),
+            ACTOR,
+            session,
+        )
+        .map_or(0, |held| held.ingestions.len())
 }
 
 /// RULE 1: a request whose body passes what the endpoint reads is answered with the status
@@ -174,32 +204,38 @@ async fn a_request_past_the_endpoint_cap_is_answered_with_the_status_alone() {
     );
 }
 
-/// RULE 2: the data a write carries is bounded in bytes, and a refused write stores nothing.
+/// RULE 2: the content an EVENT carries is counted over its json entries, and a refused write
+/// stores nothing.
 #[tokio::test]
-async fn the_data_one_write_carries_is_bounded_and_a_refused_write_stores_nothing() {
+async fn the_data_one_event_carries_is_bounded_and_a_refused_write_stores_nothing() {
     let (router, _engine) = emulator();
 
-    // `[{"json":{"content":"…"}}]` is what one json entry costs beyond its own characters, so
-    // a content of this length puts the payload exactly at the bound.
-    let wrapper = json!([json_entry(0)]).to_string().len();
-    let at_the_bound = 102_400 - wrapper;
+    // The quotes rendering a json document are counted among its characters, so a content of
+    // this length puts the payload exactly at the bound — which is inside it.
+    let at_the_bound = PAYLOAD_BOUND - 2;
 
     // (case, the session, the payload, whether the write is served)
-    let rows: [(&str, &str, Value, bool); 5] = [
+    let rows: [(&str, &str, Value, bool); 6] = [
         (
-            "a json entry just below the bound",
+            "a json entry below the bound",
             "below",
             json!([json_entry(at_the_bound - 1)]),
             true,
         ),
         (
-            "a json entry at the bound",
+            "a json entry AT the bound, which is inside it",
             "at",
             json!([json_entry(at_the_bound)]),
+            true,
+        ),
+        (
+            "a json entry one byte past the bound",
+            "past",
+            json!([json_entry(at_the_bound + 1)]),
             false,
         ),
         (
-            "two json entries reaching it together",
+            "two json entries passing it together",
             "together",
             json!([
                 json_entry(at_the_bound / 2),
@@ -243,40 +279,191 @@ async fn the_data_one_write_carries_is_bounded_and_a_refused_write_stores_nothin
         }
     }
 
-    // The same bound on the submission surface, whose payload is carried under its own
-    // member: a submission reaching it is refused and ingests nothing.
-    let (status, body, _) = ingest_data(
+    // The size the refusal states is the one counted for THIS payload's json entries, which a
+    // client resizing its batch reads out of it.
+    let past_the_bound = at_the_bound + 1;
+    let (_, body, _) = create_event(
         &router,
         MEMORY,
-        "ingest-at",
-        json!([json_entry(at_the_bound)]),
+        "states-its-size",
+        json!([json_entry(past_the_bound)]),
     )
     .await;
     assert_eq!(
-        status, 400,
-        "case a submission at the bound: expected HTTP 400 from IngestData, got {status} with \
-         {body:?}"
+        body["message"].as_str(),
+        Some(
+            format!(
+                "JSON payload size of {} bytes exceeds the maximum allowed size of \
+                 {PAYLOAD_BOUND} bytes",
+                json_entry_size(past_the_bound)
+            )
+            .as_str()
+        ),
+        "case a json payload one byte past the bound: expected the counted size, got {body:?}"
     );
+
+    // A document that is not one string is counted the same way — by the JSON text it is
+    // written in — so an object document one byte past the bound is refused stating that size.
+    let document = json!({"said": "y".repeat(PAYLOAD_BOUND - 10)});
+    let written = serde_json::to_string(&document).expect("the document serializes");
     assert_eq!(
-        body["__type"].as_str(),
-        Some("ValidationException"),
-        "case a submission at the bound: expected the modelled error, got {body:?}"
+        written.len(),
+        PAYLOAD_BOUND + 1,
+        "the row below is built so the document sits one byte past the bound"
     );
-    let (status, body, _) = ingest_data(
+    let (status, body, _) = create_event(
         &router,
         MEMORY,
-        "ingest-below",
-        json!([json_entry(at_the_bound / 4)]),
+        "as-written",
+        json!([{"json": {"content": document}}]),
     )
     .await;
     assert_eq!(
-        status, 202,
-        "case a submission well below the bound: expected HTTP 202 from IngestData, got \
-         {status} with {body:?}"
+        (status, body["message"].as_str()),
+        (
+            400,
+            Some(
+                format!(
+                    "JSON payload size of {} bytes exceeds the maximum allowed size of \
+                     {PAYLOAD_BOUND} bytes",
+                    PAYLOAD_BOUND + 1
+                )
+                .as_str()
+            )
+        ),
+        "case an object document one byte past the bound: expected the size of the text it is \
+         written in, got {status} with {body:?}"
     );
 }
 
-/// RULE 3: content submitted for long-term extraction goes to a container that HAS a memory
+/// RULE 3: the content a SUBMISSION carries is bounded over every payload item — a json entry
+/// as the bytes the request carried its document in, a turn as its text's bytes plus the
+/// per-item overhead — and nothing of a refused submission is ingested.
+#[tokio::test]
+async fn the_content_one_submission_carries_is_bounded_over_its_items() {
+    let (router, engine) = emulator();
+
+    // The text bytes one turn may carry, and half of them for a two-turn payload.
+    let alone = PAYLOAD_BOUND - TURN_OVERHEAD;
+    let shared = PAYLOAD_BOUND / 2 - TURN_OVERHEAD;
+
+    // (case, the session, the payload, the size the service counts for it, whether it is
+    // served)
+    let rows: [(&str, &str, Value, usize, bool); 7] = [
+        (
+            "one conversational item one byte under the bound",
+            "turn-under",
+            json!([turn(alone - 1)]),
+            PAYLOAD_BOUND - 1,
+            true,
+        ),
+        (
+            "one conversational item at the bound",
+            "turn-at",
+            json!([turn(alone)]),
+            PAYLOAD_BOUND,
+            false,
+        ),
+        (
+            "two conversational items one byte under it together",
+            "turns-under",
+            json!([turn(shared), turn(shared - 1)]),
+            PAYLOAD_BOUND - 1,
+            true,
+        ),
+        (
+            "two conversational items reaching it together",
+            "turns-at",
+            json!([turn(shared), turn(shared)]),
+            PAYLOAD_BOUND,
+            false,
+        ),
+        (
+            "one json item one byte under the bound",
+            "json-under",
+            json!([json_entry(PAYLOAD_BOUND - 2 - 1)]),
+            PAYLOAD_BOUND - 1,
+            true,
+        ),
+        (
+            "one json item at the bound",
+            "json-at",
+            json!([json_entry(PAYLOAD_BOUND - 2)]),
+            PAYLOAD_BOUND,
+            false,
+        ),        (
+            // The members beside the payload are not counted against it, and neither is the
+            // JSON envelope carrying them: the same items are served under a long `sessionId`.
+            "a payload inside the bound under a long session identifier",
+            "a-session-identifier-long-enough-to-be-noticed-by-an-accounting-that-counted-it",
+            json!([turn(alone - 1)]),
+            PAYLOAD_BOUND - 1,
+            true,
+        ),
+    ];
+
+    for (case, session, payload, counted, served) in rows {
+        // The row's own arithmetic, so a payload built to sit at the bound really does.
+        let sizes: usize = payload
+            .as_array()
+            .expect("each row's payload is a list")
+            .iter()
+            .map(|item| {
+                item["json"]["content"].as_str().map_or_else(
+                    || {
+                        item["conversational"]["content"]["text"]
+                            .as_str()
+                            .expect("each item carries json or conversational content")
+                            .len()
+                            + TURN_OVERHEAD
+                    },
+                    |content| json_entry_size(content.len()),
+                )
+            })
+            .sum();
+        assert_eq!(
+            sizes, counted,
+            "case {case:?}: the row is built to be counted at {counted}"
+        );
+
+        let (status, body, _) = ingest_data(&router, MEMORY, session, payload).await;
+        let expected = if served { 202 } else { 400 };
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected HTTP {expected} from IngestData, got {status} with {body:?}"
+        );
+        assert_eq!(
+            stored_ingestions(&engine, MEMORY, session),
+            usize::from(served),
+            "case {case:?}: expected the submission to be stored={served}"
+        );
+        if served {
+            assert_eq!(
+                body["sessionId"].as_str(),
+                Some(session),
+                "case {case:?}: expected the request's own session echoed, got {body:?}"
+            );
+        } else {
+            assert_eq!(
+                (body["__type"].as_str(), body["message"].as_str()),
+                (
+                    Some("ValidationException"),
+                    Some(
+                        format!(
+                            "Payload size of {counted} bytes exceeds the maximum allowed size of \
+                             {PAYLOAD_BOUND} bytes"
+                        )
+                        .as_str()
+                    )
+                ),
+                "case {case:?}: expected the modelled error stating the counted size, got \
+                 {body:?}"
+            );
+        }
+    }
+}
+
+/// RULE 4: content submitted for long-term extraction goes to a container that HAS a memory
 /// strategy — one with none is refused until it gains one, and the same call is then served.
 #[tokio::test]
 async fn a_submission_is_refused_until_the_memory_has_a_strategy() {
@@ -297,13 +484,11 @@ async fn a_submission_is_refused_until_the_memory_has_a_strategy() {
         Some("ValidationException"),
         "case a container with no strategy: expected the modelled error, got {refused:?}"
     );
-    assert!(
-        refused["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains(BARE_MEMORY),
-        "case a container with no strategy: expected the refusal to name the container, got \
-         {refused:?}"
+    assert_eq!(
+        refused["message"].as_str(),
+        Some("Memory has no eligible strategy to ingest content into"),
+        "case a container with no strategy: expected the fixed sentence, naming no container, \
+         got {refused:?}"
     );
 
     // The container gains a strategy the way the control plane's `UpdateMemory` gives it one,

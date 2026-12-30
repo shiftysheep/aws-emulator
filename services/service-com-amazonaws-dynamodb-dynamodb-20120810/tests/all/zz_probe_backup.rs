@@ -4,7 +4,7 @@
 //! refused with when ANOTHER member of the same request is wrong too.
 //!
 //! The rule `crate::create_backup_table_name_form_refusal` owns — a table-naming member
-//! outside the form a table name takes is refused by the first rule it broke, at the
+//! outside the form a table name takes is refused by every rule it broke, at the
 //! lowerCamel path with the value quoted — is about ONE member, and the refusal that states it
 //! counts every other member's violation beside it rather than masking them: the name's clause
 //! is a clause of the same envelope as the backup NAME's, and the count a client reads
@@ -34,6 +34,7 @@ async fn the_name_form_is_counted_beside_the_other_member_it_broke() {
                              must have length greater than or equal to 3";
     let expected = validation_envelope(&[
         name_clause("Member must have length greater than or equal to 3"),
+        name_clause("Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+"),
         backup_name_floor.to_string(),
     ]);
     let (status, body) = call(

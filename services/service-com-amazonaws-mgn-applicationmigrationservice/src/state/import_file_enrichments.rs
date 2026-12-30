@@ -55,13 +55,14 @@ const IMPORT_FILE_ENRICHMENT_RESOURCE_TYPE: &str = "ImportFileEnrichment";
 /// written, taken from the model's own generated value list.
 pub const ENRICHMENT_STATUS_STARTED: &str = enrichment_status("STARTED");
 
-/// The status a job that wrote its enriched file and placed every address carries.
+/// The status a job that wrote its enriched file carries, whether or not some row of that
+/// file carries a remark.
+///
+/// What the enrichment resolved for a row is reported IN the file, row by row, so a row whose
+/// address no subnet covers is a finding of that row rather than something about the job: the
+/// job did what it was started to do, which is why it says nothing beside the file either
+/// ([`ImportFileEnrichmentRecord::status_details`]).
 pub const ENRICHMENT_STATUS_SUCCEEDED: &str = enrichment_status("SUCCEEDED");
-
-/// The status a job that wrote its enriched file carrying a remark for at least one address
-/// carries: the file is there, and something in it needs the operator's attention.
-pub const ENRICHMENT_STATUS_SUCCEEDED_WITH_WARNINGS: &str =
-    enrichment_status("SUCCEEDED_WITH_WARNINGS");
 
 /// The status a job that wrote no enriched file at all carries.
 pub const ENRICHMENT_STATUS_FAILED: &str = enrichment_status("FAILED");
@@ -101,10 +102,8 @@ pub fn enriched_file_hash(stored: &[u8]) -> String {
 /// What one enrichment DID: the file it stored, or the reason it stored none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnrichmentOutcome {
-    /// The object store took the enriched file: the hash of the bytes it took, and how many of
-    /// its server rows carry the remark that no subnet of the account covers their address —
-    /// what makes a job that wrote its file one that wrote it WITH WARNINGS.
-    Enriched { hash: String, unplaced: usize },
+    /// The object store took the enriched file: the hash of the bytes it took.
+    Enriched { hash: String },
     /// Nothing was stored, and this is what the job ran into.
     Unstored { detail: String },
 }
@@ -132,7 +131,7 @@ pub struct ImportFileEnrichmentRecord {
     pub client_token: Option<String>,
     pub started_at: SystemTime,
     /// The instant this job is due to have settled: until then it is running, from then on it
-    /// has succeeded, succeeded with warnings or failed.
+    /// has succeeded or failed.
     pub settles_at: SystemTime,
     /// What it did ([`EnrichmentOutcome`]).
     pub outcome: EnrichmentOutcome,
@@ -153,8 +152,7 @@ impl ImportFileEnrichmentRecord {
         }
         match &self.outcome {
             EnrichmentOutcome::Unstored { .. } => ENRICHMENT_STATUS_FAILED,
-            EnrichmentOutcome::Enriched { unplaced: 0, .. } => ENRICHMENT_STATUS_SUCCEEDED,
-            EnrichmentOutcome::Enriched { .. } => ENRICHMENT_STATUS_SUCCEEDED_WITH_WARNINGS,
+            EnrichmentOutcome::Enriched { .. } => ENRICHMENT_STATUS_SUCCEEDED,
         }
     }
 
@@ -419,28 +417,18 @@ mod tests {
     }
 
     /// RULE: a job is running until the clock reaches the instant its settlement is owed at,
-    /// and from then on its status is what it DID — succeeded for a file every row was placed
-    /// in, succeeded with warnings for one carrying a remark, failed for a file that was never
-    /// stored — with the checksum reported exactly for a file that is there.
+    /// and from then on its status is what it DID — succeeded for a file that was stored,
+    /// failed for one that was never stored — with the checksum reported exactly for a file
+    /// that is there.
     #[test]
     fn the_status_follows_the_clock_and_the_outcome() {
         let cases: &[(&str, EnrichmentOutcome, &str, bool)] = &[
             (
-                "every address placed",
+                "a stored file",
                 EnrichmentOutcome::Enriched {
                     hash: "0123456789abcdefghijklmnopqrstuv".to_string(),
-                    unplaced: 0,
                 },
                 ENRICHMENT_STATUS_SUCCEEDED,
-                true,
-            ),
-            (
-                "one address no subnet covers",
-                EnrichmentOutcome::Enriched {
-                    hash: "0123456789abcdefghijklmnopqrstuv".to_string(),
-                    unplaced: 1,
-                },
-                ENRICHMENT_STATUS_SUCCEEDED_WITH_WARNINGS,
                 true,
             ),
             (
@@ -496,7 +484,6 @@ mod tests {
             "000000000000",
             EnrichmentOutcome::Enriched {
                 hash: "0123456789abcdefghijklmnopqrstuv".to_string(),
-                unplaced: 0,
             },
         );
         first.client_token = Some("token-one".to_string());

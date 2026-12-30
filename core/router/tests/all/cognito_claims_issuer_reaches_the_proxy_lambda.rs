@@ -713,20 +713,14 @@ async fn deployed(router: &MultiServiceRouter, pools: &[Pool], function_arn: &st
 /// emulator answers the discovery document and the key set under it.
 #[test]
 fn a_proxy_handler_reads_an_issuer_claim_this_emulator_answers_on() {
-    std::thread::Builder::new()
-        .name("cognito-claims-issuer-proxy".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("cognito-claims-issuer-proxy", BOOT_STACK_SIZE, || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 // The IO and TIME drivers a service's background work needs.
                 .enable_all()
                 .build()
                 .expect("build a current-thread runtime");
             runtime.block_on(suite());
-        })
-        .expect("spawn the sized thread")
-        .join()
-        .expect("the suite thread must not panic");
+    });
 }
 
 async fn suite() {

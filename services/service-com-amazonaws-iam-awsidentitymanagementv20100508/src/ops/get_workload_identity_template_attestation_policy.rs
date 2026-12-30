@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetWorkloadIdentityTemplateAttestationPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetWorkloadIdentityTemplateAttestationPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetWorkloadIdentityTemplateAttestationPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: the attestation policy this read reports is the one the template holds in
+//! this service's state (`crate::state::WorkloadIdentityTemplateRecord::attestation_policy`),
+//! written by `CreateWorkloadIdentityTemplate`.
+//!
+//! A 501 from an operation in this service means "nobody has written it yet", never "the
+//! emulator is broken".
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +145,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetWorkloadIdentityTemplateAttestationPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetWorkloadIdentityTemplateAttestationPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetWorkloadIdentityTemplateAttestationPolicy"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                GetWorkloadIdentityTemplateAttestationPolicyErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        // A read: it reports the policy the template holds and writes nothing.
+        let store = state.lock();
+
+        // IAM authorizes its own API: the caller's identity-based policies are evaluated
+        // before the policy is reported, and before the store is consulted for the template,
+        // so a caller that may not read it learns that it may not rather than whether the
+        // collection holds that template — the decision `GetWorkloadIdentityTemplate` makes,
+        // on the ARN the request addresses and naming the entity that ARN identifies.
+        crate::state::authorization::authorize_named(
+            &store,
+            ctx,
+            crate::state::authorization::GET_WORKLOAD_IDENTITY_TEMPLATE_ATTESTATION_POLICY,
+            &input.workload_identity_template_arn,
+            &format!(
+                "{} {}",
+                crate::state::WORKLOAD_IDENTITY_TEMPLATE_RESOURCE_TYPE,
+                input.workload_identity_template_arn
+            ),
+        )?;
+
+        // "NoSuchEntityException covers both a template that does not exist and a template
+        // that holds no policy": the template is held under its ARN, so the ARN resolves it
+        // directly, and a template carrying no attestation policy answers the same absence —
+        // "a template created without one admits nothing until a policy is set"
+        // (`CreateWorkloadIdentityTemplate$AttestationPolicy`), so there is no policy to
+        // report.
+        let policy = store
+            .workload_identity_templates
+            .get(&input.workload_identity_template_arn)
+            .and_then(|template| template.attestation_policy.clone());
+        let Some(attestation_policy) = policy else {
+            return Err(
+                GetWorkloadIdentityTemplateAttestationPolicyErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(crate::state::workload_identity_template_not_found(
+                            &input.workload_identity_template_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(GetWorkloadIdentityTemplateAttestationPolicyOutput {
+            // "The Amazon Resource Name (ARN) of the template, echoed from the request."
+            workload_identity_template_arn: input.workload_identity_template_arn,
+            // "The template's attestation policy. A success always carries a policy" — the
+            // document the write stored, verbatim.
+            attestation_policy,
+        })
     }
 }

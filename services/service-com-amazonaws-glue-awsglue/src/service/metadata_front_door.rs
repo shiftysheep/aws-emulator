@@ -7,19 +7,22 @@
 //!
 //! The business glossaries, glossary terms, metadata form types, assets, asset types and
 //! attachments of this API are served by a CATALOG behind the API's front end, and a refusal
-//! of one of them is the body that catalog wrote, carried out through that front end as the
-//! text of the modelled `Message` — which for a refusal about an ENTITY is that catalog's own
-//! error document, `{"Message":"<sentence>"}` (written where the sentence itself is worded,
-//! [`crate::state::catalog_refusal_document`]).
+//! of one of them is the BODY that catalog wrote: its own error document,
+//! `{"Message":"<sentence>"}` around the sentence it states
+//! ([`crate::state::catalog_refusal_document`]), and the document with no member at all,
+//! `{}`, for a refusal whose class is the whole statement and which therefore states no
+//! sentence.
 //!
-//! Beside it, the front end reports the refusal's SENTENCE under a lowercase `message` member.
-//! That member is the one an SDK reads a JSON error's text out of FIRST (botocore fills
-//! `Error.Message` from `body.get("message", body.get("Message", ""))`), so whatever it holds
-//! is the message every client is told this refusal states: it holds the sentence itself and
-//! nothing wrapping it — so where the catalog's answer is a document, the sentence is the text
-//! that document states, not the document. A refusal whose class is the whole statement — one
-//! that carries no sentence at all — therefore carries no such member either, rather than one
-//! holding a stand-in for the sentence it does not have.
+//! What the front end carries out to a client is the TEXT that answer states — the SENTENCE
+//! inside the catalog's document, and the document itself where the answer states no sentence
+//! at all — under a lowercase `message` member beside the modelled one. The lowercase member
+//! is the one an SDK reads a JSON error's text out of FIRST (botocore fills `Error.Message`
+//! from `body.get("message", body.get("Message", ""))`), so whatever it holds is the message
+//! every client is told this refusal states, and a client is told the sentence rather than the
+//! catalog's framing of it. The modelled `Message` keeps whatever the renderer behind the
+//! front end wrote there, which is per operation either that same document or the sentence
+//! alone (RECORDED; see [`crate::state::catalog_refusal_document`]), so the one text a client
+//! is told does not depend on which of the two forms an operation's own answer carries.
 //!
 //! # Which answers it owns
 //!
@@ -46,9 +49,9 @@
 
 use aws_smithy_runtime_api::http::Response as RtResponse;
 
-/// The operations whose refusals the front end serving the business-metadata surface reports
-/// the sentence of: the assets with their attachments and iterable forms, the asset types,
-/// the metadata form types, the business glossaries and their terms — the ONE list this
+/// The operations whose refusals the front end serving the business-metadata surface carries
+/// the answered document of: the assets with their attachments and iterable forms, the asset
+/// types, the metadata form types, the business glossaries and their terms — the ONE list this
 /// service keeps of that surface's operations ([`super::METADATA_CATALOG_OPERATIONS`]), so
 /// the front end a refusal of the catalog travels out through and the dialect that refusal is
 /// worded in cannot disagree about which operations the catalog serves.
@@ -80,8 +83,8 @@ const MODELLED_ERROR_SHAPES: [&str; 8] = [
     "ThrottlingException",
 ];
 
-/// The member the sentence is carried in: the lowercase spelling of a JSON error's detail
-/// member, which no error shape of this model declares — the modelled one is
+/// The member the catalog's answered document is carried in: the lowercase spelling of a JSON
+/// error's detail member, which no error shape of this model declares — the modelled one is
 /// [`MODELLED_DETAIL_MEMBER`] — and which an SDK reads before that one.
 const CARRIED_DETAIL_MEMBER: &str = "message";
 
@@ -93,42 +96,53 @@ const MODELLED_DETAIL_MEMBER: &str = "Message";
 /// a success and nothing here reads it.
 const FIRST_FAILURE_STATUS: u16 = 400;
 
-/// Whether the front end that reports the refusal's sentence serves `operation`
+/// Whether the front end that carries the catalog's answered document serves `operation`
 /// ([`FRONT_DOOR_OPERATIONS`]).
 pub(super) fn serves(operation: &str) -> bool {
     FRONT_DOOR_OPERATIONS.contains(&operation)
 }
 
-/// `resp` as the front end serving this surface carries it: the sentence the catalog behind it
+/// `resp` as the front end serving this surface carries it: the TEXT the catalog behind it
 /// stated, reported under the lowercase `message` member of that same body.
 ///
-/// A success, a streamed body, a failure whose class is none of [`MODELLED_ERROR_SHAPES`], one
-/// that states no sentence at all and a body that already carries that member are answered
-/// byte for byte as the renderer wrote them — the last of which is what keeps this idempotent
-/// and keeps a refusal the front end worded itself in its own words.
+/// A success, a streamed body, a failure whose class is none of [`MODELLED_ERROR_SHAPES`] and a
+/// body that already carries that member are answered byte for byte as the renderer wrote them
+/// — the last of which is what keeps this idempotent and keeps a refusal the front end worded
+/// itself in its own words.
 #[must_use]
 pub(super) fn as_the_front_door_carries_it(resp: RtResponse) -> RtResponse {
-    let Some(sentence) = answered_sentence(&resp) else {
-        return resp;
-    };
+    let carried = carried_text(&resp);
     ::service_common::error_detail_member::with_error_body_members(
         resp,
         &MODELLED_ERROR_SHAPES,
-        &[(CARRIED_DETAIL_MEMBER, &sentence)],
+        &[(CARRIED_DETAIL_MEMBER, &carried)],
     )
 }
 
-/// The sentence the catalog behind the front end stated for this answer: the text of its error
-/// body's own [`MODELLED_DETAIL_MEMBER`], and where that text is the catalog's own error
-/// DOCUMENT ([`crate::state::catalog_refusal_document`]), the sentence that document states.
+/// The TEXT the front end carries out for the answer the catalog behind it wrote: the SENTENCE
+/// that answer states, and the catalog's document stating nothing
+/// ([`crate::state::empty_catalog_refusal_document`]) where the answer states no sentence at
+/// all, which is what a refusal whose class is the whole statement carries.
 ///
-/// `None` for a response there is no such sentence on: a success, a body that is not read back
-/// in memory, one that is not a JSON object, and a refusal whose class is the whole statement
-/// — which carries that member with no text or none of it at all. WHICH of those bodies the
-/// member is then written on is
-/// [`::service_common::error_detail_member::with_error_body_members`]'s decision, so this
-/// reading and that writing cannot disagree about it.
-fn answered_sentence(resp: &RtResponse) -> Option<String> {
+/// The sentence is the text of the answer's own [`MODELLED_DETAIL_MEMBER`], read out of that
+/// catalog's document where the renderer wrote the document there
+/// ([`crate::state::sentence_of_catalog_refusal`]) and taken as written where it wrote the
+/// sentence alone, so the one text a client is told is the same for either form and carrying
+/// one answer out twice carries it once.
+///
+/// A response the member is not written on at all — a success, a body that is not read back in
+/// memory, one that is not a JSON object, one whose class this surface does not model — is
+/// [`::service_common::error_detail_member::with_error_body_members`]'s decision, so nothing
+/// this reading answers for such a body reaches the wire.
+fn carried_text(resp: &RtResponse) -> String {
+    match stated_sentence(resp) {
+        Some(sentence) => sentence,
+        None => crate::state::empty_catalog_refusal_document(),
+    }
+}
+
+/// The SENTENCE the answer in `resp` states, or `None` where it states none.
+fn stated_sentence(resp: &RtResponse) -> Option<String> {
     if resp.status().as_u16() < FIRST_FAILURE_STATUS {
         return None;
     }
@@ -161,10 +175,10 @@ mod tests {
             .expect("the body is JSON")
     }
 
-    /// RULE: a refusal the catalog behind the front end answered reports its SENTENCE under the
-    /// lowercase `message` member — the text itself, with nothing wrapping it, so where that
-    /// catalog's answer is its own error DOCUMENT the member states the sentence that document
-    /// states — while the modelled `Message` stays exactly what the catalog answered.
+    /// RULE: a refusal the catalog behind the front end answered is carried out under the
+    /// lowercase `message` member as the TEXT that catalog stated — the sentence inside its
+    /// document, whichever of the two forms the renderer behind the front end put in the
+    /// modelled `Message` — while that modelled member stays exactly what the catalog answered.
     ///
     /// Each row states the BODY the catalog behind the front end wrote; the body the
     /// renderer produced is that one inside the protocol's envelope, which is the
@@ -174,7 +188,7 @@ mod tests {
     /// JSON string has to escape), how many members the body holds, and the status the failure
     /// is answered at.
     #[test]
-    fn a_refusal_states_its_sentence_in_the_lowercase_member() {
+    fn a_refusal_is_carried_out_as_the_sentence_the_catalog_stated() {
         // (case, status, the class, the sentence, the body the catalog behind the front end
         // wrote)
         let rows: Vec<(&str, u16, &str, &str, Value)> = vec![
@@ -258,7 +272,7 @@ mod tests {
             assert_eq!(
                 carried,
                 Some(sentence),
-                "case {case:?}: expected the sentence {sentence:?} itself, got {document}"
+                "case {case:?}: expected the stated sentence {sentence:?}, got {document}"
             );
             assert_eq!(
                 document.get(MODELLED_DETAIL_MEMBER),
@@ -284,10 +298,51 @@ mod tests {
         }
     }
 
+    /// RULE: a refusal whose class is the whole statement — one the catalog answered with no
+    /// sentence at all — is carried out as the document that states nothing, `{}`, rather than
+    /// as a stand-in for a sentence it does not have.
+    #[test]
+    fn a_refusal_stating_no_sentence_is_carried_out_as_the_empty_document() {
+        // (case, the body the renderer produced)
+        let rows: &[(&str, &str)] = &[
+            (
+                "a class carrying no member at all",
+                r#"{"__type":"EntityNotFoundException"}"#,
+            ),
+            (
+                "a class carrying another member and no sentence",
+                r#"{"__type":"EntityNotFoundException","FromFederationSource":false}"#,
+            ),
+        ];
+
+        for (case, body) in rows {
+            let answered = as_the_front_door_carries_it(response(400, body));
+            let document = decoded(&answered);
+            assert_eq!(
+                document.get(CARRIED_DETAIL_MEMBER).and_then(Value::as_str),
+                Some(crate::state::empty_catalog_refusal_document().as_str()),
+                "case {case:?}: expected the document stating nothing, got {document}"
+            );
+            assert!(
+                document.get(MODELLED_DETAIL_MEMBER).is_none(),
+                "case {case:?}: the modelled Message stays as the renderer wrote it, \
+                 got {document}"
+            );
+            // Carrying the same answer out twice carries it once.
+            let again =
+                as_the_front_door_carries_it(as_the_front_door_carries_it(response(400, body)));
+            assert_eq!(
+                decoded(&again),
+                document,
+                "case {case:?}: carrying the answer out twice must carry it once"
+            );
+        }
+    }
+
     /// RULE: a body this layer does not own is answered byte for byte as its renderer wrote it
     /// — a success, a failure whose class these operations do not model (the constraint
-    /// envelope the front end itself answers, the scaffold's 501), one that states no sentence
-    /// at all, and one that already carries the member.
+    /// envelope the front end itself answers, the scaffold's 501) and one that already carries
+    /// the member.
     #[test]
     fn a_body_the_front_door_does_not_own_is_answered_unchanged() {
         // (case, status, the body)
@@ -306,11 +361,6 @@ mod tests {
                 "a class these operations do not model",
                 501,
                 r#"{"__type":"NotImplemented","message":"not implemented in this emulator"}"#,
-            ),
-            (
-                "a refusal whose class is the whole statement",
-                400,
-                r#"{"__type":"EntityNotFoundException"}"#,
             ),
             (
                 "a body already carrying the member beside the catalog's document",

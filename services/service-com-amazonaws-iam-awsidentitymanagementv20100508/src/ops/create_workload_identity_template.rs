@@ -379,6 +379,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::state::invalid_workload_identity_template_path_pattern());
         }
 
+        // "A policy supplied here is equivalent to one supplied later by
+        // PutWorkloadIdentityTemplateAttestationPolicy" (`$AttestationPolicy`): the member
+        // carries a POLICY DOCUMENT, so a text that is no policy document at all — one that
+        // does not parse as a JSON object, and one that parses and declares no `Statement`
+        // element — is refused as "an invalid … value … supplied for an input parameter", with
+        // the sentence that names the member and says which of the two it is
+        // (`crate::state::invalid_attestation_policy`), and no template is created. The
+        // reading is the crate's one reading of what a policy document is
+        // (`crate::state::policy_document_defect`); which ELEMENTS an attestation statement
+        // carries is the attestation language's own business, so nothing beyond the policy
+        // grammar is asked of it. Taken BEFORE the store is reached, so a document IAM cannot
+        // accept leaves neither a template nor a reference to the provider behind.
+        if let Some(defect) = input
+            .attestation_policy
+            .as_deref()
+            .and_then(crate::state::policy_document_defect)
+        {
+            return Err(
+                CreateWorkloadIdentityTemplateErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::invalid_attestation_policy(defect)),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "The scope the template is created at … If you do not include this parameter, it
         // defaults to ACCOUNT" (`$ResourceScope`), and that resolved value is what the
         // response reports ("the resolved scope, so you learn which scope applied even when

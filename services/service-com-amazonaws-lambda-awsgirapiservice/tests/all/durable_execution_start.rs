@@ -10,9 +10,8 @@
 //! generates a unique identifier automatically"), and the call answers the ARN it is
 //! addressed by in `X-Amz-Durable-Execution-Arn` ("The ARN of the durable execution that
 //! was started"). From that moment `ListDurableExecutionsByFunction` reports exactly that
-//! execution. A second invocation reusing a live name starts no duplicate: with the same
-//! payload it answers the execution already started, and with a different payload it is
-//! refused `DurableExecutionAlreadyStartedException` (409). An invocation that starts no
+//! execution. A second invocation reusing a live name starts no duplicate: it answers the
+//! execution already started, whatever payload it carries. An invocation that starts no
 //! execution answers no ARN at all.
 //!
 //! Every assertion is over real HTTP requests through the router — the invocation that
@@ -150,17 +149,6 @@ fn member(execution: &Value, name: &str) -> Option<String> {
         .get(name)
         .and_then(Value::as_str)
         .map(str::to_string)
-}
-
-/// The sentence a refusal carries, under either spelling the model gives the member.
-fn refusal_message(answer: &Answer) -> String {
-    let body = answer.json();
-    for name in ["message", "Message"] {
-        if let Some(stated) = body.get(name).and_then(Value::as_str) {
-            return stated.to_string();
-        }
-    }
-    String::new()
 }
 
 /// How many asynchronous invocations the function `name` holds queued — the other thing an
@@ -516,52 +504,61 @@ async fn an_accepted_invocation_starts_the_durable_execution_it_addresses() {
     }
 }
 
-/// One row of the repeat table: the payload the second invocation carries, and whether
-/// that payload is the one the execution was started with.
+/// One row of the repeat table: the payload the start carried, and the payload the second
+/// invocation carries under the same name.
 struct RepeatCase {
     case: &'static str,
     first: &'static [u8],
     second: &'static [u8],
-    same_payload: bool,
 }
 
-/// The rows: a repeat with the identical payload (empty and non-empty), and a repeat whose
-/// payload differs by a value, by its shape and by being absent.
+/// The rows: a repeat with the identical payload (empty and non-empty), one carrying no payload
+/// where the start carried one and one carrying a payload where the start carried none, and one
+/// whose payload differs by a value and by its shape.
 fn repeat_cases() -> Vec<RepeatCase> {
     vec![
         RepeatCase {
             case: "the same empty payload",
             first: b"",
             second: b"",
-            same_payload: true,
         },
         RepeatCase {
             case: "the same JSON payload",
             first: br#"{"wait_seconds":5}"#,
             second: br#"{"wait_seconds":5}"#,
-            same_payload: true,
         },
         RepeatCase {
             case: "a payload differing by one value",
             first: br#"{"wait_seconds":5}"#,
             second: br#"{"wait_seconds":6}"#,
-            same_payload: false,
         },
         RepeatCase {
             case: "a payload of another shape",
             first: br#"{"wait_seconds":5}"#,
             second: b"[1,2,3]",
-            same_payload: false,
         },
         RepeatCase {
             case: "no payload at all where there was one",
             first: br#"{"wait_seconds":5}"#,
             second: b"",
-            same_payload: false,
+        },
+        RepeatCase {
+            case: "a payload stated where the start stated none",
+            first: b"",
+            second: br#"{"wait_seconds":5}"#,
         },
     ]
 }
 
+/// RULE: a second invocation naming an execution the function already holds starts no duplicate
+/// and is answered that execution's own ARN, whatever payload it carries.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.invoke-with-a-paused-execution-name-returns-it-and-starts-none` and
+/// `lambda.invoke-with-paused-execution-name-returns-existing-execution`, where such an
+/// invocation is answered the existing execution and starts none. The name another TENANT holds
+/// is the one the modelled `DurableExecutionAlreadyStartedException` is answered for, which
+/// `durable_execution_tenant_namespace` pins.
 #[tokio::test]
 async fn a_repeat_of_a_live_execution_name_starts_no_duplicate() {
     for case in repeat_cases() {
@@ -588,61 +585,20 @@ async fn a_repeat_of_a_live_execution_name_starts_no_duplicate() {
         );
 
         let repeat = invoke(&router, function, "", "Event", Some(name), case.second).await;
-        if case.same_payload {
-            // "If you invoke a durable function using a name that already exists with the
-            // same payload, Lambda returns the existing execution instead of creating a
-            // duplicate."
-            assert_eq!(
-                (repeat.status, repeat.header(DURABLE_EXECUTION_ARN_HEADER)),
-                (202, Some(arn.clone())),
-                "case {:?}: a repeat with the same payload must answer the execution already \
-                 started, got {} {}",
-                case.case,
-                repeat.status,
-                String::from_utf8_lossy(&repeat.body)
-            );
-        } else {
-            // "If the payload differs, Lambda returns a
-            // DurableExecutionAlreadyStartedException error."
-            assert_eq!(
-                repeat.status,
-                409,
-                "case {:?}: a repeat with a different payload must be refused 409, got {} {}",
-                case.case,
-                repeat.status,
-                String::from_utf8_lossy(&repeat.body)
-            );
-            assert!(
-                repeat
-                    .error_code()
-                    .contains("DurableExecutionAlreadyStartedException"),
-                "case {:?}: expected the modelled DurableExecutionAlreadyStartedException, got \
-                 {:?}",
-                case.case,
-                repeat.error_code()
-            );
-            assert!(
-                repeat.header(DURABLE_EXECUTION_ARN_HEADER).is_none(),
-                "case {:?}: a refused invocation must answer no execution ARN, got {:?}",
-                case.case,
-                repeat.header(DURABLE_EXECUTION_ARN_HEADER)
-            );
-            // The refusal NAMES the execution already started: the fixed sentence, then that
-            // execution's own ARN, which is how a client recovers the in-flight execution
-            // from the refusal — the ARN every read of a durable execution is addressed by.
-            assert_eq!(
-                refusal_message(&repeat),
-                format!("Execution already started: {arn}"),
-                "case {:?}: expected the refusal to name the execution already started, got {}",
-                case.case,
-                String::from_utf8_lossy(&repeat.body)
-            );
-        }
+        // "Lambda returns the existing execution instead of creating a duplicate": the repeat is
+        // answered the handle of the execution the name already addresses.
+        assert_eq!(
+            (repeat.status, repeat.header(DURABLE_EXECUTION_ARN_HEADER)),
+            (202, Some(arn.clone())),
+            "case {:?}: the repeat must answer the execution already started, got {} {}",
+            case.case,
+            repeat.status,
+            String::from_utf8_lossy(&repeat.body)
+        );
 
-        // Either way the function holds the ONE execution of that name the first
-        // invocation started, and the repeat performed nothing a second time: a
-        // de-duplicated invocation is not a second invocation, and a refused one is no
-        // invocation at all.
+        // The function holds the ONE execution of that name the first invocation started, and
+        // the repeat performed nothing a second time: a de-duplicated invocation is not a
+        // second invocation.
         let listed = list(&router, function, &format!("?DurableExecutionName={name}")).await;
         assert_eq!(
             executions(&listed)
@@ -653,6 +609,18 @@ async fn a_repeat_of_a_live_execution_name_starts_no_duplicate() {
             "case {:?}: the name must still address the one execution started, got {}",
             case.case,
             String::from_utf8_lossy(&listed.body)
+        );
+        // …and the input payload the execution reports is still the one it was STARTED with: a
+        // second payload neither starts another execution nor redefines this one. A start that
+        // carried none reports none.
+        let read = get_execution(&router, &arn, "").await;
+        assert_eq!(
+            read.string("InputPayload"),
+            (!case.first.is_empty())
+                .then(|| String::from_utf8_lossy(case.first).to_string()),
+            "case {:?}: the execution must still report the payload it was started with, got {}",
+            case.case,
+            String::from_utf8_lossy(&read.body)
         );
         assert_eq!(
             queued_invocations(&engine, function),

@@ -68,6 +68,27 @@ pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "NextToken is invalid. ";
 pub const CURRENCY_NOT_AUTHORIZED_MESSAGE: &str =
     "Caller is not authorized to access requested price lists";
 
+/// The message `GetPriceListFileUrl` refuses a published price list asked for in a format
+/// it is not published in with.
+///
+/// `GetPriceListFileUrl$FileFormat` is documented as a format "obtained from the
+/// ListPriceLists response", so a format that response did not list is a file the caller is
+/// not entitled to rather than a resource that cannot be found: AWS answers that condition
+/// as an authorization outcome, with a fixed sentence carrying no request data — the same
+/// family as [`CURRENCY_NOT_AUTHORIZED_MESSAGE`].
+pub const PRICE_LIST_NOT_ELIGIBLE_MESSAGE: &str =
+    "Caller is not eligible to retrieve the provided price list";
+
+/// The message `ListPriceLists` refuses a `ServiceCode` the API publishes no service for
+/// with.
+///
+/// `ListPriceLists$ServiceCode` names the service whose price lists are listed — "For a full
+/// list of service codes … use the DescribeServices API" — so it is an identifier the
+/// operation RESOLVES rather than a selector over the records, and the operation models
+/// `ResourceNotFoundException` for one that resolves to nothing. The sentence is fixed and
+/// carries no request data.
+pub const SERVICE_NOT_FOUND_MESSAGE: &str = "The specified service does not exist.";
+
 /// The `FormatVersion` member as this API spells a parameter on the wire: lowerCamel, the
 /// spelling every member path of this API's refusals carries.
 pub const FORMAT_VERSION_PARAMETER: &str = "formatVersion";
@@ -170,6 +191,19 @@ pub const PRODUCT_FAMILY_ATTRIBUTE: &str = "productFamily";
 /// value for — a product priced both ways is published under both term types.
 pub const TERM_TYPE_ATTRIBUTE: &str = "termType";
 
+/// `tenancy`: the dimension that names how the hardware a product's hour is billed on is
+/// dedicated — shared with other accounts, dedicated to this one, or the dedicated HOST
+/// itself.
+const TENANCY_ATTRIBUTE: &str = "tenancy";
+
+/// The `tenancy` of a product priced per dedicated HOST: what is bought is the host, so the
+/// host is the tenancy it is published under.
+const HOST_TENANCY: &str = "Host";
+
+/// The value this API publishes for a dimension that does NOT apply to a product — the
+/// `tenancy` of a volume, the pre-installed software of an instance that carries none.
+const NOT_APPLICABLE: &str = "NA";
+
 /// The term type of the on-demand prices in an offer document (`terms.OnDemand`), which
 /// every product in this catalog is priced under.
 const ON_DEMAND_TERM_TYPE: &str = "OnDemand";
@@ -252,19 +286,80 @@ impl ServiceCatalog {
         }
     }
 
-    /// The distinct values `attribute_name` takes across this service's products, in the
-    /// order the API publishes them ([`published_value_order`]). Derived on read — never
-    /// stored a second time.
+    /// The values this service publishes for `attribute_name`, in the order the API
+    /// publishes them ([`published_value_order`]).
+    ///
+    /// The vocabulary a client discovers here is the service's PUBLISHED one — the list the
+    /// model points a caller at to build a `GetProducts` filter from — so it is the published
+    /// value set of the pair ([`published_attribute_values`]) together with every value this
+    /// catalog's own products carry, and not only the latter: a dimension the API publishes
+    /// values for beyond the combinations this catalog prices a product for still publishes
+    /// them, exactly as the attribute NAME list a service publishes
+    /// ([`published_attribute_names`]) is wider than the keys its products happen to carry.
+    /// Derived on read — never stored a second time.
     pub fn attribute_values(&self, attribute_name: &str) -> Vec<String> {
         published_value_order(
             self.products
                 .iter()
                 .flat_map(|product| product.values_of(attribute_name))
                 .map(str::to_string)
+                .chain(
+                    published_attribute_values(&self.service_code, attribute_name)
+                        .iter()
+                        .map(|value| (*value).to_string()),
+                )
                 .collect(),
         )
     }
 }
+
+/// The values the Price List API PUBLISHES for one service's attribute, or an empty slice
+/// for a pair whose published vocabulary is exactly the values the catalog's own products
+/// carry.
+///
+/// The attribute is matched without regard to case, the way every other reading of an
+/// attribute name in this service is ([`Product::values_of`]), so the spelling a request
+/// names it by does not change the set it selects.
+///
+/// `pub` so a test can state the published vocabulary of a pair as this catalog publishes
+/// it, rather than restating the set a second time.
+#[must_use]
+pub fn published_attribute_values(
+    service_code: &str,
+    attribute_name: &str,
+) -> &'static [&'static str] {
+    PUBLISHED_ATTRIBUTE_VALUES
+        .iter()
+        .find(|(code, name, _)| {
+            *code == service_code && name.eq_ignore_ascii_case(attribute_name)
+        })
+        .map_or(&[][..], |(_, _, values)| *values)
+}
+
+/// The published value set of a (service, attribute) pair whose vocabulary the Price List
+/// API publishes beyond the combinations this catalog prices a product for, keyed by service
+/// code and attribute name.
+///
+/// A pair listed here is one whose published set is KNOWN to be wider than the values this
+/// catalog's products carry; a pair with no row publishes exactly the values its products
+/// carry, which for the dimensions this catalog prices along (the instance types, the
+/// Regions, the locations, the storage classes, the volume types, the term types, the
+/// product families) is the published set itself, because the catalog prices a product for
+/// every value it publishes for them.
+///
+/// `tenancy` is such a dimension: the API publishes it for every way the hardware an hour is
+/// billed on can be dedicated — the shared and the dedicated instance, the dedicated HOST,
+/// the capacity a reservation holds, and the products the dimension does not apply to, which
+/// this API states as `NA` the way it states every other inapplicable dimension
+/// (`preInstalledSw`, `licenseModel`). The source is the published `GetAttributeValues`
+/// answer for the pair; a client enumerating it builds its `GetProducts` filters from the
+/// whole set, which is why the set rather than this catalog's projection of it is what the
+/// enumeration reports.
+const PUBLISHED_ATTRIBUTE_VALUES: &[(&str, &str, &[&str])] = &[(
+    EC2_SERVICE_CODE,
+    TENANCY_ATTRIBUTE,
+    &["Dedicated", "Host", "NA", "Reserved", "Shared"],
+)];
 
 /// The attribute names `DescribeServices` publishes for a service, in the order it
 /// publishes them.
@@ -582,6 +677,11 @@ fn shared_engine<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<&::engine::
 /// leaves the machine. Opening it changes no catalog state and is idempotent: the
 /// first listener is kept, so a given (ARN, format) resolves to the same URL for the
 /// life of the emulator.
+///
+/// What it serves, and why that needs no credential of its own, is stated on the handler
+/// ([`PriceListFileServer`]): a price-list file is a public bulk download whose address the
+/// authenticated control-plane operation hands out, and the only paths this listener answers
+/// are the ones the catalog publishes a file at.
 pub async fn ensure_file_base_url<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<ComAmazonawsPricingAwspricelistserviceState>,
@@ -638,6 +738,24 @@ fn authority(listener: &::emulator_server::ResourceListener) -> String {
 
 /// Serves the price-list files on the emulator's own listener. The core runs the
 /// browser checks and owns CORS; this only renders the file a path names.
+///
+/// WHY IT ASKS FOR NO CREDENTIAL, which is a property of the surface rather than of this
+/// catalog: a price-list FILE is a public bulk download, and the API hands its address out
+/// as one. `GetPriceListFileUrl$Url` is documented as "The URL to download your Price List
+/// file from", and the file set that URL addresses is the published offer document — the
+/// same bytes `GetProducts` reports, laid out as the published file tree
+/// (`/offers/v1.0/<partition>/<service>/<version>/<region>/index.<format>`), which a client
+/// fetches with a plain GET and no signature. Requiring one here would make the URL the
+/// operation just handed its caller unusable by that caller. The CONTROL-PLANE operation
+/// that hands the URL out is the authenticated surface, and it is authenticated by the
+/// framework like every other modelled operation.
+///
+/// What this surface does NOT do, so that serving it anonymously discloses nothing beyond
+/// those published files: it answers only a path the catalog itself PUBLISHES
+/// ([`file_source`] looks the path up among the stored records' own file paths and answers
+/// 404 for everything else), it interpolates no request value into a filesystem path — it
+/// reads no filesystem at all, rendering each file from this in-memory catalog — and it
+/// serves GET and HEAD alone, so nothing a caller sends can change what a later caller sees.
 struct PriceListFileServer {
     state: ::engine::ServiceState<ComAmazonawsPricingAwspricelistserviceState>,
 }
@@ -1767,24 +1885,24 @@ fn upfront_fee_dimension(term_key: &str, fee_e10: u64) -> (String, PublishedObje
     (rate_code, dimension)
 }
 
-/// The price-list file sets the catalog publishes: for every service, one per Region
-/// it has products in and per published version.
+/// The price-list file sets the catalog publishes: for every service, one per Region the
+/// Price List API publishes that service's prices for ([`published_price_list_regions`]) and
+/// per published version.
 ///
-/// DERIVED from the products rather than listed separately, so every price list
-/// `ListPriceLists` reports has a file `GetPriceListFileUrl` can resolve and
-/// [`render_price_list_file`] can render from this same catalog.
+/// The Region set is the API's published one rather than the Regions this catalog seeds
+/// products in: a price list is published per Region of the service's footprint, which
+/// includes the zone Regions whose prices the API publishes and which no seeded product has
+/// to name for the list to exist. Every record still resolves in `GetPriceListFileUrl` and
+/// renders from this same catalog ([`render_price_list_file`]), so a Region whose products
+/// the catalog does not seed publishes a file carrying the products it does seed for that
+/// Region — exactly what the listing promises and nothing more.
 fn seeded_price_lists(
     services: &BTreeMap<String, ServiceCatalog>,
 ) -> BTreeMap<String, PriceListRecord> {
     let mut price_lists = BTreeMap::new();
+    let regions = published_price_list_regions();
     for catalog in services.values() {
-        let regions: BTreeSet<&str> = catalog
-            .products
-            .iter()
-            .filter_map(|product| product.attributes.get("regionCode"))
-            .map(String::as_str)
-            .collect();
-        for region_code in regions {
+        for region_code in &regions {
             for version in PRICE_LIST_VERSIONS {
                 let record = price_list_record(
                     &catalog.service_code,
@@ -1798,6 +1916,110 @@ fn seeded_price_lists(
     }
     price_lists
 }
+
+/// Every Region code the Price List API publishes a price list for, ascending.
+///
+/// `ListPriceLists` with no `RegionCode` filter "lists Price List references from all
+/// available Amazon Web Services Regions", and `PriceList$RegionCode` is one of the values
+/// `GetAttributeValues` enumerates for a service — so the breadth of a full-service listing
+/// is the API's own published Region set, not the subset of it this catalog happens to seed
+/// products in. That set is every Region prices are published for
+/// ([`REGIONS`], [`PRICE_LIST_ONLY_REGIONS`]) together with the ZONE Regions nested under
+/// them, which the API addresses by their own codes and publishes their own price lists for
+/// ([`LOCAL_ZONE_CITIES`], [`WAVELENGTH_ZONE_CITIES`]) — well over a maximum page of them,
+/// which is why a full-service listing is a page plus a continuation token.
+fn published_price_list_regions() -> Vec<String> {
+    let named = REGIONS
+        .iter()
+        .map(|region| region.code)
+        .chain(PRICE_LIST_ONLY_REGIONS.iter().copied())
+        .map(str::to_string);
+    let local_zones = LOCAL_ZONE_CITIES.iter().flat_map(|(parent, cities)| {
+        cities
+            .iter()
+            .map(move |city| format!("{parent}-{city}-{ZONE_ORDINAL}"))
+    });
+    let wavelength_zones = WAVELENGTH_ZONE_CITIES
+        .iter()
+        .flat_map(|(parent, cities)| {
+            cities
+                .iter()
+                .map(move |city| format!("{parent}-wl1-{city}-wlz-{ZONE_ORDINAL}"))
+        });
+    let codes: BTreeSet<String> = named.chain(local_zones).chain(wavelength_zones).collect();
+    codes.into_iter().collect()
+}
+
+/// The ordinal every zone Region code of this catalog ends in: AWS numbers the zones of one
+/// city from 1, and the published codes this catalog states are each a city's first.
+const ZONE_ORDINAL: u8 = 1;
+
+/// The Regions the Price List API publishes prices for that this catalog seeds no products
+/// in: a price list is published per Region of a service's footprint, and the footprint is
+/// wider than the Regions whose products the catalog seeds ([`REGIONS`], which carries the
+/// display name and the rate a priced product needs and so names only the Regions products
+/// are seeded for).
+const PRICE_LIST_ONLY_REGIONS: &[&str] = &[
+    "ap-east-2",
+    "ap-southeast-4",
+    "ap-southeast-5",
+    "ap-southeast-6",
+    "ap-southeast-7",
+    "eu-south-2",
+    "mx-central-1",
+    // The GovCloud Regions, whose prices the API publishes in the same `aws` partition
+    // files as every other Region's.
+    "us-gov-east-1",
+    "us-gov-west-1",
+];
+
+/// The cities whose LOCAL ZONE each parent Region publishes a price list for, keyed by the
+/// parent Region.
+///
+/// A Local Zone's code is the parent Region's, the city's IATA airport code and the zone's
+/// ordinal (`us-west-2-lax-1`), and the Price List API addresses it as a `RegionCode` of its
+/// own — so each one is a price list of its own in a full-service listing.
+const LOCAL_ZONE_CITIES: &[(&str, &[&str])] = &[
+    ("af-south-1", &["los"]),
+    ("ap-northeast-1", &["tpe"]),
+    ("ap-south-1", &["ccu", "del"]),
+    ("ap-southeast-1", &["bkk", "mnl"]),
+    ("ap-southeast-2", &["akl", "per"]),
+    ("eu-central-1", &["ham", "waw"]),
+    ("eu-north-1", &["cph", "hel"]),
+    ("eu-west-2", &["man"]),
+    ("me-south-1", &["mct"]),
+    (
+        "us-east-1",
+        &[
+            "atl", "bos", "bue", "chi", "dfw", "iah", "lim", "mci", "mia", "msp", "nyc", "phl",
+            "qro", "scl",
+        ],
+    ),
+    ("us-west-2", &["den", "hnl", "las", "lax", "pdx", "phx", "sea"]),
+];
+
+/// The cities whose WAVELENGTH ZONE each parent Region publishes a price list for, keyed by
+/// the parent Region.
+///
+/// A Wavelength Zone's code carries the carrier generation and the zone marker beside the
+/// city (`us-west-2-wl1-lax-wlz-1`), and the API addresses it as its own `RegionCode` the
+/// same way a Local Zone's is addressed.
+const WAVELENGTH_ZONE_CITIES: &[(&str, &[&str])] = &[
+    ("ap-northeast-1", &["kix", "nrt"]),
+    ("ap-northeast-2", &["cjj", "sel"]),
+    ("ca-central-1", &["ymq", "yto"]),
+    ("eu-central-1", &["ber", "dtm", "muc"]),
+    ("eu-west-2", &["lon", "man"]),
+    (
+        "us-east-1",
+        &[
+            "atl", "bna", "bos", "chi", "clt", "dfw", "det", "iah", "mia", "msp", "nyc", "tpa",
+            "was",
+        ],
+    ),
+    ("us-west-2", &["den", "las", "lax", "phx", "sea", "sfo"]),
+];
 
 /// Build a price-list record: its ARN, the formats it is published in, and the path
 /// each of those formats is served at. Every one is derived from the service, Region,
@@ -1860,9 +2082,10 @@ fn currency_for(region_code: &str) -> &'static str {
     }
 }
 
-/// The partition a price list belongs to, from the currency it is denominated in:
-/// the Price List API publishes `CNY` files for the China partition and `USD` files
-/// for every other Region.
+/// The partition whose price lists a file set belongs to, from the currency it is
+/// denominated in: the Price List API publishes `CNY` files for the China partition and
+/// `USD` files for every other Region it prices — the GovCloud Regions included, whose
+/// prices it publishes in the same `aws` files as every other Region's.
 fn partition_for(currency_code: &str) -> &'static str {
     if currency_code == "CNY" {
         "cn"
@@ -2610,6 +2833,9 @@ fn dedicated_host_drafts(
                 ("regionCode", region.code.to_string()),
                 ("servicecode", EC2_SERVICE_CODE.to_string()),
                 ("servicename", EC2_SERVICE_NAME.to_string()),
+                // What a dedicated host is bought as: the host itself, which is the
+                // tenancy the API publishes such a product under.
+                (TENANCY_ATTRIBUTE, HOST_TENANCY.to_string()),
                 (
                     "usagetype",
                     format!(
@@ -2959,11 +3185,11 @@ fn ec2_products() -> Vec<Product> {
                         ("operatingSystem", platform.operating_system.to_string()),
                         ("operation", platform.operation.to_string()),
                         ("physicalProcessor", instance.physical_processor.to_string()),
-                        ("preInstalledSw", "NA".to_string()),
+                        ("preInstalledSw", NOT_APPLICABLE.to_string()),
                         ("regionCode", region.code.to_string()),
                         ("servicecode", EC2_SERVICE_CODE.to_string()),
                         ("servicename", EC2_SERVICE_NAME.to_string()),
-                        ("tenancy", capacity.tenancy.to_string()),
+                        (TENANCY_ATTRIBUTE, capacity.tenancy.to_string()),
                         (
                             "usagetype",
                             format!(
@@ -3080,6 +3306,9 @@ fn volume_storage_draft(region: &RegionSeed, volume: &VolumeSeed) -> ProductDraf
             ("servicecode", EC2_SERVICE_CODE.to_string()),
             ("servicename", EC2_SERVICE_NAME.to_string()),
             ("storageMedia", volume.storage_media.to_string()),
+            // A volume is not billed on dedicated hardware at all, so the dimension does
+            // not apply to it and the API publishes it as not applicable.
+            (TENANCY_ATTRIBUTE, NOT_APPLICABLE.to_string()),
             (
                 "usagetype",
                 format!("{}{}", region.usage_prefix, volume.usagetype),
@@ -3115,6 +3344,8 @@ fn volume_provisioned_draft(
             ("regionCode", region.code.to_string()),
             ("servicecode", EC2_SERVICE_CODE.to_string()),
             ("servicename", EC2_SERVICE_NAME.to_string()),
+            // As the volume's own storage product: the dimension does not apply.
+            (TENANCY_ATTRIBUTE, NOT_APPLICABLE.to_string()),
             (
                 "usagetype",
                 format!("{}{}", region.usage_prefix, usagetype),

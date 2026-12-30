@@ -565,7 +565,8 @@ async fn an_attachment_delete_frees_one_name_and_refuses_a_name_that_holds_nothi
         );
         assert!(
             crate::wire::states_no_message(&body),
-            "case {case}: the refusal must state nothing about the request, got {body}"
+            "case {case}: the refusal must state no sentence about the request and be carried \
+             out as the document stating nothing, got {body}"
         );
 
         let read = get_asset(&router, asset).await;

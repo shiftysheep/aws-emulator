@@ -88,7 +88,7 @@ const SQS_TARGET_BATCH_CAP: i64 = 10;
 /// The batch size a read of a pipe over a stream reports where its source parameters name
 /// none, written out here rather than imported from the crate, so a row fails if the
 /// service's number changes: it is RECORDED, the one number every source of this service is
-/// polled with where a configuration names none.
+/// polled with where a configuration names none — ten records per batch.
 const DEFAULT_BATCH_SIZE: i64 = 10;
 
 /// How far in the future the position of the row that must read nothing lies. Far enough

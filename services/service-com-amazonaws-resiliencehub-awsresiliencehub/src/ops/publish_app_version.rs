@@ -220,6 +220,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let published = crate::state::AppVersionContents {
             app_components: draft.app_components,
             resources: draft.resources,
+            // The application-wide configuration is part of what the draft's app
+            // template holds, so a snapshot freezes it with the rest — as are the
+            // logical resources that template keeps out of the application.
+            additional_info: draft.additional_info,
+            declared_exclusions: draft.declared_exclusions,
             version_name: Some(
                 input
                     .version_name

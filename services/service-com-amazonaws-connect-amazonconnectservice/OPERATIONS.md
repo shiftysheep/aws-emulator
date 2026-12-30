@@ -403,7 +403,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `PUT /metrics/definitions/{InstanceId} -> 200`
 - **Traits:** @idempotent
-- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `Name` (string, len 1..128, required), `MetricCalculation` (MetricCalculation, required), `Unit` (MetricUnit, one of: DOUBLE | INTEGER | PERCENT | SECONDS, required), `Status` (MetricStatus, one of: PUBLISHED | SAVED), `ClientToken` (string, len 0..500, @idempotencyToken), `Description` (string, len 0..500), `PositiveTrendIndicator` (TrendIndicator, one of: NEGATIVE | NEUTRAL | POSITIVE), `Tags` (map<string,string>, len 1..50)
+- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `Name` (string, len 1..128, required), `MetricCalculation` (MetricCalculation, required), `Unit` (MetricUnit, one of: DOUBLE | INTEGER | PERCENT | SECONDS, required), `Status` (MetricStatus, one of: PUBLISHED | SAVED), `RelatedEventSources` (list<RelatedEventSource>, len 0..3), `PrimaryEventSource` (string, len 1..100), `ClientToken` (string, len 0..500, @idempotencyToken), `Description` (string, len 0..500), `PositiveTrendIndicator` (TrendIndicator, one of: NEGATIVE | NEUTRAL | POSITIVE), `Tags` (map<string,string>, len 1..50)
 - **Output:** `MetricArn` (string, required), `MetricId` (string, len 1..150, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `DuplicateResourceException (HTTP 409)`, `InternalServiceException (HTTP 500)`, `InvalidParameterException (HTTP 400)`, `InvalidRequestException (HTTP 400)`, `LimitExceededException (HTTP 429)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 
@@ -1383,7 +1383,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /metrics/data -> 200`
 - **Traits:** @paginated(inputToken=NextToken, outputToken=NextToken, items=?)
-- **Input:** `ResourceArn` (string, required), `StartTime` (timestamp, required), `EndTime` (timestamp, required), `Interval` (IntervalDetails), `Filters` (list<FilterV2>, len 1..5, required), `Groupings` (list<string>, len 0..4), `Metrics` (list<MetricV2>, required), `NextToken` (string, len 1..2500), `MaxResults` (integer, range 1..100)
+- **Input:** `ResourceArn` (string, required), `StartTime` (timestamp), `EndTime` (timestamp), `SnapshotTimes` (list<timestamp>, len 1..100), `Interval` (IntervalDetails), `Filters` (list<FilterV2>, len 1..5, required), `Groupings` (list<string>, len 0..4), `Metrics` (list<MetricV2>, required), `NextToken` (string, len 1..2500), `MaxResults` (integer, range 1..100)
 - **Output:** `NextToken` (string, len 1..2500), `MetricResults` (list<MetricResultV2>)
 - **Errors:** `InternalServiceException (HTTP 500)`, `InvalidParameterException (HTTP 400)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 
@@ -2773,7 +2773,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /metrics/definitions/{InstanceId}/{MetricId}/content -> 200`
 - **Traits:** @idempotent
-- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `MetricId` (string, len 1..150, @httpLabel, required), `MetricCalculation` (MetricCalculation), `Unit` (MetricUnit, one of: DOUBLE | INTEGER | PERCENT | SECONDS), `PositiveTrendIndicator` (TrendIndicator, one of: NEGATIVE | NEUTRAL | POSITIVE)
+- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `MetricId` (string, len 1..150, @httpLabel, required), `MetricCalculation` (MetricCalculation), `Unit` (MetricUnit, one of: DOUBLE | INTEGER | PERCENT | SECONDS), `PositiveTrendIndicator` (TrendIndicator, one of: NEGATIVE | NEUTRAL | POSITIVE), `RelatedEventSources` (list<RelatedEventSource>, len 0..3), `PrimaryEventSource` (string, len 1..100)
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServiceException (HTTP 500)`, `InvalidParameterException (HTTP 400)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 

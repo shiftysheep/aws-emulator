@@ -2216,14 +2216,23 @@ pub fn region_offers_instance_type(region: &str, instance_type: &str) -> bool {
 /// A type the REGION is not offered at all ([`region_offers_instance_type`]) is offered in
 /// none of its locations, whichever kind the request named.
 ///
-/// WHICH zone of an offered Region lacks which type follows from WHEN that zone was built: a
-/// family AWS has retired — the ones its "Previous generation instances" page lists, which
-/// [`InstanceTypeName::current_generation`] reads — was never installed in a zone AWS added
-/// after retiring it, so a Region's NEWEST Availability Zone (its last published one) offers
-/// only the current generations, while every zone built before them offers the whole catalog
-/// the Region has. So the offerings of a Region are a strict subset relation between its
-/// zones, the retired families being the ones its newest zone lacks, and the current
-/// generations — the ones AWS installs wherever it has capacity — are offered in every zone.
+/// WHICH zone of an offered Region lacks which type follows from WHICH hardware AWS has
+/// installed in that zone, which is not the same in every zone of a Region. Two published
+/// boundaries follow from it:
+///
+/// * a family AWS has retired — the ones its "Previous generation instances" page lists, which
+///   [`InstanceTypeName::current_generation`] reads — was never installed in a zone AWS added
+///   after retiring it, so a Region's NEWEST Availability Zone (its last published one) offers
+///   only the current generations;
+/// * a zone AWS has stopped extending ([`CONSTRAINED_ZONE_NAMES`]) got none of the newer
+///   hardware either way round: the published offering set of such a zone names none of the
+///   families built on the AWS Nitro System ([`InstanceTypeName::nitro`]) while the
+///   Xen-hypervisor families beside them are still offered there, so a CURRENT generation can
+///   be missing from a zone too.
+///
+/// So the offerings of a Region's zones differ from one another in both directions, and a
+/// client that wants a type AWS offers in some zones of a Region has to read which — the
+/// offering set of a zone being a strict subset of its Region's for both kinds of zone above.
 ///
 /// A whole REGION offers a type whenever any of its zones does, which every type it is
 /// offered satisfies, so a `region` location offers the whole catalog it is offered; a
@@ -2238,10 +2247,14 @@ pub fn location_offers_instance_type(
     if !region_offers_instance_type(region, instance_type) {
         return false;
     }
-    if newest_zone_location(region, location_type).as_deref() != Some(location) {
-        return true;
+    let name = InstanceTypeName::parse(instance_type);
+    if newest_zone_location(region, location_type).as_deref() == Some(location) {
+        return name.is_none_or(|name| name.current_generation());
     }
-    InstanceTypeName::parse(instance_type).is_none_or(|name| name.current_generation())
+    if zone_location_is_constrained(region, location, location_type) {
+        return name.is_none_or(|name| !name.nitro());
+    }
+    true
 }
 
 /// The location of `region`'s NEWEST Availability Zone — the last one it publishes — as
@@ -2257,6 +2270,36 @@ fn newest_zone_location(region: &str, location_type: &str) -> Option<String> {
         LOCATION_TYPE_AVAILABILITY_ZONE_ID => Some(last.zone_id.clone()),
         _ => None,
     }
+}
+
+/// The Availability Zones AWS has stopped extending with new hardware, by the zone NAME
+/// this account's mapping gives them ([`account_zone_id_number`] is the other half of that
+/// mapping).
+///
+/// A zone AWS has run out of room to grow in keeps serving the hardware already installed
+/// in it and gets none of the newer kind, which is what the published offering set of such
+/// a zone shows: `us-east-1`'s fifth zone is the one AWS publishes a reduced set for, naming
+/// none of the families built on the AWS Nitro System while the Xen-hypervisor families
+/// beside them are still offered there. A zone outside this list is offered everything its
+/// Region is ([`region_offers_instance_type`]) that is not retired
+/// ([`location_offers_instance_type`] reads the newest zone's own boundary).
+static CONSTRAINED_ZONE_NAMES: &[&str] = &["us-east-1e"];
+
+/// Whether `location` of `region`, named as `location_type`, is one of the zones
+/// [`CONSTRAINED_ZONE_NAMES`] records.
+///
+/// Read off the Region's own zone list so a zone answers the same whether the request named
+/// it by name or by AZ ID, the way [`newest_zone_location`] places the other boundary; a
+/// location kind that names no single zone (`region`, `outpost`) is never constrained.
+fn zone_location_is_constrained(region: &str, location: &str, location_type: &str) -> bool {
+    let select: fn(&AvailabilityZoneRecord) -> &str = match location_type {
+        LOCATION_TYPE_AVAILABILITY_ZONE => |zone| zone.zone_name.as_str(),
+        LOCATION_TYPE_AVAILABILITY_ZONE_ID => |zone| zone.zone_id.as_str(),
+        _ => return false,
+    };
+    availability_zones_in_region(region).iter().any(|zone| {
+        select(zone) == location && CONSTRAINED_ZONE_NAMES.contains(&zone.zone_name.as_str())
+    })
 }
 
 /// Whether the Availability Zone named `zone_name` offers `instance_type`.

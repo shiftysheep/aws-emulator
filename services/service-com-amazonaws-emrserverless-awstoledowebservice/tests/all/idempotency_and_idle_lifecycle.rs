@@ -523,13 +523,13 @@ enum GraceWait {
 
 /// `shutdownGracePeriodInSeconds` is a wait the CALLER asked for, so the wait that applies
 /// is the one the request named — for every value inside the window this service admits for
-/// it, either bound included.
+/// it, either bound included, and for the zero that asks for no wait at all.
 ///
 /// Source for the rows: the member targets a plain `integer` with no `@range`
 /// (`smithy_query(query="operation",operation="CancelJobRun")`) and the service refuses a
 /// value outside 15..1800 seconds itself (`SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE_MESSAGE`, the
-/// sibling test below), so these rows span that window — the member absent, both of its
-/// bounds and a value inside it. The wait is judged by POLLING the run cancelled with the
+/// sibling test below), so these rows span that window — the member absent, a zero, both of
+/// its bounds and a value inside it. The wait is judged by POLLING the run cancelled with the
 /// emulator's own span until it settles and then reading the others — never by waiting out a
 /// span.
 #[tokio::test]
@@ -553,6 +553,11 @@ async fn cancel_job_run_takes_the_wait_the_request_names() {
             "the longest wait the window admits",
             "1800".to_string(),
             GraceWait::OutlastingByMinutes,
+        ),
+        (
+            "no wait at all, asked for explicitly",
+            "0".to_string(),
+            GraceWait::Short,
         ),
     ];
 
@@ -597,23 +602,27 @@ async fn cancel_job_run_takes_the_wait_the_request_names() {
         runs.push((case, job_run_id, wait));
     }
 
-    // Wait on the CONDITION: the run cancelled with no grace period named settles after the
-    // emulator's own span, looked for again until it has or a generous deadline passes.
-    let (no_grace_case, no_grace_run, _) = runs[0].clone();
-    let deadline = Instant::now() + JOB_RUN_REST_DEADLINE;
-    loop {
-        let state = get_job_run(&router, &application_id, &no_grace_run)
-            .await
-            .at("/jobRun/state");
-        if state == json!("CANCELLED") {
-            break;
+    // Wait on the CONDITION: every run cancelled without asking for a wait of some length —
+    // the member absent, and the zero that asks for none — settles, looked for again until it
+    // has or a generous deadline passes.
+    for (case, job_run_id, wait) in runs.clone() {
+        if wait != GraceWait::Short {
+            continue;
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {no_grace_case:?}: a cancel with no grace period must settle, last saw \
-             {state:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        let deadline = Instant::now() + JOB_RUN_REST_DEADLINE;
+        loop {
+            let state = get_job_run(&router, &application_id, &job_run_id)
+                .await
+                .at("/jobRun/state");
+            if state == json!("CANCELLED") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: a cancel that asked for no wait must settle, last saw {state:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
 
     // And by then the runs whose callers asked for a wait of MINUTES are still cancelling:
@@ -729,12 +738,14 @@ const GRACE_PERIOD_OUT_OF_RANGE: &str =
 /// request NAMES is resolved — so a `shutdownGracePeriodInSeconds` outside the window the
 /// service admits for it is refused HTTP 400 with the service's own sentence whether the
 /// route names the caller's own run, an identifier of no id form, or a well-formed
-/// identifier naming no run at all, and nothing is cancelled by such a call.
+/// identifier naming no run at all, and nothing is cancelled by such a call. A zero is INSIDE
+/// what the service admits: it asks for no wait rather than for a wait shorter than the
+/// shortest.
 ///
 /// The rows span what the window generalises over: either side of each bound, both bounds
-/// themselves (which are admitted), zero, a negative wait and both extremes the member's
-/// modelled type can carry, crossed with the three classes of identifier the route can
-/// carry.
+/// themselves (which are admitted), zero (admitted), a negative wait and both extremes the
+/// member's modelled type can carry, crossed with the three classes of identifier the route
+/// can carry.
 #[tokio::test]
 async fn a_wait_outside_the_admitted_window_is_refused_before_the_run_is_resolved() {
     let router = emulator();
@@ -745,7 +756,7 @@ async fn a_wait_outside_the_admitted_window_is_refused_before_the_run_is_resolve
     let waits: Vec<(&str, String, bool)> = vec![
         ("the smallest value the member's type can carry", i32::MIN.to_string(), false),
         ("a negative wait", "-1".to_string(), false),
-        ("no wait at all", "0".to_string(), false),
+        ("no wait at all", "0".to_string(), true),
         ("one second", "1".to_string(), false),
         ("one second below the shortest wait admitted", "14".to_string(), false),
         ("the shortest wait admitted", "15".to_string(), true),

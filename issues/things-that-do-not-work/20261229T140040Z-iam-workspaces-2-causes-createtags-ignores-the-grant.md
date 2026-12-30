@@ -1,0 +1,41 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: iam__workspaces.create-tags-grant-scoped-to-ip-group-arn-tags-that-group-other-arn-denied iam__workspaces.list-management-cidr-ranges-grant-on-account-arn-pattern-denied-grant-on-star-lists
+Issue-Key: iam__workspaces.create-tags-grant-scoped-to-ip-group-arn-tags-that-group-other-arn-denied|_refusal#15|AssertionError|raise AssertionError(f"the call was expected to be refused but returned {out!r}")
+Issue-Key: iam__workspaces.list-management-cidr-ranges-grant-on-account-arn-pattern-denied-grant-on-star-lists|_refusal#13|AssertionError|raise AssertionError(f"the call was expected to be refused but returned {out!r}")
+Issue-Finder-Service: com.amazonaws.workspaces#WorkspacesService
+Issue-Trace-Services: com.amazonaws.iam#AWSIdentityManagementV20100508 com.amazonaws.workspaces#WorkspacesService
+Issue-Commit: 94dbd04fac4549311ed1db249de9cd50eeecff6c
+
+# iam__workspaces: 2 causes — CreateTags ignores the grant's resource ARN, and ListAvailableManagementCidrRanges is allowed under a grant that names a resource ARN pattern
+
+> _Note: this issue was identified against the code base at commit `94dbd04fac4549311ed1db249de9cd50eeecff6c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateTags
+
+## Description
+2 causes. Both are authorization bypasses on WorkSpaces operations reached with temporary credentials of a role whose inline policy scopes the action. The open issue 20261229T132054Z-iam-sts-workspaces-workspaces-ip-group-operations-ignore-request-tag-resource.md reports the same family for CreateIpGroup/DeleteIpGroup/DeleteTags; it does not cover these two operations, which are net-new here.
+
+Cause 1 of 2: workspaces:CreateTags is authorized without matching the request's resource against the grant's Resource ARN.
+AWS: a grant of workspaces:CreateTags whose Resource is ONE IP access control group's ARN (arn:<partition>:workspaces:<region>:<account>:workspaceipgroup/<group-id>) does not cover a different group. Tagging the group the grant names succeeds; CreateTags against any other group is refused HTTP 403 AccessDeniedException with the message 'User: <session-arn> is not authorized to perform: workspaces:CreateTags on resource: <group-arn> because no identity-based policy allows the workspaces:CreateTags action' — the fixed text is exactly that sentence, while the session ARN (arn:<partition>:sts::<account>:assumed-role/<role>/<session>), the resource ARN and the action name are values taken from the request and the caller's credentials. The refused call leaves the group's tags unchanged. Smithy: workspaces CreateTags(ResourceId required, Tags required) -> empty output; its modelled errors are InvalidParameterValuesException, ResourceLimitExceededException and ResourceNotFoundException, so the denial is the service-common authorization refusal, not a modelled operation error. Reference: https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonworkspaces.html.
+Emulator: the call made with the role whose grant names a DIFFERENT group's ARN is accepted and answers an empty success body ({}), so the tag is written to a group the caller has no grant on.
+Why: per-resource scoping of tag writes does not hold. A caller confined to one IP group can write (and thereby set up or overwrite) tags on every other group in the account, including the tags other policies' aws:ResourceTag conditions are evaluated against.
+Fix: the CreateTags handler's authorization step in the WorkSpaces service — resolve the request's ResourceId to its workspaceipgroup ARN and match it against the grant's Resource before applying the tags, answering the shared AccessDeniedException sentence when it does not match.
+Traces: iam__workspaces.create-tags-grant-scoped-to-ip-group-arn-tags-that-group-other-arn-denied
+
+Cause 2 of 2: workspaces:ListAvailableManagementCidrRanges is allowed by a grant whose Resource is an ARN pattern, although the action authorizes against no resource.
+AWS: ListAvailableManagementCidrRanges takes no resource, so only a grant on Resource '*' authorizes it; a grant of the same action on 'arn:<partition>:workspaces:<region>:<account>:*' matches nothing and the call is refused HTTP 403 AccessDeniedException with 'User: <session-arn> is not authorized to perform: workspaces:ListAvailableManagementCidrRanges because no identity-based policy allows the workspaces:ListAvailableManagementCidrRanges action' — note the fixed text names NO resource (there is no 'on resource: ...' clause for a resource-less action); the session ARN and action come from the request. Smithy: ListAvailableManagementCidrRanges models AccessDeniedException as a client error, and its input carries no resource identifier (ManagementCidrRangeConstraint, MaxResults, NextToken only). Reference: https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonworkspaces.html (the action is listed with no resource type).
+Emulator: the call under the ARN-pattern grant is accepted and returns a page of ranges ({'ManagementCidrRanges': [...5 /16 ranges...], 'NextToken': ...}) instead of being refused.
+Why: every policy that intends to confine a principal to the account's WorkSpaces resources by an ARN pattern silently also grants account-wide resource-less reads; a least-privilege review that reads the policy as not granting the action is wrong against the emulator.
+Fix: the authorization step shared by the WorkSpaces handlers — for an operation that authorizes against no resource, require the statement's Resource to be '*' and otherwise refuse with the resource-less form of the AccessDeniedException sentence.
+Traces: iam__workspaces.list-management-cidr-ranges-grant-on-account-arn-pattern-denied-grant-on-star-lists
+
+## Evidence
+iam__workspaces.create-tags-grant-scoped-to-ip-group-arn-tags-that-group-other-arn-denied — role granted workspaces:CreateTags only on another group's workspaceipgroup ARN calls CreateTags on this group. Expected ('AccessDeniedException', 'User: arn:<partition>:sts::<account>:assumed-role/<role>/other is not authorized to perform: workspaces:CreateTags on resource: arn:<partition>:workspaces:<region>:<account>:workspaceipgroup/<group-id> because no identity-based policy allows the workspaces:CreateTags action'); got AssertionError: 'the call was expected to be refused but returned {}'.
+iam__workspaces.list-management-cidr-ranges-grant-on-account-arn-pattern-denied-grant-on-star-lists — role granted workspaces:ListAvailableManagementCidrRanges only on 'arn:<partition>:workspaces:<region>:<account>:*' calls the operation. Expected ('AccessDeniedException', 'User: <session-arn> is not authorized to perform: workspaces:ListAvailableManagementCidrRanges because no identity-based policy allows the workspaces:ListAvailableManagementCidrRanges action'); got AssertionError: "the call was expected to be refused but returned {'ManagementCidrRanges': ['10.0.0.0/16', '10.1.0.0/16', '10.2.0.0/16', '10.3.0.0/16', '10.4.0.0/16'], 'NextToken': '0000000000000a04'}" (the listed values are per-run and not part of the requirement).
+
+## Steps to Reproduce
+Cause 1: 1. CreateIpGroup to get group A. 2. Create two roles trusted by the account root; give each an inline policy allowing workspaces:DescribeConnectionAliases on '*' and workspaces:CreateTags on exactly one workspaceipgroup ARN — role 'own' on A's ARN, role 'other' on an ARN for a different (never-created) group id. 3. AssumeRole each; wait until DescribeConnectionAliases answers. 4. As 'own', CreateTags on A — succeeds. 5. As 'other', CreateTags on A — expect AccessDeniedException; observe {} and the tag applied.
+Cause 2: 1. Create two roles as above, each allowed workspaces:ListAvailableManagementCidrRanges, one on '*' and one on 'arn:aws:workspaces:<region>:<account>:*'. 2. As the '*' role, ListAvailableManagementCidrRanges(ManagementCidrRangeConstraint='10.0.0.0/8', MaxResults=5) — succeeds. 3. As the ARN-pattern role, make the same call — expect AccessDeniedException naming no resource; observe a 200 with ranges.

@@ -4,8 +4,10 @@
 //! `GetAlias`, `DeleteAlias` and the `KeyIdentifier` forms that resolve through an alias.
 //!
 //! The rule under test: an alias is a name in the account and Region that binds AT MOST
-//! ONE key, and every operation answers from the one stored binding — `UpdateAlias`
-//! rebinds the name to the key the request names, or removes the binding when it names
+//! ONE key, and every operation answers from the one stored binding — `CreateAlias`
+//! registers the name bound to the key its request names or unbound when it names none
+//! (`KeyArn` is optional on its input), `UpdateAlias` rebinds the name to the key the
+//! request names, or removes the binding when it names
 //! none ("the key that you are updating or removing from the alias", `UpdateAliasInput`'s
 //! own documentation), while the alias itself stays until `DeleteAlias` removes it; the
 //! keys themselves are untouched by any of it.
@@ -70,10 +72,19 @@ fn alias_names() -> Vec<String> {
 /// Every alias name `ListAliases` reports for one key, following `NextToken` to the
 /// last page.
 async fn aliases_bound_to(router: &MultiServiceRouter, key_arn: &str) -> Vec<String> {
+    listed_aliases(router, Some(key_arn)).await
+}
+
+/// Every alias name `ListAliases` reports, narrowed to one key's bindings when `key_arn`
+/// names one, following `NextToken` to the last page.
+async fn listed_aliases(router: &MultiServiceRouter, key_arn: Option<&str>) -> Vec<String> {
     let mut names = Vec::new();
     let mut token: Option<String> = None;
     loop {
-        let mut body = json!({"KeyArn": key_arn});
+        let mut body = json!({});
+        if let Some(key_arn) = key_arn {
+            body["KeyArn"] = json!(key_arn);
+        }
         if let Some(next) = &token {
             body["NextToken"] = json!(next);
         }
@@ -108,6 +119,137 @@ async fn key_record(router: &MultiServiceRouter, key_identifier: &str) -> Value 
         .get("Key")
         .unwrap_or_else(|| panic!("GetKey answers a Key, got {answered}"))
         .clone()
+}
+
+/// RULE: only the members the model marks `@required` are mandatory, so `CreateAlias`
+/// serves a request that names no `KeyArn`: the name is registered UNBOUND, every reader
+/// reports it with no key, and it binds a key only when a later call names one.
+///
+/// The rows span the class the modelled `AliasName` admits — the shortest and longest
+/// names the length allows, a nested one and one using every punctuation character the
+/// pattern allows — since the rule is about the ABSENT member and not about the name.
+#[tokio::test]
+async fn create_alias_registers_a_name_that_binds_no_key() {
+    let router = router();
+    let key_arn = fresh_key_arn(&router).await;
+
+    for name in alias_names() {
+        let case = format!("{} chars: {name}", name.len());
+        let created = ok_call(&router, "CreateAlias", &json!({"AliasName": name})).await;
+        let reported = alias_of(&case, &created);
+        assert_eq!(
+            string(&reported, "AliasName"),
+            name,
+            "case {case}: the create must answer the name it registered, got {created}"
+        );
+        assert!(
+            reported.get("KeyArn").is_none(),
+            "case {case}: an alias created without a key reports no KeyArn, got {reported}"
+        );
+
+        // Read back through the implemented reader: the registry holds the name, unbound.
+        let read = ok_call(&router, "GetAlias", &json!({"AliasName": name})).await;
+        assert_eq!(
+            alias_of(&case, &read),
+            reported,
+            "case {case}: GetAlias must report the alias the create stored"
+        );
+        let listed = listed_aliases(&router, None).await;
+        assert!(
+            listed.contains(&name),
+            "case {case}: the unbound alias must be listed, got {listed:?}"
+        );
+        let bound = aliases_bound_to(&router, &key_arn).await;
+        assert!(
+            !bound.contains(&name),
+            "case {case}: an unbound alias is listed for no key, got {bound:?}"
+        );
+        // Binding nothing, it resolves to no key.
+        let (status, parsed) = call(&router, "GetKey", &json!({"KeyIdentifier": name})).await;
+        assert_eq!(
+            (status, error_code(&parsed).as_str()),
+            (400, "ResourceNotFoundException"),
+            "case {case}: an unbound alias resolves to no key, got {status} {parsed}"
+        );
+
+        // The name is taken all the same: a second create of it conflicts, whether or not
+        // that one names a key.
+        for (repeat, body) in [
+            ("again without a key", json!({"AliasName": name})),
+            (
+                "with a key",
+                json!({"AliasName": name, "KeyArn": key_arn}),
+            ),
+        ] {
+            let (status, parsed) = call(&router, "CreateAlias", &body).await;
+            assert_eq!(
+                (status, error_code(&parsed).as_str()),
+                (400, "ConflictException"),
+                "case {case}, created {repeat}: expected the conflict class, got {status} \
+                 {parsed}"
+            );
+        }
+
+        // And it binds a key when a later call names one, which is what makes the
+        // unbound name a real alias rather than a placeholder.
+        let updated = ok_call(
+            &router,
+            "UpdateAlias",
+            &json!({"AliasName": name, "KeyArn": key_arn}),
+        )
+        .await;
+        assert_eq!(
+            string(&alias_of(&case, &updated), "KeyArn"),
+            key_arn,
+            "case {case}: the update must bind the key it named, got {updated}"
+        );
+        let resolved = ok_call(&router, "GetKey", &json!({"KeyIdentifier": name})).await;
+        assert_eq!(
+            string(resolved.get("Key").expect("a Key"), "KeyArn"),
+            key_arn,
+            "case {case}: the bound alias must resolve to its key, got {resolved}"
+        );
+    }
+}
+
+/// RULE: a `CreateAlias` that names a `KeyArn` binds it, so a key the account does not
+/// hold is the not-found class — the member being optional changes nothing about the
+/// request that DOES name it.
+#[tokio::test]
+async fn create_alias_refuses_a_named_key_the_account_does_not_hold() {
+    let router = router();
+    let absent_key = format!(
+        "arn:aws:payment-cryptography:{REGION}:{}:key/neverminted00000",
+        engine::emulator_account_id()
+    );
+    let (status, parsed) = call(
+        &router,
+        "CreateAlias",
+        &json!({"AliasName": "alias/binds-nothing", "KeyArn": absent_key}),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&parsed).as_str()),
+        (400, "ResourceNotFoundException"),
+        "expected the not-found class, got {status} {parsed}"
+    );
+    assert_eq!(
+        parsed.get("ResourceId").and_then(Value::as_str),
+        Some(absent_key.as_str()),
+        "expected the refusal to name the key asked for, got {parsed}"
+    );
+    // The refused create registered nothing, so the name is still free.
+    let (status, parsed) = call(
+        &router,
+        "GetAlias",
+        &json!({"AliasName": "alias/binds-nothing"}),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&parsed).as_str()),
+        (400, "ResourceNotFoundException"),
+        "a refused create must not register the name, got {status} {parsed}"
+    );
 }
 
 /// RULE: a key can carry many aliases while each alias binds at most one key at a

@@ -17,7 +17,8 @@
 //! seeded only for a report whose PUBLISHED IDENTITY is known, as
 //! [`super::programme_reports`] states the rule for the catalog as a whole. The rows below
 //! are therefore the ones a recorded `ListReports` body discloses for this class —
-//! `report-7e9Lry5mRqaZefUf`, `report-7g5j2DTVeNXWx7St`, `report-DqUA3nN9SgiaZDRm`,
+//! `report-7e9Lry5mRqaZefUf`, `report-7g5j2DTVeNXWx7St`, `report-8edLvaBFbvnQCR1L`,
+//! `report-DqUA3nN9SgiaZDRm`,
 //! `report-EoPCqoQjoEEMygkU` and
 //! `report-G1t3WuRDBH148xiD` at one published version,
 //! `report-0QjvdIs6Bsw4uPxb` and `report-AHwka8cgwSd8kbj5` at two and
@@ -347,6 +348,34 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport<'static>] = &[
         // catalog reports without a fractional group.
         period_fraction: FractionalSeconds::Milliseconds,
         versions: &[published_in(1, BATCH_2024)],
+    },
+    SeedReport {
+        // Id, title, series, published description and reporting-period start TRANSCRIBED
+        // from the recorded catalog entry keyed
+        // `arn:aws:artifact:us-east-1::report/report-8edLvaBFbvnQCR1L:1`: the title below,
+        // `series` ACR, the class's published description, one published version and
+        // `periodStart` `2025-07-01T00:00:00Z` — the batch [`BATCH_2025JUL`] publishes. Its
+        // `category` and `acceptanceType` are the ones a replay of that entry reports no
+        // divergence on, which is the record agreeing with the values below.
+        id: "report-8edLvaBFbvnQCR1L",
+        // The published title, character for character: as for the row below it, the
+        // separator between the template and the product evaluated is U+00A0 NO-BREAK SPACE
+        // where this entry is published, not the ASCII space the rows above carry.
+        name: "Accessibility Conformance Report (VPAT) -\u{a0}AWS Batch",
+        // The class's ASCII-spaced published text: the recorded description of this entry is
+        // quoted with the ordinary space on either side of the template's name, where the
+        // quotation of the no-break-spaced entry below shows U+00A0 there, so this row
+        // carries the spelling [`ACCESSIBILITY_DESCRIPTION`] holds.
+        description: ACCESSIBILITY_DESCRIPTION,
+        series: ACCESSIBILITY_SERIES,
+        category: CERTIFICATIONS_CATEGORY,
+        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
+        document_object: "Accessibility-Conformance-Report-AWS-Batch.pdf",
+        term_object: "Accessibility-Conformance-Report-AWS-Batch-Term.txt",
+        // Published at SECOND resolution: the recorded entry for this id reports
+        // `periodStart` as `2025-07-01T00:00:00Z`, with no fractional group.
+        period_fraction: FractionalSeconds::Canonical,
+        versions: &[published_in(1, BATCH_2025JUL)],
     },
     SeedReport {
         // Id, title, acceptance type, state, visibility and reporting-period start

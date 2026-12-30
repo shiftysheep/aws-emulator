@@ -428,13 +428,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // version another commit has already superseded is the modelled conflict.
         // A branch holding no version yet is a branch this commit CREATES, which
         // the sentence does not constrain.
+        //
+        // The message names both halves of the collision: the version the branch
+        // is actually at, and the parent the request sent — the only place the
+        // caller is told what it supplied against what was expected.
         if let Some(latest) = record.latest_on_branch(Some(&branch_name)) {
             if latest.version_id != primary_parent_id {
                 return Err(UpdateConfigurationBundleErrorModeled::ConflictException(
                     ConflictException {
                         message: Some(format!(
-                            "The first parent version must be the latest version on branch \
-                             '{branch_name}', which is {}",
+                            "First parent must be latest version on branch \
+                             '{branch_name}'. Expected: {}, got: {primary_parent_id}",
                             latest.version_id
                         )),
                     },
@@ -456,7 +460,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(name) = &rename {
             if store.configuration_bundle_names.contains_key(name) {
                 return Err(UpdateConfigurationBundleErrorModeled::ConflictException(
-                    crate::state::configuration_bundle_name_conflict(name),
+                    crate::state::configuration_bundle_name_conflict(),
                 )
                 .into());
             }

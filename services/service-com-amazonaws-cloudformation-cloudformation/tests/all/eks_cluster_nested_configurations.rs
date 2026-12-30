@@ -34,8 +34,8 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::AUTO_MODE_NODE_POOLS_REQ
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    assert_sdk_diagnostic_with_attempts, create_stack, failed_resource_reason, quoted_and_class,
-    router, settled_stack, settled_stack_status, stack_event_reasons, REGION,
+    assert_sdk_diagnostic_with_attempts, create_stack, failed_resource_reason, member,
+    quoted_and_class, router, settled_stack, settled_stack_status, stack_event_reasons, REGION,
 };
 use crate::stack_lifecycle::{iam, output_value};
 
@@ -459,11 +459,25 @@ async fn a_cluster_property_no_arm_maps_is_refused_rather_than_dropped() {
     // A property the type does not publish stands for one added to it later: the provider
     // refuses it rather than creating a cluster without what the declaration asked for, so a
     // property that is not mapped can never be silently dropped.
+    //
+    // The create turns the PRE-DEPLOYMENT validations off, because CloudFormation's own
+    // schema validation already refuses a member the type's schema states no property for
+    // before anything is provisioned
+    // (`state::property_validation::declared_properties` holds this type's property set):
+    // "set to true to disable pre-deployment validations", which "deploys the declaration as
+    // written and the same problem surfaces where the resource is really created" — which is
+    // the provider refusal this case is about.
     let case = "a cluster property the provider maps onto no member of the create";
     let stack = "eks-unmapped-property";
     let router = router();
     let template = cluster_template(2, &json!({ "NotAPublishedProperty": { "Enabled": true } }));
-    let (status, created) = create_stack(&router, stack, &template, &[]).await;
+    let (status, created) = create_stack(
+        &router,
+        stack,
+        &template,
+        &[member("DisableValidation", "true")],
+    )
+    .await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {created}"

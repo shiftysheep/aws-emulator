@@ -1,0 +1,78 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: oam-create-link-log-group-filter-length-bound
+Issue-Step: task#3
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: oam-create-link-log-group-filter-length-bound oam-create-link-metric-filter-length-bound oam-create-link-tag-count-bound oam-delete-link-identifier-pattern-cells oam-list-links-max-results-bound
+Issue-Shape-Id: com.amazonaws.oam#oamservice
+Issue-Key: oam|CreateLink|4xx->4xx|$.message
+Issue-Key: oam|CreateLink|4xx->4xx|$headers.x-amzn-errortype
+Issue-Key: oam|DeleteLink|4xx->4xx|$.Message
+Issue-Key: oam|DeleteLink|4xx->4xx|$headers.x-amzn-errortype
+Issue-Key: oam|DeleteLink|4xx->4xx|status
+Issue-Key: oam|ListLinks|4xx->4xx|$.message
+Issue-Key: oam|ListLinks|4xx->4xx|$headers.x-amzn-errortype
+Issue-Finder-Service: com.amazonaws.oam#oamservice
+Issue-Trace-Services: com.amazonaws.oam#oamservice
+Issue-Commit: 01288ea6c92b1ed8c19146cd2e85eb20801de251
+
+# oam: pre-handler refusals answer the wrong error type, message wording and status
+
+> _Note: this issue was identified against the code base at commit `01288ea6c92b1ed8c19146cd2e85eb20801de251`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateLink
+
+## Description
+Three causes, all in the refusal channel that runs AHEAD of the OAM operation handlers (the centralized deserialize -> validate walk, whose wording services/service-com-amazonaws-oam-oamservice/src/ops/create_link.rs lines 183-199 and .../delete_link.rs lines 135-145 both defer to `crate::service`). In every one of them the emulator refuses a request real OAM also refuses or denies, but with a different error type, a differently worded message, and in one case a different HTTP status. Model path for all Smithy citations below: services/service-com-amazonaws-oam-oamservice/smithy-model/com-amazonaws-oam-oamservice.json.
+
+An open OAM issue, 20261229T173437Z-oam-listsinks-refuses-an-unissued-nexttoken-with-invalidparameterexception.md, records the same FAMILY of fault (OAM answering a framework-level refusal with the modelled InvalidParameterException and handler-authored prose) for ListSinks pagination tokens. It does not cover CreateLink, ListLinks or DeleteLink and does not carry these replay keys, so these causes are filed separately here.
+
+=== Cause 1 of 3: CreateLink answers a modelled @length / @size violation with constraint prose instead of AWS's JSON-schema body diagnostic ===
+AWS: Smithy: CreateLink.LinkConfiguration -> LogGroupConfiguration.Filter (LogsFilter) @length min 1 max 2000, required; MetricConfiguration.Filter (MetricsFilter) @length min 1 max 2000; CreateLink.Tags (TagMapInput) @length min 0 max 50; CreateLink errors = ConflictException 409, InternalServiceFault 500, InvalidParameterException 400, MissingRequiredParameterException 400, ServiceQuotaExceededException 429. The recording shows real OAM refusing a filter one character past the modelled maximum (and, in the sibling fixtures of this same cluster, a metric filter past its maximum and a Tags map past 50 entries) with HTTP 400 and a body whose `message` member is the request-validator diagnostic `Invalid request body: [<json-schema diagnostic>]`. For an over-long string the diagnostic opens `string "<the value submitted for that member>" ...` with the submitted value echoed verbatim. Fixed text: the `Invalid request body: [` prefix, the `]` suffix, and the diagnostic's keyword phrasing; variable parts: the echoed member value and the numeric length/maximum, which come from the request and from the member's modelled @length. (The replay output truncates this expected message partway through the echoed 2001-character filter value, so the exact trailing length/maximum clause must be read back off the fixture; the prefix and the echoed-value form are what the replay output shows.) Note the message does NOT name the member and does NOT use the word "constraint".
+Emulator: HTTP 400 as well, but $.message carries different text and x-amzn-errortype carries a different value from the one the recording holds - divergence key `service=oam|CreateLink|status=400->400|keys=$.message,$headers.x-amzn-errortype`, verdict mismatch, with all three fixtures of the cluster (log-group filter bound, metric filter bound, tag-count bound) failing identically. Consistent with Cause 3, which shows the same validation layer emitting `Value '<v>' at '<member>' failed to satisfy constraint: Member must have ...` under x-amzn-errortype `InvalidParameterException`. Hypothesis: the length/size path formats the same EC2/query-style constraint sentence here.
+Why: a client that parses OAM's validation refusal - matching on the `Invalid request body:` prefix to surface the offending body to a user, or switching on the x-amzn-errortype AWS returns - sees neither against the emulator. botocore raises the modelled oam.exceptions.InvalidParameterException where AWS raises its generic request-validation error, so except-clauses and error-code-driven alerting written against AWS take the wrong branch, and a validation failure of a filter string is reported as if it were a semantic parameter defect.
+Fix: the constraint-violation formatter in the centralized validate step of the request walk (the `crate::service` refusal wording the CreateLink handler's preamble defers to), not the CreateLink handler body - the handler is never reached. It must render @length / @size violations as the `Invalid request body: [ ... ]` JSON-schema diagnostic under the error type the recording carries, for every member of this service, rather than the `Value ... failed to satisfy constraint` sentence.
+Traces: oam-create-link-log-group-filter-length-bound#task#3 (representative), plus oam-create-link-metric-filter-length-bound#task#3 and oam-create-link-tag-count-bound#task#3 in the same cluster.
+
+=== Cause 2 of 3: DeleteLink enforces the Identifier @pattern and 400s where AWS takes an authorization decision and answers 403 ===
+AWS: Smithy: DeleteLink.Identifier -> ResourceIdentifier, required, @pattern ^[a-zA-Z0-9][a-zA-Z0-9_:\.\-\/]{0,2047}$; DeleteLink errors = InternalServiceFault 500, InvalidParameterException 400, MissingRequiredParameterException 400, ResourceNotFoundException 404 - no access-denied error is modelled, so the denial is a framework-level authorization refusal ahead of the modelled errors (recorded behavior only). The recording shows real OAM accepting an Identifier that does NOT satisfy that pattern (a link ARN with a leading `:`, so the first character is not [a-zA-Z0-9]) past body validation, and then answering the authorization decision: HTTP 403 with body member `Message` (capital M) = `User: <caller principal ARN> is not authorized to perform: oam:DeleteLink on resource: <the link ARN as the authorizer renders it, with the link path wildcarded> with an explicit deny in a resource-based policy`. Fixed text: `User: `, ` is not authorized to perform: `, ` on resource: `, ` with an explicit deny in a resource-based policy`; variable parts: the caller's principal ARN, the `oam:DeleteLink` action name and the resource ARN - all taken from the request and the evaluated policy, never from one recording (the account id, Region and link id in the recorded instance are per-environment values, not part of the template).
+Emulator: HTTP 400 - `status: expected 403, got 400` - with x-amzn-errortype `BadRequestException` and body member `Message` = `Invalid request body: [ECMA 262 regex "^[a-zA-Z0-9][a-zA-Z0-9_:\.\-\/]{0,2047}$" does not match input string "<the submitted identifier>"]`. So the emulator rejects the value as malformed body where AWS admits it and denies it on authorization.
+Why: the status class itself flips, 403 -> 400. A client that treats 403/AccessDenied as a credentials-or-policy problem (re-assume a role, escalate to an operator, stop retrying) and 400 as a caller bug takes the opposite branch; permission-probing code that asserts a resource policy's explicit deny is in force cannot observe it at all, and a paginated/retry wrapper that retries 400s but not 403s loops on a request AWS denies outright.
+Fix: the refusal ordering in DeleteLink's pre-handler walk - the modelled @pattern check on Identifier must not preempt the authorization evaluation for an identifier shaped like an ARN; the authorization decision must run and emit the access-denied refusal (HTTP 403, `Message` worded as above) for an action denied by a resource-based policy. The decision belongs in the service's authorization layer, not in the DeleteLink handler body (services/service-com-amazonaws-oam-oamservice/src/ops/delete_link.rs lines 135-145 shows the handler relying on the walk having already refused).
+Traces: oam-delete-link-identifier-pattern-cells#task#2.
+
+=== Cause 3 of 3: ListLinks answers a MaxResults @range violation with constraint prose instead of AWS's JSON-schema body diagnostic ===
+AWS: Smithy: ListLinks.MaxResults -> ListLinksMaxResults, integer, @range min 1 max 5; ListLinks errors = InternalServiceFault 500, InvalidParameterException 400, ResourceNotFoundException 404. The recording shows real OAM refusing MaxResults=6 with HTTP 400 and `message` = `Invalid request body: [numeric instance is greater than the required maximum (maximum: 5, found: 6), format attribute "int32" not supported]`. Fixed text: `Invalid request body: [numeric instance is greater than the required maximum (maximum: `, `, found: `, `), format attribute "int32" not supported]`; variable parts: the maximum, which is the member's modelled @range max, and the found value, which is the number submitted. The message names no member.
+Emulator: HTTP 400, but `message` = `Value '6' at 'maxResults' failed to satisfy constraint: Member must have value less than or equal to 5` and x-amzn-errortype `InvalidParameterException` - a different wording family (EC2/query-style, naming the member in camelCase) and a different error type from the recording's.
+Why: same as Cause 1 - clients matching OAM's `Invalid request body:` validation prefix, or switching on the error type AWS returns, mis-handle the refusal; botocore surfaces the modelled InvalidParameterException instead of AWS's generic request-validation error, so paginator wrappers that distinguish a bad page size from a bad parameter classify it wrongly.
+Fix: the same constraint-violation formatter in the centralized validate step - @range violations must be rendered as the `numeric instance is greater than the required maximum (maximum: <modelled max>, found: <submitted>)` diagnostic inside `Invalid request body: [ ... ]`, under the recording's error type, rather than the `Value ... failed to satisfy constraint` sentence.
+Traces: oam-list-links-max-results-bound#task#2.
+
+## Evidence
+Replay of trace set simparity-wire-aws-v1 against the emulator (emulator_up=true, 43 steps, 38 passed, 5 mismatched, score 88.4%). Three divergence clusters, all service=oam, none blocked by a stub and none owned by an open issue.
+
+Cause 1 - fixture oam-create-link-log-group-filter-length-bound, step task#3, operation CreateLink, verdict mismatch, divergence key `service=oam|CreateLink|status=400->400|keys=$.message,$headers.x-amzn-errortype`, affected_count 3 (also oam-create-link-metric-filter-length-bound#task#3, oam-create-link-tag-count-bound#task#3).
+  Expected (recorded AWS): HTTP 400, $.message = `Invalid request body: [string "LogGroupName LIKE 'app/<2001-char value>...` (the replay output truncates the echoed value; prefix and echoed-value form as shown).
+  Actual (emulator): HTTP 400 with a different $.message and a different x-amzn-errortype; detail reports `$.message: value_mismatch`.
+
+Cause 2 - fixture oam-delete-link-identifier-pattern-cells, step task#2, operation DeleteLink, verdict mismatch.
+  Expected (recorded AWS): HTTP 403, $.Message = `User: arn:aws:iam::000000000000:user/emulator is not authorized to perform: oam:DeleteLink on resource: arn:aws:oam:us-west-2:000000000000:link/* with an explicit deny in a resource-based policy` (account id, Region, principal name and link path are per-environment values filling the template).
+  Actual (emulator): HTTP 400, x-amzn-errortype = `BadRequestException`, $.Message = `Invalid request body: [ECMA 262 regex "^[a-zA-Z0-9][a-zA-Z0-9_:\.\-\/]{0,2047}$" does not match input string ":arn:aws:oam:us-west-2:000000000000:link/929ea492-1660-4ac3-bb19-375c8be5a26e"]`.
+  Detail: `status: expected 403, got 400`; `$.Message: value_mismatch`; `$headers.x-amzn-errortype: shape_mismatch (expected '<shaped-not-asserted>', got 'BadRequestException')`.
+
+Cause 3 - fixture oam-list-links-max-results-bound, step task#2, operation ListLinks, verdict mismatch.
+  Expected (recorded AWS): HTTP 400, $.message = `Invalid request body: [numeric instance is greater than the required maximum (maximum: 5, found: 6), format attribute "int32" not supported]`.
+  Actual (emulator): HTTP 400, $.message = `Value '6' at 'maxResults' failed to satisfy constraint: Member must have value less than or equal to 5`, x-amzn-errortype = `InvalidParameterException`.
+
+Model evidence: CreateLink / DeleteLink / ListLinks signatures and the LogsFilter, MetricsFilter, TagMapInput, ResourceIdentifier and ListLinksMaxResults constraints as quoted in the description, read from services/service-com-amazonaws-oam-oamservice/smithy-model/com-amazonaws-oam-oamservice.json. Handler evidence that these refusals are taken before the handler body: services/service-com-amazonaws-oam-oamservice/src/ops/create_link.rs:183-199 and services/service-com-amazonaws-oam-oamservice/src/ops/delete_link.rs:135-145.
+
+## Steps to Reproduce
+Cause 1 (CreateLink): point an OAM client at the emulator, create a sink in another account's context so CreateLink can resolve it, then call CreateLink(LabelTemplate="$AccountName", ResourceTypes=["AWS::Logs::LogGroup"], SinkIdentifier=<that sink's ARN>, LinkConfiguration={LogGroupConfiguration:{Filter: "LogGroupName LIKE 'app/" + "a"*N + "'"}}) with the Filter one character past the modelled maximum of 2000. AWS answers HTTP 400 with message `Invalid request body: [string "<the filter>" ...]`; the emulator answers 400 with a different message and error type. Repeat with MetricConfiguration.Filter past 2000, and with Tags holding 51 entries - same divergence.
+
+Cause 2 (DeleteLink): call DeleteLink(Identifier=":arn:aws:oam:<region>:<account>:link/<id>") - a link ARN prefixed with a colon, so it fails the ResourceIdentifier @pattern. AWS admits it past body validation and answers HTTP 403 with Message `User: <principal> is not authorized to perform: oam:DeleteLink on resource: <resource arn> with an explicit deny in a resource-based policy`; the emulator answers HTTP 400 / BadRequestException with an `Invalid request body: [ECMA 262 regex ...]` message.
+
+Cause 3 (ListLinks): call ListLinks(MaxResults=6) - one past the modelled @range max of 5. AWS answers HTTP 400 with message `Invalid request body: [numeric instance is greater than the required maximum (maximum: 5, found: 6), format attribute "int32" not supported]`; the emulator answers 400 with `Value '6' at 'maxResults' failed to satisfy constraint: Member must have value less than or equal to 5` and x-amzn-errortype InvalidParameterException.
+
+Or replay the corpus: replay_wire_corpus() reproduces all three clusters (oam-create-link-log-group-filter-length-bound#task#3, oam-delete-link-identifier-pattern-cells#task#2, oam-list-links-max-results-bound#task#2).

@@ -1041,7 +1041,9 @@ fn authorized_session(
     recorded_session(engine, user, age, true, seq)
 }
 
-/// One session of this plane held directly, pending or already authorized by its user.
+/// One session of this plane held directly, pending or already authorized by its user. The
+/// flow it belongs to named no address to return to, so its authorization issues no completion
+/// code and the confirmation takes none.
 fn recorded_session(
     engine: &engine::InMemoryEngine,
     user: &str,
@@ -1058,9 +1060,11 @@ fn recorded_session(
             workload_name: "exchange.agent".to_string(),
             resource_credential_provider_name: "partner-api".to_string(),
             user_id: user.to_string(),
+            resource_oauth2_return_url: None,
             issued_at,
             expires_at: issued_at + agentcore::state::RESOURCE_TOKEN_AUTH_SESSION_TTL,
             authorized_at: authorized.then_some(issued_at),
+            completion_code: None,
             confirmed_at: None,
             seq,
         },

@@ -209,7 +209,7 @@ fn round_trips() -> Vec<RoundTrip> {
         },
         RoundTrip {
             case: "a MAC key, generate and verify, under an AES-192 key",
-            key_usage: "TR31_M7_HMAC_KEY",
+            key_usage: "TR31_M0_ISO_16609_MAC_KEY",
             key_algorithm: "AES_256",
             modes: json!({"Generate": true, "Verify": true}),
             expected_modes: &["Generate", "Verify"],

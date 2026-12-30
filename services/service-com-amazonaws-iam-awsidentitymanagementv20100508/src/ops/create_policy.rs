@@ -199,6 +199,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The published FORM of the document, which this operation reaches itself: the
+        // character count `policyDocumentType` declares is no bound on the TEXT a request may
+        // carry — what bounds a policy is its SIZE, measured with whitespace left out, which
+        // the quota below states — so the member is held out of the model-level walk and this
+        // is the boundary verdict in its place (`crate::state::policy_document_refusal`).
+        if let Some(refusal) =
+            crate::state::policy_document_refusal("policyDocument", &input.policy_document)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(refusal));
+        }
+
+        // A managed policy's document is bounded by the policy-size QUOTA, which is the only
+        // bound IAM states on it: the measure leaves whitespace out, so a document laid out
+        // past `policyDocumentType`'s own character count still carries a policy inside the
+        // quota, while a document whose own characters pass the quota is refused for it rather
+        // than stored. The SIZE is reached BEFORE the document is read as a policy at all, so
+        // a document too large to hold is refused for its size whether or not the text it
+        // carries parses.
+        let characters = crate::state::policy_document_characters(&input.policy_document);
+        if characters > crate::state::MAX_MANAGED_POLICY_CHARACTERS {
+            return Err(CreatePolicyErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::policy_size_quota_exceeded(
+                        crate::state::MAX_MANAGED_POLICY_CHARACTERS,
+                    )),
+                },
+            )
+            .into());
+        }
+
         // "The request was rejected because the policy document was malformed" — the
         // content of a managed policy must be an IAM JSON policy, not merely a
         // non-empty string, which is all `policyDocumentType`'s own pattern asks for, and
@@ -247,21 +277,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreatePolicyErrorModeled::MalformedPolicyDocumentException(
                 MalformedPolicyDocumentException {
                     message: Some(crate::state::managed_policy_value_message(&defect)),
-                },
-            )
-            .into());
-        }
-
-        // A managed policy's document is bounded well below `policyDocumentType`'s own
-        // 131072-character ceiling, so a document past the quota is refused rather
-        // than stored.
-        let characters = crate::state::policy_document_characters(&input.policy_document);
-        if characters > crate::state::MAX_MANAGED_POLICY_CHARACTERS {
-            return Err(CreatePolicyErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(crate::state::policy_size_quota_exceeded(
-                        crate::state::MAX_MANAGED_POLICY_CHARACTERS,
-                    )),
                 },
             )
             .into());

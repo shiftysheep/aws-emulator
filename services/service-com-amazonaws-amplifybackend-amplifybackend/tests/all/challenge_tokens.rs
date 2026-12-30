@@ -95,7 +95,10 @@ async fn call(
 }
 
 /// A string member of a response, for an assertion that names the case.
-fn field<'a>(body: &'a Value, name: &str) -> &'a str {
+///
+/// Shared with `crate::amplify_registry`, which reads the same answers through the router
+/// with Amplify mounted beside this service.
+pub(crate) fn field<'a>(body: &'a Value, name: &str) -> &'a str {
     body.get(name).and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -159,7 +162,7 @@ async fn register_app(
 
 /// `at` in whole seconds since the epoch — the rendering this service reports an instant
 /// in through `Ttl`.
-fn epoch_seconds(at: SystemTime) -> u64 {
+pub(crate) fn epoch_seconds(at: SystemTime) -> u64 {
     at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
@@ -175,7 +178,10 @@ fn is_minted_uuid(value: &str) -> bool {
 /// Assert the two members `CreateToken` MINTS: a `SessionId` and a `ChallengeCode`, each an
 /// opaque service-minted identifier in the uuid form this service reports one in, and the
 /// two never the same text.
-fn assert_minted_identifiers(case: &str, body: &Value) {
+///
+/// Shared with `crate::amplify_registry`, so the mint is judged by one reader whether the
+/// app was registered by the fixture or by Amplify's own `CreateApp`.
+pub(crate) fn assert_minted_identifiers(case: &str, body: &Value) {
     for member in ["sessionId", "challengeCode"] {
         let value = field(body, member);
         assert!(
@@ -195,7 +201,7 @@ fn assert_minted_identifiers(case: &str, body: &Value) {
 ///
 /// `window` is (just before, just after) the call that minted it, so the bound holds
 /// however long the call took: the mint instant lies inside it by construction.
-fn assert_minted_ttl(case: &str, body: &Value, window: (SystemTime, SystemTime)) {
+pub(crate) fn assert_minted_ttl(case: &str, body: &Value, window: (SystemTime, SystemTime)) {
     let reported = field(body, "ttl");
     let instant: u64 = reported.parse().unwrap_or_else(|_| {
         panic!("case {case:?}: ttl is a decimal count of seconds, got {reported:?}")

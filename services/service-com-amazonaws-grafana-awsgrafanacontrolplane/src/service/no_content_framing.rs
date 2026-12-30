@@ -3,19 +3,31 @@
 //! The wire protocol this service serves: its model's own `restJson1`, with the framing
 //! an answer that carries NO CONTENT needs.
 //!
-//! `TagResource` and `UntagResource` are this model's two members-less output structures
-//! (`smithy_query(query="shape",shape="TagResourceResponse,UntagResourceResponse")`), and
-//! a successful tag mutation leaves its caller nothing to parse, so it answers `204 No
-//! Content`. The STATUS is stated on the operation (`Operation::SUCCESS_STATUS`); the BODY
-//! cannot be, because the protocol's serializer renders a members-less output structure as
-//! the empty JSON object — it is a `structure`, not `smithy.api#Unit`, which is the one
-//! shape the renderers treat as bodyless. `service_common::no_content_responses` is this
-//! tree's one reading of that framing, and [`NoContentRestJson`] is where this service
-//! takes it: the one seam every response a modelled operation produces passes through.
+//! What this framing keys on is the STATUS of the answer, not the emptiness of the output
+//! structure. A success whose modelled output declares no member leaves its caller nothing
+//! to parse, and such an operation answers `204 No Content` where the model leaves its
+//! `@http` success code DEFAULTED; one whose model STATES a code answers that code, a
+//! members-less output notwithstanding, and its body is the renderer's.
 //!
-//! Everything else is the protocol's own. An answer that DOES carry content — every
-//! reader's, every create's and every modelled refusal's — is returned exactly as the
-//! renderer wrote it, status, headers and every body byte.
+//! This model has THREE members-less output structures, not two — `TagResourceResponse`,
+//! `UntagResourceResponse` and `UpdateWorkspaceConfigurationResponse`. Take the census from
+//! the model rather than from a list that cannot grow: `smithy_query(query="digest")` names
+//! every operation's output shape together with its `http` code (and whether that code is
+//! defaulted), and `smithy_query(query="shape",shape="<Shape>")` says which of those shapes
+//! declare no member. The two tag mutations leave the code defaulted, so they are the
+//! operations this framing answers at the no-content status; the configuration update states
+//! `202`, so it is answered at `202` and passes this seam untouched.
+//!
+//! The STATUS is stated on the operation (`Operation::SUCCESS_STATUS`); the BODY cannot be,
+//! because the protocol's serializer renders a members-less output structure as the empty
+//! JSON object — it is a `structure`, not `smithy.api#Unit`, which is the one shape the
+//! renderers treat as bodyless. `service_common::no_content_responses` is this tree's one
+//! reading of that framing, and [`NoContentRestJson`] is where this service takes it: the
+//! one seam every response a modelled operation produces passes through.
+//!
+//! Everything else is the protocol's own. An answer at any other status — every reader's,
+//! every create's, every accepted change's and every modelled refusal's — is returned
+//! exactly as the renderer wrote it, status, headers and every body byte.
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
 use aws_smithy_schema::serde::{SerializableStruct, ShapeDeserializer};
@@ -77,8 +89,8 @@ impl ServerProtocol for NoContentRestJson {
     }
 
     /// The protocol's own rendering of the modelled success, framed as an answer that carries
-    /// no content when that is what its status says it is. A success whose output carries
-    /// members is returned exactly as rendered.
+    /// no content when that is what its status says it is. A success at any other status is
+    /// returned exactly as rendered, whether or not its output structure declares members.
     fn serialize_output(
         &self,
         output: &dyn SerializableStruct,
@@ -93,8 +105,8 @@ impl ServerProtocol for NoContentRestJson {
     }
 
     /// A modelled failure is returned exactly as the protocol rendered it: the framing above
-    /// is the SUCCESS rule — an output structure with no member — and an error body is
-    /// content, at whatever status its shape declares.
+    /// is the SUCCESS rule, read off the no-content status, and an error body is content, at
+    /// whatever status its shape declares.
     fn serialize_error(
         &self,
         error: &dyn SerializableStruct,

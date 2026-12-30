@@ -658,10 +658,12 @@ async fn a_replayed_client_token_mints_one_dataset_and_unknown_identifiers_are_n
     );
     let id = first.text("datasetId");
 
-    // (case, the replayed body)
-    let rows: [(&str, Value); 2] = [
-        ("the same request again", body.clone()),
+    // (case, the body sent again, the status it is answered with)
+    let rows: [(&str, Value, u16); 2] = [
+        ("the same request again", body.clone(), 202),
         (
+            // One token stands for ONE request: presented with other members it asks for a
+            // dataset this service never created under it, which is refused.
             "the same token with other members changed",
             json!({
                 "datasetName": "once",
@@ -670,22 +672,25 @@ async fn a_replayed_client_token_mints_one_dataset_and_unknown_identifiers_are_n
                 "description": "changed",
                 "clientToken": token,
             }),
+            409,
         ),
     ];
 
-    for (case, replayed) in rows {
+    for (case, replayed, expected) in rows {
         let answered = emulator.create_dataset(&replayed).await;
         assert_eq!(
-            answered.status, 202,
-            "case {case:?}: a replayed token is not an error, got {} and body {}",
+            answered.status, expected,
+            "case {case:?}: expected HTTP {expected}, got {} and body {}",
             answered.status, answered.body
         );
-        assert_eq!(
-            answered.text("datasetId"),
-            id,
-            "case {case:?}: a replayed token answers with the first dataset, got {}",
-            answered.text("datasetId")
-        );
+        if expected == 202 {
+            assert_eq!(
+                answered.text("datasetId"),
+                id,
+                "case {case:?}: a replayed token answers with the first dataset, got {}",
+                answered.text("datasetId")
+            );
+        }
     }
     let read = emulator.get_dataset(&id).await;
     assert_eq!(

@@ -604,9 +604,11 @@ async fn the_list_member_sentence_is_stated_only_where_the_request_supplied_noth
     let job = job_arn("one-copy");
     let hash = certificate_hash("one-copy");
     // Hexadecimal, inside the model's `@length(1, 2048)` on an entry, and outside the
-    // band an identifier of a certificate takes — so the entry reaches this endpoint's
-    // own rule rather than the boundary walk.
-    let short_entry = "ab".repeat(32);
+    // band an identifier of a certificate takes under either reading of it (96
+    // characters: 384 bits, past the band read as bits, and short of it read as
+    // characters) — so the entry reaches this endpoint's own rule rather than the
+    // boundary walk.
+    let short_entry = "ab".repeat(48);
     let complete = params(
         base_instant(),
         PLATFORM,

@@ -51,22 +51,26 @@ const VENDOR_LICENSE_AGREEMENT_PREFIX: &str = "https://d7umqicpi7263.cloudfront.
 const SERVICE_AGREEMENT: &str = "lightsail/lightsail-eula.txt";
 
 /// The copy published for an image that preinstalls an edition of the SQL Server
-/// database engine on a Windows Server image, naming the `edition` the image
-/// installs.
+/// database engine on a Windows Server image, naming the `listing` that image is
+/// offered under.
 ///
 /// SOURCE: the paragraph a recorded `GetBlueprints` answer reports for the SQL
 /// Server image — what the image is and who maintains it, what the blueprint lets a
-/// caller run without installing the engine, and what running the engine on AWS is
-/// worth — closing, as every recorded copy of a Marketplace-listed image does, by
-/// naming the image on the Marketplace. Restated here rather than read off the
-/// crate, so this suite pins the copy.
-fn sql_server_copy(edition: &str) -> String {
+/// caller run without installing the engine, what running the engine on AWS is
+/// worth, and the AWS software and drivers the image ships with — closing, as every
+/// recorded copy of a Marketplace-listed image does, by naming the listing on the
+/// Marketplace. The recorded paragraph joins its blocks with no separating space
+/// (`drivers.Learn more about`), which is reproduced here. Restated rather than read
+/// off the crate, so this suite pins the copy.
+fn sql_server_copy(listing: &str) -> String {
     format!(
         "The SQL Server image is a supported and maintained Windows image provided by Amazon Web \
          Services (AWS) for use on Amazon Lightsail. With this blueprint you can run the instance \
          as a database server without needing to install SQL Server software. SQL Server on AWS \
-         has lower TCO, higher performance, and the broadest and deepest capabilities. Learn more \
-         about Microsoft SQL Server {edition} on the AWS Marketplace."
+         has lower TCO, higher performance, and the broadest and deepest capabilities.This \
+         blueprint comes with following software and drivers including AWS Systems Manager, AWS \
+         CloudFormation, AWS Tools for Windows PowerShell, Network drivers, and Storage \
+         drivers.Learn more about {listing} on the AWS Marketplace."
     )
 }
 
@@ -180,6 +184,17 @@ const ROWS: &[Row] = &[
         version: "6.9.4",
         licence: Licence::ListingUsageTerms,
     },
+    // The FIRST-PARTY image of the same product: one product, two rows, each with
+    // the name, release and agreement published for that row — the packaged image's
+    // release and listing terms above, this image's own release and the service's
+    // agreement document here.
+    Row {
+        blueprint_id: "wordpress_ls_1_0",
+        name: "WordPress",
+        name_is_the_product_s: true,
+        version: "7.1",
+        licence: Licence::ServiceDocument(SERVICE_AGREEMENT),
+    },
 ];
 
 /// The friendly name an id's own words render: the derivation
@@ -262,15 +277,22 @@ async fn a_published_image_reports_the_catalog_copy_published_for_it() {
     let catalog = blueprint_catalog(&emulator).await;
 
     // The product tier published with ONE paragraph: each edition reports it,
-    // naming its own edition, so neither row carries the other's copy.
-    for (blueprint_id, edition) in [
-        ("windows_server_2022_sql_2022_express", "2022 Express"),
-        ("windows_server_2022_sql_2019_express", "2019 Express"),
+    // naming the listing it is offered under, so neither row carries the other's
+    // copy.
+    for (blueprint_id, listing) in [
+        (
+            "windows_server_2022_sql_2022_express",
+            "Windows 2022 w/ SQL 2022",
+        ),
+        (
+            "windows_server_2022_sql_2019_express",
+            "Windows 2022 w/ SQL 2019",
+        ),
     ] {
         let description = text(&image_of(&catalog, blueprint_id), "description");
         assert_eq!(
             description,
-            sql_server_copy(edition),
+            sql_server_copy(listing),
             "case {blueprint_id}: expected the copy published for this image, got {description:?}"
         );
     }
@@ -324,6 +346,16 @@ const APPLICATION_ROWS: &[ApplicationRow] = &[
         blueprint_id: "openclaw_ls_1_0",
         copy_opens_with: "OpenClaw is an open-source autonomous AI agent",
         min_power: 1_000,
+        product_url: "https://aws.amazon.com/lightsail/features/#topic-0",
+    },
+    // The first-party image of a product whose vendor-packaged image the row above
+    // carries: the same product, published by this service itself under the
+    // first-party image set's page — with its own floor, copy and release.
+    ApplicationRow {
+        blueprint_id: "wordpress_ls_1_0",
+        copy_opens_with: "The WordPress blueprint provides a complete production environment with \
+                          PHP, MariaDB, phpMyAdmin, and WordPress",
+        min_power: 0,
         product_url: "https://aws.amazon.com/lightsail/features/#topic-0",
     },
 ];

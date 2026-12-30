@@ -164,8 +164,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An analysis is addressed by the PAIRING of its id and the job it belongs to, so the
         // two misses are one: whether this endpoint holds no such job or that job holds no
         // analysis under the id — including an id another job's analysis carries — the pairing
-        // resolves to nothing and the service answers its one fixed sentence for that
-        // ([`crate::state::messages::JOB_UPGRADE_ANALYSIS_NOT_FOUND`]).
+        // resolves to nothing and the stop answers the sentence IT states for that
+        // ([`crate::state::messages::STOP_JOB_UPGRADE_ANALYSIS_NOT_FOUND`]).
         let analysis = store
             .job_upgrade_analyses_mut(&region, &input.job_name)
             .and_then(|job| job.upgrade_analysis_mut(&input.analysis_id));
@@ -173,7 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(StopJobUpgradeAnalysisErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(
-                        crate::state::messages::JOB_UPGRADE_ANALYSIS_NOT_FOUND.to_string(),
+                        crate::state::messages::STOP_JOB_UPGRADE_ANALYSIS_NOT_FOUND.to_string(),
                     ),
                     from_federation_source: None,
                 },

@@ -61,10 +61,11 @@
 //! operation's own sequence, because the framework hands no already-built input to an
 //! operation.
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use ::aws_smithy_schema::Schema;
+use ::aws_smithy_schema_server::constraints::Violation;
 use ::service_common::front_door::worded_rejection;
 use ::service_common::unapplied_patterns::{
     stated_together_keeping_clause_order, unapplied_violations,
@@ -72,8 +73,16 @@ use ::service_common::unapplied_patterns::{
 use ::service_common::validation::{refusing_violations, submitted_request_leaves};
 use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refused,
-    Service,
+    ServerHttpProtocol, Service,
 };
+
+/// How one operation's request is read for a violation set: the shared collecting walks of
+/// `::service_common`, each already instantiated for that operation's input shape.
+type CollectingViolations = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
+
+/// How one operation's request is read for its submitted leaves, paired with the member path
+/// the validating walk reports each at.
+type ReadingLeaves = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<(String, String)>;
 
 /// One modelled operation of this service, served so that every constraint its request
 /// breaks is stated — the ones the boundary validator applies, the ones it declares and
@@ -83,26 +92,43 @@ use ::smithy_server_runtime::{
 /// It makes no routing decision and holds no state of its own: `served` is the operation the
 /// generated routing table names for this key, built from the SAME shared engine, and a
 /// request this wrapper has nothing to say about is handed to it untouched.
-struct ApplyingEveryModelledPattern<Op> {
+///
+/// What the check needs of the operation it stands in front of is its modelled name, its
+/// input schema and the three reads of its request — nothing that varies at the TYPE level
+/// once those are in hand — so they are held as values rather than as a type parameter: the
+/// decision below is then ONE compiled body serving every operation of this service, instead
+/// of one per operation in a binary that links every service of this workspace.
+struct ApplyingEveryModelledPattern {
     /// The operation as this service otherwise serves it.
     served: Box<dyn ErasedOperation>,
-    /// The operation this wrapper stands in front of, carried as a TYPE alone: the check
-    /// needs its input shape to read the request into and its input schema to read the
-    /// declared expressions off, and nothing else.
-    operation: PhantomData<fn() -> Op>,
+    /// That operation's modelled name, which decides whether it holds a name label back.
+    name: &'static str,
+    /// Its input schema: where the declared expressions and the clause order are read off.
+    input_schema: &'static Schema,
+    /// The constraints the boundary validator DECLARES and cannot apply, for this operation.
+    unapplied: CollectingViolations,
+    /// The constraints that validator DOES apply, from the same shared collecting walk its
+    /// own refusal travels through.
+    walked: CollectingViolations,
+    /// The request's submitted leaves, which a held-back name label is judged against.
+    leaves: ReadingLeaves,
 }
 
-impl<Op> ApplyingEveryModelledPattern<Op> {
-    /// Serve `served` behind this check.
-    fn new(served: Box<dyn ErasedOperation>) -> Self {
+impl ApplyingEveryModelledPattern {
+    /// Serve `served` — the operation `Op` — behind this check.
+    fn new<Op: Operation>(served: Box<dyn ErasedOperation>) -> Self {
         Self {
             served,
-            operation: PhantomData,
+            name: Op::NAME,
+            input_schema: Op::INPUT_SCHEMA,
+            unapplied: unapplied_violations::<Op>,
+            walked: refusing_violations::<Op>,
+            leaves: submitted_request_leaves::<Op>,
         }
     }
 }
 
-impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
+impl ApplyingEveryModelledPattern {
     /// How this service refuses `req` when it breaks a constraint the boundary validator
     /// will not apply — an expression it cannot compile, or a name label this service judges
     /// after the addressed instance is authorized and so keeps off that walk
@@ -127,15 +153,15 @@ impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
         // Read first, and for most requests the whole of this layer's work: an operation
         // whose input declares no such expression and holds no label back, and a request
         // whose values satisfy the ones it does, is handed straight on.
-        let unapplied = unapplied_violations::<Op>(protocol, req);
-        let held_back = super::instance_authorization::name_labels_kept_off_the_walk(Op::NAME);
+        let unapplied = (self.unapplied)(protocol, req);
+        let held_back = super::instance_authorization::name_labels_kept_off_the_walk(self.name);
         if unapplied.is_empty() && held_back.is_empty() {
             return None;
         }
         // The constraints the boundary DOES apply, from the same shared collecting walk the
         // framework's own refusal travels through, so a request breaking both classes is one
         // counted refusal stating a clause for each.
-        let walked = refusing_violations::<Op>(protocol, req);
+        let walked = (self.walked)(protocol, req);
         if walked.is_empty() && unapplied.is_empty() {
             // Nothing refuses this request before a handler: whatever its held-back labels
             // hold is the handler's to judge, after the instance is authorized.
@@ -145,7 +171,7 @@ impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
         if !held_back.is_empty() {
             outside_the_walk.extend(super::instance_authorization::name_label_violations(
                 held_back,
-                &submitted_request_leaves::<Op>(protocol, req),
+                &(self.leaves)(protocol, req),
             ));
         }
         if outside_the_walk.is_empty() {
@@ -153,7 +179,7 @@ impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
             return None;
         }
         let violations =
-            stated_together_keeping_clause_order(Op::INPUT_SCHEMA, walked, outside_the_walk);
+            stated_together_keeping_clause_order(self.input_schema, walked, outside_the_walk);
         // `envelope` answers `None` only for an empty violation set, which the guards above
         // have already left to the operation or to the walk.
         let message = super::validation::envelope(&violations)?;
@@ -169,7 +195,7 @@ impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
     }
 }
 
-impl<Op: Operation> ErasedOperation for ApplyingEveryModelledPattern<Op> {
+impl ErasedOperation for ApplyingEveryModelledPattern {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -202,9 +228,7 @@ fn serve<Op: Operation + ErasedOperation + 'static>(
 ) {
     table.add_operation(
         Op::NAME,
-        Box::new(ApplyingEveryModelledPattern::<Op>::new(Box::new(
-            operation,
-        ))),
+        Box::new(ApplyingEveryModelledPattern::new::<Op>(Box::new(operation))),
     );
 }
 

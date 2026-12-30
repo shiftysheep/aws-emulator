@@ -291,16 +291,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(identifier) = unresolved {
             // An identifier that resolves to no model of any of those families is refused as
             // the spelling it IS — the one reading every model-identifying member of this
-            // service shares ([`crate::state::unresolved_model`]) — and an un-readable spelling
-            // is worded as the class it is, naming the value the configuration carried
-            // ([`crate::state::evaluation_model_identifier_invalid_message`]).
+            // service shares ([`crate::state::unresolved_model`]), which owns the sentence for
+            // each class as well: an ARN naming a missing resource reports that resource
+            // type's own not-found sentence, and every other spelling is refused with the
+            // fixed sentence for an identifier this service cannot read as a model, quoting
+            // neither the member nor the value the configuration carried.
             let refusal =
                 crate::state::unresolved_model(&identifier, crate::state::EVALUATION_MODEL_RESOURCES);
-            let message = Some(if refusal.missing_resource() {
-                refusal.message(&identifier)
-            } else {
-                crate::state::evaluation_model_identifier_invalid_message(&identifier)
-            });
+            let message = Some(refusal.message(&identifier));
             return Err(if refusal.missing_resource() {
                 CreateEvaluationJobErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException { message },

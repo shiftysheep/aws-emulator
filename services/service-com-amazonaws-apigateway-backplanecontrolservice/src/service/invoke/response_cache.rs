@@ -192,8 +192,9 @@ pub(super) fn cache_plan(
 /// Which refusal that is follows the ONE rule this endpoint refuses every request needing an
 /// authorization it cannot take by: a request carrying NO credential at all authenticated
 /// nobody, so there is no principal for a policy to be read against and it is answered the
-/// way an unsigned request to a method needing a credential is — the missing-token refusal,
-/// `403` through [`MISSING_AUTHENTICATION_TOKEN`]. A request that DID present a credential
+/// way an unsigned request to a method needing a credential is — the missing-token refusal of
+/// the CREDENTIAL class, `403` through [`MISSING_AUTHENTICATION_CREDENTIAL`]. A request that
+/// DID present a credential
 /// names a principal the api's policy decided against, which is an authorization failure: it
 /// is answered through `ACCESS_DENIED`, carrying the sentence AWS refuses the action it asked
 /// for with ([`resource_policy::invalidation_not_authorized`]).
@@ -205,7 +206,7 @@ fn invalidation_refusal(
     if carries_sigv4_credential(req) {
         return access_denied(resource_policy::invalidation_not_authorized(policy, call));
     }
-    MISSING_AUTHENTICATION_TOKEN
+    MISSING_AUTHENTICATION_CREDENTIAL
 }
 
 /// The method settings in force for the method `verb` on the deployed resource path

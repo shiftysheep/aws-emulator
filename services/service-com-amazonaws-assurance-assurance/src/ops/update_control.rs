@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateControl
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateControl`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateControl::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: rewrites the LEAF control the request names, in the framework version that
+//! holds it, inside the store in [`crate::state`] — every member the request supplies is
+//! applied to the one record `GetControl` reports, and a `requirements` list REPLACES the
+//! stored one in full. An environment, a framework version, a control or a parent control
+//! group the store does not hold is the modelled `ResourceNotFoundException`, and a published
+//! framework version is the modelled `ConflictException`. This is the ONLY file to touch for
+//! this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -168,20 +166,177 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateControl` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateControlErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // Everything the REQUEST alone decides is judged first, before any owner is resolved and
+        // before anything is written: the request is wrong whatever the store holds, and an
+        // update this service refuses leaves the control exactly as the last served call left
+        // it.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateControl"))
+        // "The replacement set of requirements. Supplying this replaces the control's existing
+        // requirements in full" (`UpdateControlInput$requirements`), so the submitted list is
+        // the control's requirements from here on and is held to the rules a create's list is:
+        // every entry names one requirement of THIS control, and no two name the same one.
+        let submitted_requirements = input.requirements.as_deref().unwrap_or_default();
+        if let Some(requirement_id) =
+            crate::state::unsupported_requirement_id(&input.control_id, submitted_requirements)
+        {
+            return Err(UpdateControlErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::requirement_id_unsupported_form_message(
+                        &input.control_id,
+                        &requirement_id,
+                    ),
+                },
+            )
+            .into());
+        }
+        if let Some((first, second, requirement_id)) =
+            crate::state::colliding_requirements(&input.control_id, submitted_requirements)
+        {
+            return Err(UpdateControlErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::duplicate_requirement_message(
+                        &first,
+                        &second,
+                        &input.control_id,
+                        &requirement_id,
+                    ),
+                },
+            )
+            .into());
+        }
+        // Each replacement requirement is held under the identifier this service ISSUES for it,
+        // so a read reports the identifier a finding, an assessment result or a remediation task
+        // references it by rather than whichever accepted form the request wrote it as.
+        let replacement_requirements =
+            crate::state::issued_requirements(&input.control_id, input.requirements.as_ref());
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateControlErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        // The instant this update changed the control, read before the store is locked so the
+        // lock is held for no longer than the write needs.
+        let updated_at = crate::state::now();
+        let mut store = state.lock();
+
+        // A leaf control exists within a framework version of an environment, so both owners are
+        // resolved before the control is: neither a missing environment nor a missing framework
+        // version holds a control this call could rewrite.
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                UpdateControlErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::environment_not_found_message(&input.environment_arn),
+                })
+            })?;
+        let framework = environment
+            .framework_mut(&input.framework, &input.framework_version)
+            .ok_or_else(|| {
+                UpdateControlErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::framework_not_found_message(&input.framework),
+                })
+            })?;
+        // A published framework version is a released one: what it holds is the definition the
+        // publish released, so this update would change it (see
+        // `crate::state::StoredFramework::is_published`) and is refused before anything is
+        // rewritten.
+        if framework.is_published() {
+            return Err(UpdateControlErrorModeled::ConflictException(ConflictException {
+                message: crate::state::framework_published_message(
+                    &input.framework,
+                    &input.framework_version,
+                ),
+            })
+            .into());
+        }
+        // "The identifier of the parent control group": a leaf control hangs off a group, so an
+        // update that MOVES it names the group it moves into, and one the framework version
+        // holds no group under is that group's not-found rather than a control hanging off
+        // nothing.
+        if let Some(parent_control_id) = input.parent_control_id.as_ref() {
+            if !framework.control_groups.contains_key(parent_control_id) {
+                return Err(UpdateControlErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::named_control_group_not_found_message(
+                            parent_control_id,
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+        // The `controlId` is the control's identity within its framework version, so it SELECTS
+        // the record to rewrite rather than being rewritten by this call: an identifier the
+        // version holds no leaf control under names nothing to update.
+        let control = framework.control_mut(&input.control_id).ok_or_else(|| {
+            UpdateControlErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::control_not_found_message(
+                    &input.framework,
+                    &input.control_id,
+                ),
+            })
+        })?;
+
+        // "Supplying at least one intent makes the control eligible for automated scanning", so
+        // asking an assessment to SCAN leaves nothing to evaluate unless the control is
+        // classified by an intent once this update has been applied — the intents it supplies
+        // when it supplies any, the ones the control already carries otherwise.
+        let classification = match input.control_intents.as_ref() {
+            Some(supplied) => Some(supplied.clone()),
+            None => control.control_intents.clone(),
+        };
+        if crate::state::workflow_needs_a_control_intent(
+            input.workflow_type.as_ref(),
+            classification.as_ref(),
+        ) {
+            return Err(UpdateControlErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::workflow_without_a_control_intent_message(
+                        input.workflow_type.as_deref().unwrap_or_default(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // "Supply only the fields you want to change; the operation leaves omitted fields
+        // unchanged": each optional member the request carries is applied to the stored record on
+        // its own, so one call may rewrite one member, several or none, and a member the request
+        // says nothing about keeps the value the control already carries.
+        if let Some(parent_control_id) = input.parent_control_id {
+            control.group_id = parent_control_id;
+        }
+        if let Some(title) = input.title {
+            control.title = title;
+        }
+        if let Some(description) = input.description {
+            control.description = Some(description);
+        }
+        // A supplied requirement list REPLACES the stored one in full rather than merging into
+        // it, so a requirement this update leaves out is no longer one of the control's.
+        if input.requirements.is_some() {
+            control.requirements = replacement_requirements;
+        }
+        if input.control_intents.is_some() {
+            control.control_intents = classification;
+        }
+        if let Some(workflow_type) = input.workflow_type {
+            control.workflow_type = workflow_type;
+        }
+        if let Some(display_order) = input.display_order {
+            control.display_order = Some(display_order);
+        }
+        // `Control$updatedAt` is when the control was last changed, so this call is what it now
+        // reports; the instant it was created at is left as the create wrote it.
+        control.updated_at = updated_at;
+
+        // `UpdateControlOutput` models no members
+        // (`smithy_query(query="operation",operation="UpdateControl")`), so what this update
+        // wrote is read back through `GetControl` — which reports this very record.
+        Ok(UpdateControlOutput {})
     }
 }

@@ -16,8 +16,9 @@
 //! What this suite adds to its siblings, and why it exists separately from them: the VALUE the
 //! pair must carry, over the table of addresses a request can arrive at and of ports a create
 //! can ask for, is pinned by `neptune_cluster_endpoint_serves_the_graph_api.rs`, and the member
-//! instance and the read-back by `neptune_graph_endpoint_is_dialable.rs` — both through the
-//! router in process. Neither can show the one thing this report is about: that a connection
+//! instance and the read-back by the crate that owns the control plane
+//! (`services/service-com-amazonaws-rds-amazonrdsv19/tests/all/api_plane_cluster_endpoint.rs`)
+//! — both through the router in process. Neither can show the one thing this report is about: that a connection
 //! to the published pair is ACCEPTED. So here the assembled emulator is served on a real
 //! ephemeral loopback port, the cluster is created through that socket, and the published pair
 //! is then connected to and spoken HTTP over — an exchange a client cannot even begin if

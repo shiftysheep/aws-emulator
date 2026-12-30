@@ -388,6 +388,38 @@ pub fn platform_endpoint_arn(
     )
 }
 
+/// How many slash-separated segments the relative portion of a platform ENDPOINT's ARN
+/// holds: `endpoint/<platform>/<application>/<id>`, the form
+/// [`platform_endpoint_arn`] builds and the
+/// `CreatePlatformEndpointResponse$EndpointArn` doc gives.
+pub const PLATFORM_ENDPOINT_ARN_SEGMENTS: usize = 4;
+
+/// The reason SNS refuses an endpoint ARN whose relative portion is not made of
+/// [`PLATFORM_ENDPOINT_ARN_SEGMENTS`] segments: the resource part of an ARN is read by
+/// counting its separators, and a portion with another number of them names no endpoint
+/// whatever its segments say. Entirely fixed text, with no part of the value in it.
+const WRONG_SLASH_COUNT_REASON: &str =
+    "Wrong number of slashes in relative portion of the ARN.";
+
+/// The message an `EndpointArn`-typed `member` holding `value` is refused with when the
+/// relative portion of that ARN is not an ENDPOINT's, or `None` when the segment count is an
+/// endpoint's.
+///
+/// An endpoint is addressed by `endpoint/<platform>/<application>/<id>`, one segment more
+/// than the `app/<platform>/<name>` of the application it belongs to, so a value with
+/// another segment count names no endpoint in any account: it is bad input, judged on the
+/// value before any record is looked up, rather than an endpoint that is merely absent here.
+///
+/// Only the segment COUNT is judged — that is the question the service's own sentence
+/// answers — so the value having an ARN's six fields is asked first
+/// ([`arn_shape_reason`]), and whether the endpoint the portion names exists is a lookup
+/// each operation reports in its own way.
+pub fn endpoint_arn_shape_refusal(member: &str, value: &str) -> Option<String> {
+    let resource = arn_resource_part(value)?;
+    (resource.split('/').count() != PLATFORM_ENDPOINT_ARN_SEGMENTS)
+        .then(|| format!("Invalid parameter: {member} Reason: {WRONG_SLASH_COUNT_REASON}"))
+}
+
 /// The attribute names SNS defines for a device endpoint, from the
 /// `GetEndpointAttributesResponse$Attributes` doc: "CustomUserData – arbitrary user
 /// data to associate with the endpoint … Enabled – flag that enables/disables delivery
@@ -438,21 +470,31 @@ pub fn is_endpoint_attribute(platform: &str, name: &str) -> bool {
 pub const ENDPOINT_RECORD: &str = "an endpoint";
 
 /// The most bytes of `CustomUserData` an endpoint may carry: "The data must be in UTF-8
-/// format and less than 2KB" (`CreatePlatformEndpointInput$CustomUserData` doc) — LESS
-/// than 2 KiB, so the most it holds is one byte under that.
-pub const MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES: usize = 2 * 1024 - 1;
+/// format and less than 2KB" (`CreatePlatformEndpointInput$CustomUserData` doc), the
+/// ceiling the service names in its own refusal of a longer value — 2048 bytes of UTF-8,
+/// INCLUSIVE, so a value of exactly that many bytes is stored and reads back and only one
+/// past it is refused.
+pub const MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES: usize = 2 * 1024;
 
 /// The refusal for user data that crosses [`MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES`], or
-/// `None` when an endpoint may carry it. Worded like this service's other
-/// size refusals: the member, the ceiling, and the size the request offered — never the
-/// data itself.
-pub fn custom_user_data_refusal(data: &str) -> Option<String> {
-    let held = data.len();
-    (held > MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES).then(|| {
-        format!(
-            "Invalid parameter: CustomUserData - at most \
-             {MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES} bytes: {held}"
-        )
+/// `None` when an endpoint may carry it.
+///
+/// The sentence is the service's own: the attribute whose value was measured, the ceiling
+/// and the encoding the bytes are counted in, with none of the data itself in it. The value
+/// is measured in UTF-8 BYTES rather than characters, which is what the sentence says it
+/// counts, so a value of non-ASCII characters is held to the same byte count as an ASCII
+/// one.
+///
+/// Reported under the member the value arrived in
+/// ([`AttributeMember::whole_sentence_refusal`]): a write carried in the `Attributes` MAP
+/// is told which member of the request holds the value at fault, while a registration that
+/// carried the data in its own member needs no such frame.
+pub fn custom_user_data_refusal(data: &str, member: AttributeMember) -> Option<String> {
+    (data.len() > MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES).then(|| {
+        member.whole_sentence_refusal(&format!(
+            "Invalid value for attribute: {ENDPOINT_CUSTOM_USER_DATA_ATTRIBUTE}: must be \
+             at most {MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES} bytes long in UTF-8 encoding"
+        ))
     })
 }
 

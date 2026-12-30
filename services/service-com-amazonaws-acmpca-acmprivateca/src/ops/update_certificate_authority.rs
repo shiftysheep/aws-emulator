@@ -246,7 +246,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::service::missing_member_refusal(member),
                 ));
             }
-            Some(crate::state::RevocationConfigurationFault::ConflictingMembers(rule)) => {
+            Some(crate::state::RevocationConfigurationFault::ConflictingMembers(rule))
+            | Some(crate::state::RevocationConfigurationFault::UnusableMember(rule)) => {
                 return Err(UpdateCertificateAuthorityError::validation(rule));
             }
             Some(crate::state::RevocationConfigurationFault::Unserviceable(reason)) => {

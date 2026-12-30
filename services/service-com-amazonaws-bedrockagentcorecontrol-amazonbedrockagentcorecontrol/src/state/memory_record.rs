@@ -292,6 +292,26 @@ impl MemoryRecord {
         self.removal_due_at.is_some()
     }
 
+    /// This memory as the call that CREATED it reports it: the status the create
+    /// ENTERED, and the same status for each strategy that create minted.
+    ///
+    /// The provisioning a create starts is complete when the call answers — the
+    /// recorded service's first read of a new memory reports it `ACTIVE`, with
+    /// the dependent writes served from then on — so the record the create wrote
+    /// owes the clock no later transition, and the status the create itself
+    /// answers with is the one entering created it: a caller is told what the
+    /// call started, and every read afterwards is told what the memory is.
+    pub fn created_memory(&self, now: SystemTime) -> Memory {
+        let mut memory = self.memory(now);
+        memory.status = self.transient_status.clone();
+        for strategy in memory.strategies.iter_mut().flatten() {
+            if self.creating_strategy_ids.contains(&strategy.strategy_id) {
+                strategy.status = Some(MEMORY_STRATEGY_STATUS_CREATING.to_string());
+            }
+        }
+        memory
+    }
+
     /// What the deletion of this memory reports: the id it was addressed by and
     /// the status it reports from now on.
     pub fn delete_output(&self, now: SystemTime) -> DeleteMemoryOutput {

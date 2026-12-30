@@ -235,11 +235,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.tag_keys.iter().map(String::as_str),
         )?;
 
-        let mut guard = state.lock();
-        // The one clock-driven write every connection operation makes first: it
-        // settles transitions that were already due at this instant, so a connection
-        // whose delete has completed is seen as `deleted` here.
-        guard.materialise_due_transitions(::std::time::Instant::now());
+        // The guard comes from the one accessor that settles the clock before handing
+        // it over, so a connection whose delete has completed is seen as `deleted` here.
+        let mut guard = crate::state::settled_store(&state, ::std::time::Instant::now());
 
         // The same resolution every ARN-ADDRESSED operation here uses, through the one
         // channel that classifies its absent case

@@ -50,9 +50,9 @@
 //! differently either.
 //!
 //! The same rule read the other way round is what this service PUBLISHES in that directory,
-//! from both ends of a resource's life — and both ends read the one refusal
-//! ([`unresolved_tagging_refusal`]), mapped onto the directory's vocabulary in one place
-//! ([`published_withdrawal`]):
+//! in the three directions that directory's owner-side protocol has — and all three read the
+//! one refusal ([`unresolved_tagging_refusal`]), mapped onto the directory's vocabulary in one
+//! place ([`published_withdrawal`]):
 //!
 //! * the service states, as it is MOUNTED, which resource KINDS it mints at all
 //!   ([`publish_owned_resource_kinds`]) — a fact about the service rather than about what a
@@ -66,10 +66,11 @@
 //! * a DELETE withdraws the one ARN it has just stopped holding, with the class, the `Code`
 //!   and the wording a tagging call naming it earns here ([`withdrawal_for`]).
 //!
-//! Both read the class and the `Code` from the crate's single statement of that decision
-//! ([`super::unresolved_arn::classify_unresolved_arn`], which every operation addressed by
-//! an ARN of this service reads too) and supply only the sentence a tagging call words an
-//! absent resource with. So no direction states a class, a code or a sentence of its
+//! All three read the class and the `Code` from the crate's single statement of that decision
+//! ([`super::unresolved_arn::classify_unresolved_arn`], which every operation addressed by an
+//! ARN of this service reads too, and whose own doc names these three directions as readers of
+//! it) and supply only the sentence a tagging call words an absent resource with. So no
+//! direction states a class, a code or a sentence of its
 //! own: the refusal a sibling serves for one of this service's ARNs is the refusal
 //! this service serves for it, and the refusal a tagging call earns for an unresolvable ARN
 //! is the one a describe, an update or a delete earns for it — `Code` included, which is the
@@ -234,30 +235,29 @@ pub fn write_tags(
 ///
 /// The class, the `Code` and the sentence are the ones the own-store half of
 /// [`tagging_arn_refusal`] answers that very ARN with when nothing here ever held it, read
-/// through the crate's one statement of that rule
-/// ([`super::unresolved_arn::classify_unresolved_arn`]) exactly as [`withdrawal_for`] reads it
-/// for a delete — so what a sibling serves off the published record and what this service
-/// serves out of its own store are one value, down to the `Code` a client branches on.
+/// through this module's one statement of that refusal ([`unresolved_tagging_refusal`], which
+/// reads the class and the `Code` from the crate's one statement of the rule) exactly as
+/// [`withdrawal_for`] reads it for a delete — so what a sibling serves off the published record
+/// and what this service serves out of its own store are one value, down to the `Code` a client
+/// branches on.
 ///
 /// The ARNs whose `AppInstance` this service DELETED earn the permanent refusal instead, and
 /// those are the ARNs each delete WITHDRAWS one by one ([`withdrawal_for`]): a publication is
 /// read without this store, so it answers the one case it can — an ARN of this service's own
 /// kinds that nothing here ever held.
 pub fn absent_resource_refusal(resource_arn: &str) -> Withdrawal {
-    published_withdrawal(
-        classify_unresolved_arn(UnresolvedArn::NeverExisted, || {
-            absent_resource_message(resource_arn)
-        })
-        .into(),
-    )
+    published_withdrawal(unresolved_tagging_refusal(
+        UnresolvedArn::NeverExisted,
+        resource_arn,
+    ))
 }
 
 /// One refusal of this service, as the family's shared directory records it: the CLASS it
 /// belongs to, with the `Code` and the sentence carried through unchanged.
 ///
-/// One function because both halves of the owner-side protocol publish the same refusals —
-/// the create's publication of a kind ([`absent_resource_refusal`]) and the delete's
-/// withdrawal of one ARN ([`withdrawal_for`]) — so neither can map a class its own way.
+/// One function because every direction of the owner-side protocol publishes the same refusals
+/// — the mount's and the create's publication of a kind ([`absent_resource_refusal`]) and the
+/// delete's withdrawal of one ARN ([`withdrawal_for`]) — so none can map a class its own way.
 fn published_withdrawal(refusal: TaggingArnRefusal) -> Withdrawal {
     match refusal {
         TaggingArnRefusal::BadRequest { code, message } => {
@@ -417,9 +417,11 @@ pub enum TaggingArnRefusal {
 
 /// The sentence a refusal of an ARN this service holds no resource for carries.
 ///
-/// One function because it is answered twice: to the caller of a tagging call this service
-/// serves ([`tagging_arn_refusal`]), and to the shared directory when a delete withdraws the
-/// ARN ([`withdrawal_for`]). It names no resource KIND because this service serves the
+/// One function because it is answered by every reader of this rule: the caller of a tagging
+/// call this service serves ([`tagging_arn_refusal`]), and the family's shared directory in
+/// each direction this service publishes the refusal in — the kinds it states as it is MOUNTED
+/// and from each CREATE ([`absent_resource_refusal`]) and the ARN a DELETE withdraws
+/// ([`withdrawal_for`]). It names no resource KIND because this service serves the
 /// family's tagging routes for every member's resource, so the kind behind an ARN a tagging
 /// call names is not this service's to state.
 fn absent_resource_message(resource_arn: &str) -> String {
@@ -452,10 +454,12 @@ impl From<UnresolvedDecision> for TaggingArnRefusal {
 /// ([`super::unresolved_arn::classify_unresolved_arn`]), which every operation addressed by
 /// an ARN of this service reads too, and supplies only the sentence a tagging call words an
 /// absent resource with; it states no class and no code of its own. Read in both directions:
-/// forwards by the own-store half of [`tagging_arn_refusal`], and backwards by
-/// [`withdrawal_for`], which publishes this very refusal for an ARN a delete has just
-/// released, so the refusal served off the published record and the refusal served out of
-/// this store are one value, down to the `Code` a client branches on.
+/// forwards by the own-store half of [`tagging_arn_refusal`], and backwards by every direction
+/// of the owner-side publication — [`withdrawal_for`] for the one ARN a delete has just
+/// released, and [`absent_resource_refusal`] for the absent ARNs of the kinds this service
+/// states as it is MOUNTED and from each CREATE — so the refusal served off the published
+/// record and the refusal served out of this store are one value, down to the `Code` a client
+/// branches on.
 fn unresolved_tagging_refusal(
     unresolved: UnresolvedArn,
     resource_arn: &str,
@@ -798,6 +802,279 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod published_refusal_tests {
+    //! The ONE verdict every reader of the crate's unresolved-ARN rule answers an ARN of this
+    //! service with on the tagging side.
+    //!
+    //! The RULE pinned here: for an ARN this service holds no live resource under, the refusal
+    //! it PUBLISHES in the family's shared directory — in each of the three directions that
+    //! directory's owner-side protocol has: the kinds it states as it is MOUNTED, the resource
+    //! each CREATE publishes as a live one of its kind, and the ARN each DELETE withdraws — is
+    //! the very refusal its own three tagging routes serve out of its store: the class the
+    //! shared directory keys on, the `Code` a client branches on and the sentence, all read
+    //! from the crate's single statement of that decision
+    //! ([`super::super::unresolved_arn::classify_unresolved_arn`]). The two directions that
+    //! speak for a whole KIND are read without this store, so they answer the one case they
+    //! can — an ARN nothing here ever held — and the ARNs whose `AppInstance` this service
+    //! deleted carry the permanent refusal through the withdrawal each delete records.
+    //!
+    //! The rows span what the rule generalises over: which of this service's three kinds the
+    //! ARN names (the `AppInstance` and the `AppInstanceUser` and `AppInstanceBot` under it),
+    //! how it fails to name a live resource (an id nothing ever minted, a kind segment carrying
+    //! no id) and WHY it resolves to nothing (nothing here ever held it, or the `AppInstance`
+    //! it hangs off has been deleted).
+
+    use std::collections::BTreeMap;
+    use std::time::SystemTime;
+
+    use super::*;
+    use crate::state::{
+        AppInstanceRecord, FORBIDDEN_CODE, FORBIDDEN_REQUEST_MESSAGE, NOT_FOUND_CODE,
+    };
+
+    /// The `AppInstance` this store holds, whose absent children a row names.
+    const LIVE_INSTANCE: &str =
+        "arn:aws:chime:us-east-1:000000000000:app-instance/11111111-1111-1111-1111-111111111111";
+
+    /// The `AppInstance` this store has DELETED, whose own ARN and whose children earn the
+    /// permanent refusal out of this store.
+    const DELETED_INSTANCE: &str =
+        "arn:aws:chime:us-east-1:000000000000:app-instance/22222222-2222-2222-2222-222222222222";
+
+    /// A bare `AppInstance` record: this rule reads nothing off an instance but whether it is
+    /// gone.
+    fn app_instance_record(arn: &str) -> AppInstanceRecord {
+        AppInstanceRecord {
+            arn: arn.to_string(),
+            name: "pinned".to_string(),
+            metadata: None,
+            created_timestamp: SystemTime::UNIX_EPOCH,
+            last_updated_timestamp: None,
+            users: BTreeMap::new(),
+            bots: BTreeMap::new(),
+            retention_settings: None,
+            retention_deletion_initiated_at: None,
+        }
+    }
+
+    /// A store holding one live `AppInstance` and remembering one it deleted, so a row can name
+    /// an ARN of either reason.
+    fn store() -> ComAmazonawsChimesdkidentityChimeidentityserviceState {
+        let mut store = ComAmazonawsChimesdkidentityChimeidentityserviceState::default();
+        store.app_instances.insert(
+            DELETED_INSTANCE.to_string(),
+            app_instance_record(DELETED_INSTANCE),
+        );
+        assert!(
+            store.remove_app_instance(DELETED_INSTANCE).is_some(),
+            "the store has to have deleted the instance whose ARNs the deleted rows name"
+        );
+        store
+            .app_instances
+            .insert(LIVE_INSTANCE.to_string(), app_instance_record(LIVE_INSTANCE));
+        store
+    }
+
+    /// One row: an ARN this store holds no live resource under, why it holds none, and an ARN
+    /// of the SAME resource kind that a create of this service mints — which is what lets the
+    /// row read the create's publication of that kind on its own.
+    struct Row {
+        case: &'static str,
+        arn: String,
+        live_of_kind: String,
+        unresolved: UnresolvedArn,
+    }
+
+    /// The refusal this service owes a tagging call naming `arn`, stated from the crate's own
+    /// constants and the one sentence a tagging call words an absent resource with rather than
+    /// read back off the code under test.
+    fn owed_refusal(arn: &str, unresolved: UnresolvedArn) -> TaggingArnRefusal {
+        match unresolved {
+            UnresolvedArn::NeverExisted => TaggingArnRefusal::BadRequest {
+                code: NOT_FOUND_CODE.to_string(),
+                message: format!("resource {arn} does not exist"),
+            },
+            UnresolvedArn::DeletedAppInstance => TaggingArnRefusal::Forbidden {
+                code: FORBIDDEN_CODE.to_string(),
+                message: FORBIDDEN_REQUEST_MESSAGE.to_string(),
+            },
+        }
+    }
+
+    /// The same refusal as the family's shared directory records it, which is what a SIBLING
+    /// serving a tagging call for that ARN reads.
+    fn owed_record(arn: &str, unresolved: UnresolvedArn) -> Withdrawal {
+        match owed_refusal(arn, unresolved) {
+            TaggingArnRefusal::BadRequest { code, message } => {
+                Withdrawal::new(WithdrawnClass::InvalidRequest, code, message)
+            }
+            TaggingArnRefusal::Forbidden { code, message } => {
+                Withdrawal::new(WithdrawnClass::Forbidden, code, message)
+            }
+            TaggingArnRefusal::NotFound { code, message } => {
+                Withdrawal::new(WithdrawnClass::NotFound, code, message)
+            }
+        }
+    }
+
+    /// A directory of the family's shared kind, with nothing published in it yet.
+    fn directory() -> ::engine::ServiceState<ChimeTagDirectory> {
+        ::engine::InMemoryEngine::new().state::<ChimeTagDirectory>()
+    }
+
+    /// RULE: the refusal this service publishes for an unresolvable ARN of its own — from the
+    /// MOUNT, from a CREATE and from a DELETE — is the refusal its three tagging routes serve
+    /// for that ARN out of its store, down to the `Code` a client branches on.
+    #[test]
+    fn every_direction_publishes_the_refusal_this_services_routes_serve() {
+        let store = store();
+        let rows = [
+            Row {
+                case: "an app instance id nothing ever minted",
+                arn: "arn:aws:chime:us-east-1:000000000000:app-instance/\
+                      33333333-3333-3333-3333-333333333333"
+                    .to_string(),
+                live_of_kind: LIVE_INSTANCE.to_string(),
+                unresolved: UnresolvedArn::NeverExisted,
+            },
+            Row {
+                case: "the app-instance type with no id segment at all",
+                arn: "arn:aws:chime:us-east-1:000000000000:app-instance".to_string(),
+                live_of_kind: LIVE_INSTANCE.to_string(),
+                unresolved: UnresolvedArn::NeverExisted,
+            },
+            Row {
+                case: "an AppInstanceUser of the live instance that nothing minted",
+                arn: format!("{LIVE_INSTANCE}/user/alice"),
+                live_of_kind: format!("{LIVE_INSTANCE}/user/held"),
+                unresolved: UnresolvedArn::NeverExisted,
+            },
+            Row {
+                case: "the user segment of the live instance with no id",
+                arn: format!("{LIVE_INSTANCE}/user"),
+                live_of_kind: format!("{LIVE_INSTANCE}/user/held"),
+                unresolved: UnresolvedArn::NeverExisted,
+            },
+            Row {
+                case: "an AppInstanceBot of the live instance that nothing minted",
+                arn: format!("{LIVE_INSTANCE}/bot/44444444-4444-4444-4444-444444444444"),
+                live_of_kind: format!("{LIVE_INSTANCE}/bot/55555555-5555-5555-5555-555555555555"),
+                unresolved: UnresolvedArn::NeverExisted,
+            },
+            Row {
+                case: "the deleted AppInstance's own ARN",
+                arn: DELETED_INSTANCE.to_string(),
+                live_of_kind: LIVE_INSTANCE.to_string(),
+                unresolved: UnresolvedArn::DeletedAppInstance,
+            },
+            Row {
+                case: "an AppInstanceUser the delete cascaded away",
+                arn: format!("{DELETED_INSTANCE}/user/alice"),
+                live_of_kind: format!("{LIVE_INSTANCE}/user/held"),
+                unresolved: UnresolvedArn::DeletedAppInstance,
+            },
+            Row {
+                case: "an AppInstanceBot the delete cascaded away",
+                arn: format!("{DELETED_INSTANCE}/bot/44444444-4444-4444-4444-444444444444"),
+                live_of_kind: format!("{LIVE_INSTANCE}/bot/55555555-5555-5555-5555-555555555555"),
+                unresolved: UnresolvedArn::DeletedAppInstance,
+            },
+        ];
+
+        for row in &rows {
+            let Row {
+                case,
+                arn,
+                live_of_kind,
+                unresolved,
+            } = row;
+
+            // The store's own verdict is the reason a row expects what it expects, so it is
+            // checked first: the ARN names no live resource of this service, for this reason.
+            let held = store.unresolved_arn(arn);
+            assert_eq!(
+                held, *unresolved,
+                "case {case:?}: expected this store to hold no resource under {arn:?} for the \
+                 row's reason, got {held:?}"
+            );
+
+            // What this service's three tagging routes answer for the ARN out of its own store.
+            let served = {
+                let directory = directory();
+                let guard = directory.lock();
+                tagging_arn_refusal(&store, &guard, arn)
+            };
+            assert_eq!(
+                served,
+                Some(owed_refusal(arn, *unresolved)),
+                "case {case:?}: expected this service's own routes to refuse {arn:?} with the \
+                 one rule's class, code and sentence, got {served:?}"
+            );
+
+            // The MOUNT's publication, in a directory no create has written in: the kinds this
+            // service mints, each carrying the refusal it serves for an absent ARN of that kind.
+            let mounted_directory = directory();
+            publish_owned_resource_kinds(&mounted_directory);
+            let mounted = mounted_directory.lock().withdrawn_refusal(arn);
+            assert_eq!(
+                mounted,
+                Some(owed_record(arn, UnresolvedArn::NeverExisted)),
+                "case {case:?}: expected the mount's publication to answer {arn:?} with this \
+                 service's own refusal for an ARN of that kind it holds nothing under, got \
+                 {mounted:?}"
+            );
+
+            // The CREATE's publication, in a directory nothing was mounted in, so what answers
+            // the absent ARN is the create's own statement of its kind.
+            let created_directory = directory();
+            publish_created_resource(&created_directory, live_of_kind, Vec::new(), || {
+                panic!("case {case:?}: a publication carrying no tags cannot be refused")
+            })
+            .unwrap_or_else(|refusal| {
+                panic!("case {case:?}: expected the publication to stand, got {refusal:?}")
+            });
+            let created = created_directory.lock().withdrawn_refusal(arn);
+            assert_eq!(
+                created,
+                Some(owed_record(arn, UnresolvedArn::NeverExisted)),
+                "case {case:?}: expected the create's publication to answer {arn:?} with this \
+                 service's own refusal for an ARN of that kind it holds nothing under, got \
+                 {created:?}"
+            );
+            assert_eq!(
+                created, mounted,
+                "case {case:?}: expected the create's publication and the mount's to answer \
+                 {arn:?} with one value, got {created:?} and {mounted:?}"
+            );
+            // And a publication refuses the absent ARNs of its kind, never the live resource it
+            // was made for.
+            let live = created_directory.lock().withdrawn_refusal(live_of_kind);
+            assert_eq!(
+                live, None,
+                "case {case:?}: expected the live resource of the published kind to be served, \
+                 got {live:?}"
+            );
+
+            // The DELETE's withdrawal, which is read WITH this store and so carries the reason
+            // the two publications above cannot know: the permanent refusal for an ARN whose
+            // `AppInstance` this service deleted.
+            let deleted_directory = directory();
+            publish_owned_resource_kinds(&deleted_directory);
+            deleted_directory
+                .lock()
+                .withdraw(arn, withdrawal_for(&store, arn));
+            let withdrawn = deleted_directory.lock().withdrawn_refusal(arn);
+            assert_eq!(
+                withdrawn,
+                Some(owed_record(arn, *unresolved)),
+                "case {case:?}: expected the delete's withdrawal of {arn:?} to carry the verdict \
+                 this service's own routes serve for it, got {withdrawn:?}"
+            );
         }
     }
 }

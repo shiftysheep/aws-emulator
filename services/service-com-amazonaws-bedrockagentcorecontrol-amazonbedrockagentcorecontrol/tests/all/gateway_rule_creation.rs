@@ -575,7 +575,9 @@ async fn a_second_create_adds_beside_the_first() {
 
 /// A replayed request carrying the same `clientToken` answers with the rule that token
 /// first created, rather than creating a second one — "If this token matches a previous
-/// request, the service ignores the request, but doesn't return an error."
+/// request, the service ignores the request, but doesn't return an error." The same token
+/// presented with other parameters, or to another gateway, asks for a rule this service
+/// never created under it, which is the modelled conflict.
 #[tokio::test]
 async fn a_replayed_client_token_creates_one_rule() {
     let router = router();
@@ -597,13 +599,8 @@ async fn a_replayed_client_token_creates_one_rule() {
         first.status, first.body
     );
 
-    // The replay differs in every member a second create would store, so an answer
-    // carrying the FIRST submission's values can only come from the stored rule.
-    let mut replayed = body.clone();
-    replayed["priority"] = json!(900);
-    replayed["description"] = json!("the replayed submission");
-    replayed["actions"] = json!([static_route("ordersNext")]);
-    let second = create_rule(&router, &gateway_id, &replayed).await;
+    // The very same request again IS the replay: it answers with the stored rule.
+    let second = create_rule(&router, &gateway_id, &body).await;
     assert_eq!(
         second.status, 202,
         "a replayed clientToken is not an error, got {} ({})",
@@ -618,6 +615,20 @@ async fn a_replayed_client_token_creates_one_rule() {
         );
     }
 
+    // The same token with other parameters is another request under one token.
+    let mut changed = body.clone();
+    changed["priority"] = json!(900);
+    changed["description"] = json!("the replayed submission");
+    changed["actions"] = json!([static_route("ordersNext")]);
+    let refused = create_rule(&router, &gateway_id, &changed).await;
+    assert_eq!(
+        (refused.status, error_code(&refused.body).as_str()),
+        (409, "ConflictException"),
+        "a token already served for another request is refused, got {} ({})",
+        refused.status,
+        refused.body
+    );
+
     let stored = get_rule(&router, &gateway_id, &text(&first.body, "ruleId")).await;
     assert_eq!(
         stored.body.get("actions"),
@@ -626,38 +637,16 @@ async fn a_replayed_client_token_creates_one_rule() {
         stored.body
     );
 
-    // A replay is a replay only on the gateway the first request addressed: the same
-    // token presented to ANOTHER gateway creates that gateway's own rule, rather than
-    // reporting a rule the addressed gateway does not hold.
+    // Presented to ANOTHER gateway the token is another request too, so it is refused
+    // there as well and that gateway gains no rule.
     let other_gateway_id = gateway(&router, "createruleotherreplay").await;
-    let elsewhere = create_rule(&router, &other_gateway_id, &replayed).await;
+    let elsewhere = create_rule(&router, &other_gateway_id, &changed).await;
     assert_eq!(
-        elsewhere.status, 202,
-        "the same token on another gateway is served as a fresh create, got {} ({})",
-        elsewhere.status, elsewhere.body
-    );
-    assert_ne!(
-        text(&elsewhere.body, "ruleId"),
-        text(&first.body, "ruleId"),
-        "the rule created on the other gateway is its own, got {}",
+        (elsewhere.status, error_code(&elsewhere.body).as_str()),
+        (409, "ConflictException"),
+        "the same token on another gateway is refused, got {} ({})",
+        elsewhere.status,
         elsewhere.body
-    );
-    assert_eq!(
-        elsewhere.body.get("actions"),
-        replayed.get("actions"),
-        "the other gateway's rule holds what THAT request submitted, got {}",
-        elsewhere.body
-    );
-    let on_the_other = get_rule(
-        &router,
-        &other_gateway_id,
-        &text(&elsewhere.body, "ruleId"),
-    )
-    .await;
-    assert_eq!(
-        on_the_other.status, 200,
-        "the other gateway holds the rule it was told to create, got {} ({})",
-        on_the_other.status, on_the_other.body
     );
     let not_here = get_rule(&router, &other_gateway_id, &text(&first.body, "ruleId")).await;
     assert_eq!(

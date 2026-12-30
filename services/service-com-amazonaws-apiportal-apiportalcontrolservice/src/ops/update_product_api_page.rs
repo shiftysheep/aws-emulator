@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateProductApiPage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateProductApiPage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateProductApiPage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: changes only the members the request supplied on the stored API page,
+//! bumps `updatedAt` and reports the record that is left, so every later read answers it.
 //!
 //! ## Shape of an operation
 //!
@@ -107,13 +100,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-apiportal-apiportalcont
 // here — hence the `UpdateProductApiPageError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.apiportal#UpdateProductApiPage")]
+//
+// One shape this SERVICE models that this OPERATION does not list is widened in:
+//
+// * `InternalServerException` (500) — the modelled server fault for a state store this
+//   handler cannot reach, which must never be reported as a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.apiportal#UpdateProductApiPage",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UpdateProductApiPageErrorModeled {
     AccessDeniedException(AccessDeniedException),
     BadRequestException(BadRequestException),
     LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -167,18 +169,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateProductApiPage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateProductApiPageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateProductApiPage"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateProductApiPageErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        let not_found = |message: &str| {
+            UpdateProductApiPageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: message.to_string(),
+            })
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        store.settle(now);
+
+        // The path is resolved in order — the parent product, then the API page under it
+        // — so the refusal names the first of the two this store cannot resolve.
+        let page = store
+            .product_api_page(&input.product_id, &input.product_api_page_id)
+            .map_err(not_found)?;
+
+        // An update that asks for "the content generated from the Managed API" again is
+        // answered from the Managed API this page documents, so that record is read
+        // before the page is written.
+        let managed_api = store.managed_apis.get(&page.managed_api_id).cloned();
+
+        // "To enable it, the page's API URL must use HTTPS": the URL the update leaves on
+        // the page decides whether Try-It may be enabled, so the whole update is applied
+        // to a copy first and the stored page is replaced only once it is one the service
+        // would accept.
+        let mut updated = page.clone();
+        updated.apply_update(
+            managed_api.as_ref(),
+            input.display_content,
+            input.try_it_state,
+            now,
+        );
+        if updated.try_it_state == crate::state::TRY_IT_STATE_ENABLED && !updated.uses_https() {
+            return Err(UpdateProductApiPageErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: crate::state::TRY_IT_REQUIRES_HTTPS_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        let output = UpdateProductApiPageOutput {
+            product_api_page_id: updated.product_api_page_id.clone(),
+            product_api_page_arn: updated.product_api_page_arn.clone(),
+            api_id: updated.api_id.clone(),
+            display_content: updated.display_content(),
+            try_it_state: updated.try_it_state.clone(),
+            updated_at: updated.updated_at(),
+            status: updated.status.clone(),
+            status_exception: updated.status_exception.clone(),
+        };
+        match store.product_api_page_mut(&input.product_id, &input.product_api_page_id) {
+            Ok(stored) => *stored = updated,
+            // The page resolved under this same lock a few lines above, so a store that no
+            // longer holds it is a fault of the store and never a client error.
+            Err(_) => {
+                return Err(UpdateProductApiPageErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "The service encountered an internal error. Try the request again."
+                            .to_string(),
+                    },
+                )
+                .into())
+            }
+        }
+        Ok(output)
     }
 }

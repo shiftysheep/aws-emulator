@@ -12,11 +12,13 @@
 //! wire this emulator does not speak keeps the DNS-form endpoint it has always reported
 //! and gets no listener: a port that answered nothing would be worse than a name.
 //!
-//! The listener is PLAINTEXT on byte 0 and upgrades in band, which is what both wires
-//! require: a PostgreSQL client sends `SSLRequest` in the clear and expects the server to
-//! answer before any TLS, and a MySQL client reads the server's greeting in the clear and
-//! only then sets `CLIENT_SSL`. The handshake itself is run by the core's own
-//! [`::emulator_server::TlsUpgrader`], so this crate configures no TLS.
+//! The listener is PLAINTEXT on byte 0 and upgrades in band, which is what every wire here
+//! requires: a PostgreSQL client sends `SSLRequest` in the clear and expects the server to
+//! answer before any TLS, a MySQL client reads the server's greeting in the clear and
+//! only then sets `CLIENT_SSL`, and a SQL Server client negotiates encryption in its
+//! `PRELOGIN` exchange and then runs the handshake inside the protocol's own packets. The
+//! handshake itself is run by the core's own [`::emulator_server::TlsUpgrader`], so this
+//! crate configures no TLS.
 //!
 //! What each part owns:
 //!
@@ -63,7 +65,7 @@
 //!   messages its `RAISE` statements produce;
 //! * [`log_export`] — the lines the engine writes to its own log, and the CloudWatch Logs
 //!   group a resource with `EnableCloudwatchLogsExports` streams them to;
-//! * [`pg_wire`] and [`mysql_wire`] — the server half of each protocol.
+//! * [`pg_wire`], [`mysql_wire`] and [`tds_wire`] — the server half of each protocol.
 //!
 //! The endpoint is the RESOURCE: dropping the stored [`DbEngineEndpoint`] closes the port
 //! and severs every session on it, which is what a delete does. A stop or a reboot keeps
@@ -184,6 +186,9 @@ pub mod sql_engine;
 pub mod statement_shape;
 // The statement line an engine writes to its own log when its statement logging is on.
 pub mod statement_log;
+/// The server half of the Tabular Data Stream protocol, which is what the SQL Server engines
+/// publish.
+pub mod tds_wire;
 pub mod tls_probe;
 pub mod wire_session;
 
@@ -229,6 +234,8 @@ pub enum EngineWire {
     Postgres,
     /// The MySQL client/server protocol, version 10 (which MariaDB speaks too).
     MySql,
+    /// The Tabular Data Stream protocol Microsoft SQL Server speaks, version 7.4.
+    Tds,
 }
 
 /// The wire the engine `engine` speaks, or `None` for an engine this emulator serves no
@@ -236,8 +243,9 @@ pub enum EngineWire {
 ///
 /// The engines here are the ones whose DB INSTANCE endpoint is the engine's own endpoint:
 /// Amazon RDS for PostgreSQL, for MySQL and for MariaDB — MariaDB speaking the MySQL
-/// protocol. The Oracle, SQL Server and Db2 engines speak neither protocol, and this
-/// emulator runs no engine for them.
+/// protocol — and for SQL Server, whose editions all speak the one Tabular Data Stream
+/// protocol. The Oracle and Db2 engines speak none of them, and this emulator runs no engine
+/// for them.
 ///
 /// An AURORA DB instance is deliberately not here: it runs no engine of its own, so its
 /// endpoint is a second address onto its DB CLUSTER's volume, opened with the cluster's wire
@@ -248,6 +256,13 @@ pub fn engine_wire(engine: &str) -> Option<EngineWire> {
     match engine.to_ascii_lowercase().as_str() {
         "postgres" => Some(EngineWire::Postgres),
         "mysql" | "mariadb" => Some(EngineWire::MySql),
+        // Every edition of Amazon RDS for SQL Server runs the same database engine and so
+        // publishes the same wire; the edition decides what that engine licenses, not how a
+        // client talks to it (`crate::state::published_values::OPTION_GROUP_ENGINE_NAMES`
+        // carries the engine's own value list).
+        "sqlserver-ee" | "sqlserver-se" | "sqlserver-ex" | "sqlserver-web" => {
+            Some(EngineWire::Tds)
+        }
         _ => None,
     }
 }
@@ -293,11 +308,11 @@ pub(crate) fn postgres_forces_ssl_by_default(engine_version: &str) -> bool {
 }
 
 /// WHICH parameter decides that a session on `wire` must be encrypted: `rds.force_ssl` on
-/// PostgreSQL and `require_secure_transport` on MySQL and MariaDB.
+/// PostgreSQL and on SQL Server, and `require_secure_transport` on MySQL and MariaDB.
 #[must_use]
 pub(crate) fn secure_transport_parameter(wire: EngineWire) -> &'static str {
     match wire {
-        EngineWire::Postgres => "rds.force_ssl",
+        EngineWire::Postgres | EngineWire::Tds => "rds.force_ssl",
         EngineWire::MySql => "require_secure_transport",
     }
 }
@@ -313,6 +328,9 @@ pub(crate) fn secure_transport_parameter(wire: EngineWire) -> &'static str {
 ///   higher and 0 for the versions before it, so the resource's own major version decides
 ///   it where its group sets nothing.
 /// * MySQL and MariaDB: `require_secure_transport`, whose documented default is OFF.
+/// * SQL Server: `rds.force_ssl`, which Amazon RDS documents as off by default ("to require
+///   SSL for all connections, set the `rds.force_ssl` parameter to `true`"), so an instance
+///   whose group sets nothing admits a session the client chose not to encrypt.
 #[must_use]
 pub(crate) fn secure_transport_in_force(
     wire: EngineWire,
@@ -328,7 +346,7 @@ pub(crate) fn secure_transport_in_force(
             EngineWire::Postgres => {
                 postgres_forces_ssl_by_default(engine_version.unwrap_or_default())
             }
-            EngineWire::MySql => false,
+            EngineWire::MySql | EngineWire::Tds => false,
         },
     }
 }
@@ -919,6 +937,11 @@ pub async fn open_engine_endpoint<Eng: Send + Sync + 'static>(
         match wire {
             EngineWire::MySql => mysql_system_tables::start_system_schema(&database),
             EngineWire::Postgres => pg_server::start_server_database(&database),
+            // A SQL Server instance comes up with its SYSTEM DATABASES (`master` and the
+            // others), which are created where the record that names them is read
+            // ([`wire_session`]'s `facts_of`, the one place a resource's databases are
+            // seeded), and with no further object of this server's own.
+            EngineWire::Tds => {}
         }
     }
     let (generation, generation_rx) = watch::channel(0u64);
@@ -1065,6 +1088,22 @@ pub(crate) async fn open_wire_listener(
                 ))
                 .await
                 .map(|listener| {
+                    let plane =
+                        ::service_common::dialable_data_planes::served_in_process(served, None);
+                    (listener, plane)
+                })
+        }
+        EngineWire::Tds => {
+            let served = Arc::new(tds_wire::TdsWire::new(context));
+            listeners
+                .tcp_plaintext(::service_common::dialable_data_planes::SharedHandler(
+                    Arc::clone(&served),
+                ))
+                .await
+                .map(|listener| {
+                    // The wire negotiates its encryption in its own `PRELOGIN` exchange and
+                    // runs the handshake inside its own packets, so this plane too is handed
+                    // byte 0 at both ends and upgrades it itself.
                     let plane =
                         ::service_common::dialable_data_planes::served_in_process(served, None);
                     (listener, plane)

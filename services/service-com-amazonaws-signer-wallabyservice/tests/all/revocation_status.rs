@@ -1164,16 +1164,23 @@ async fn asking_for_the_revocation_status_changes_nothing() {
     );
 }
 
-/// The published band a `certificateHashes` entry falls inside, written out here
+/// The band a `certificateHashes` entry's size falls inside, written out here
 /// rather than imported so the bytes a client reads are pinned independently of
-/// the service's own constants: an entry IDENTIFIES a certificate by the subject
-/// certificate's TBS hash followed by its parent CA's, each in hex, so it is two
-/// hex digests end to end — 128 characters for a pair of SHA-256 digests, 256 for
-/// a pair of SHA-512.
+/// the service's own constants: an entry IDENTIFIES a certificate by a
+/// hexadecimal digest of the subject certificate's TBS bytes, optionally followed
+/// by its parent CA's, and the service states the band as the two numbers its
+/// refusal carries — "between 128 and 256 bits long".
 const HASH_MIN_LENGTH: usize = 128;
 
 /// The other end of that band (see [`HASH_MIN_LENGTH`]).
 const HASH_MAX_LENGTH: usize = 256;
+
+/// How many bits one hexadecimal character states — four, a hexadecimal digit
+/// naming one of sixteen values — which is what reads the band above as a count of
+/// characters: an entry of 32 to 64 characters states 128 to 256 BITS, and one of
+/// 128 to 256 characters states the same two numbers read as CHARACTERS. The
+/// service admits an entry inside either reading and refuses one outside both.
+const BITS_PER_HEX_CHARACTER: usize = 4;
 
 /// The most entries one `certificateHashes` carries.
 const HASH_COUNT_CAP: usize = 5;
@@ -1230,41 +1237,80 @@ fn profile_version_arn_of_length(total: usize) -> String {
     arn
 }
 
-/// RULE: a `certificateHashes` entry IDENTIFIES a certificate — the subject
-/// certificate's TBS hash followed by its parent CA's, each rendered in hex — so
-/// an entry that is not hexadecimal, or that carries fewer than 128 or more than
-/// 256 characters, identifies none and the read is refused for THAT entry; and
-/// one request asks about at most five entries.
+/// RULE: a `certificateHashes` entry IDENTIFIES a certificate — a hexadecimal
+/// digest of the subject certificate's TBS bytes, optionally followed by its
+/// parent CA's — so an entry that is not hexadecimal, or whose size falls outside
+/// the band the refusal states (128 to 256, inclusive, in EITHER unit those two
+/// numbers can name: bits, four to a hexadecimal character, so 32 to 64
+/// characters, or characters, so 128 to 256), identifies none and the read is
+/// refused for THAT entry; and one request asks about at most five entries.
 ///
 /// The rows differ along what the rule generalises over: the LENGTH of the entry
-/// (each published bound, one character inside it and one past it), WHICH
-/// character class puts the value outside the band, WHERE in a batch the
-/// offending entry sits, and HOW MANY entries the batch carries — the cap, one
-/// past it, and far past it.
+/// (each bound of each reading of the band, one character inside it and one past
+/// it, and a length between the two readings), WHICH character class puts the
+/// value outside the band, WHERE in a batch the offending entry sits, and HOW
+/// MANY entries the batch carries — the cap, one past it, and far past it.
 #[tokio::test]
 async fn a_certificate_hash_that_identifies_no_certificate_is_refused() {
     let router = emulator();
     let seeded = seed(&router, REGION, "Hash_Band_Profile", job_signing_platform(0)).await;
     let well_formed = certificate_hash("child", "root");
+    // The band read as bits: four of them to a hexadecimal character.
+    let bit_floor = HASH_MIN_LENGTH / BITS_PER_HEX_CHARACTER;
+    let bit_ceiling = HASH_MAX_LENGTH / BITS_PER_HEX_CHARACTER;
 
     // (case, the entries the request carries, the refusal — or None when the read
     // is answered)
     let mut rows: Vec<(String, Vec<String>, Option<String>)> = Vec::new();
     for (case, entry, refused) in [
         (
-            "one character short of the floor",
+            "one character short of the floor read as bits",
+            hex_of_length(bit_floor - 1),
+            true,
+        ),
+        (
+            "exactly on the floor read as bits",
+            hex_of_length(bit_floor),
+            false,
+        ),
+        (
+            "inside the band read as bits",
+            hex_of_length(bit_floor + 8),
+            false,
+        ),
+        (
+            "exactly on the ceiling read as bits",
+            hex_of_length(bit_ceiling),
+            false,
+        ),
+        (
+            "one character past the ceiling read as bits",
+            hex_of_length(bit_ceiling + 1),
+            true,
+        ),
+        (
+            "between the two readings of the band",
+            hex_of_length(96),
+            true,
+        ),
+        (
+            "one character short of the floor read as characters",
             hex_of_length(HASH_MIN_LENGTH - 1),
             true,
         ),
-        ("exactly on the floor", hex_of_length(HASH_MIN_LENGTH), false),
-        ("inside the band", hex_of_length(192), false),
         (
-            "exactly on the ceiling",
+            "exactly on the floor read as characters",
+            hex_of_length(HASH_MIN_LENGTH),
+            false,
+        ),
+        ("inside the band read as characters", hex_of_length(192), false),
+        (
+            "exactly on the ceiling read as characters",
             hex_of_length(HASH_MAX_LENGTH),
             false,
         ),
         (
-            "one character past the ceiling",
+            "one character past the ceiling read as characters",
             hex_of_length(HASH_MAX_LENGTH + 1),
             true,
         ),
@@ -1282,6 +1328,11 @@ async fn a_certificate_hash_that_identifies_no_certificate_is_refused() {
         // rows that ARE hexadecimal in the other case, which is admitted.
         ("a letter outside the hex alphabet", "g".repeat(192), true),
         (
+            "a letter outside the hex alphabet, the size of one digest",
+            "g".repeat(bit_ceiling),
+            true,
+        ),
+        (
             "a hyphen between two digests",
             format!("{}-{}", "a".repeat(95), "b".repeat(96)),
             true,
@@ -1292,6 +1343,11 @@ async fn a_certificate_hash_that_identifies_no_certificate_is_refused() {
             true,
         ),
         ("uppercase hex digits", "AB".repeat(96), false),
+        (
+            "uppercase hex digits, the size of one digest",
+            "AB".repeat(bit_ceiling / 2),
+            false,
+        ),
         ("mixed-case hex digits", "aF0".repeat(64), false),
     ] {
         let refusal = refused.then(|| hash_refusal(&entry));

@@ -10,6 +10,12 @@
 
 use super::*;
 
+/// The first identifier of a record that names a resource by a pair of them (the parent and
+/// the child, or the resource and its version): the resource the pair is addressed through.
+fn first_of_pair<V>(pair: &(String, V)) -> String {
+    pair.0.clone()
+}
+
 impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
     /// Mint an `agentRuntimeId` for `name` that no stored runtime holds:
     /// `name` + `-` + 10 alphanumerics, per `AgentRuntimeId`'s pattern
@@ -22,6 +28,60 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 return candidate;
             }
         }
+    }
+
+    /// The resource a `clientToken` already served for `operation` names \u2014 the one the
+    /// refusal of a LATER request under that token with other parameters names, so a client
+    /// catching the conflict reads which resource its token already stands for.
+    ///
+    /// One token's record belongs to the OPERATION it was presented to (every record of this
+    /// service is keyed `<operation>/<clientToken>`), and an operation writes to exactly one
+    /// of the records below, so at most one of these lookups answers and the order they are
+    /// tried in cannot change the answer. `None` for an operation that keeps no record of
+    /// what its token produced, and for a token no served call used.
+    ///
+    /// The planes are read HERE rather than noted a second time beside the request digest:
+    /// each one already holds what its token produced, and a second copy of that fact could
+    /// drift from it.
+    pub fn client_token_resource(&self, operation: &str, client_token: &str) -> Option<String> {
+        let key = token_key(operation, client_token);
+        None.or_else(|| self.idempotency.get(&key).map(|(id, _)| id.clone()))
+            .or_else(|| self.runtime_endpoint_idempotency.get(&key).map(first_of_pair))
+            .or_else(|| {
+                self.gateway_idempotency
+                    .get(&key)
+                    .map(|(gateway, child)| child.clone().unwrap_or_else(|| gateway.clone()))
+            })
+            .or_else(|| self.memory_idempotency.get(&key).cloned())
+            .or_else(|| self.harness_idempotency.get(&key).cloned())
+            .or_else(|| self.harness_endpoint_idempotency.get(&key).map(first_of_pair))
+            .or_else(|| self.registry_idempotency.get(&key).cloned())
+            .or_else(|| self.browser_idempotency.get(&key).cloned())
+            .or_else(|| self.browser_profile_idempotency.get(&key).cloned())
+            .or_else(|| self.code_interpreter_idempotency.get(&key).cloned())
+            .or_else(|| self.configuration_bundle_idempotency.get(&key).cloned())
+            .or_else(|| {
+                self.configuration_bundle_version_idempotency
+                    .get(&key)
+                    .map(|(_, version)| version.clone())
+            })
+            .or_else(|| self.dataset_idempotency.get(&key).cloned())
+            .or_else(|| self.dataset_version_idempotency.get(&key).map(first_of_pair))
+            .or_else(|| self.dataset_examples_idempotency.get(&key).map(|(id, _)| id.clone()))
+            .or_else(|| self.capacity_provider_idempotency.get(&key).cloned())
+            .or_else(|| self.payment_manager_idempotency.get(&key).cloned())
+            .or_else(|| {
+                self.policy_idempotency
+                    .get(&key)
+                    .map(|(engine, policy)| policy.clone().unwrap_or_else(|| engine.clone()))
+            })
+            .or_else(|| self.online_evaluation_config_idempotency.get(&key).cloned())
+            .or_else(|| self.evaluator_idempotency.get(&key).cloned())
+            .or_else(|| {
+                self.accepted_deletes
+                    .addressed(operation, client_token)
+                    .map(ToString::to_string)
+            })
     }
 
     /// The (runtime, version) a previous request to `operation` carrying this
@@ -172,11 +232,15 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         }
     }
 
-    /// Mint a `targetId` no target of `gateway_id` holds: 10 alphanumerics, per
-    /// `TargetId`'s pattern `^[0-9a-zA-Z]{10}$`, which \u2014 unlike a gateway id \u2014
-    /// carries no name.
+    /// Mint a `targetId` no target of `gateway_id` holds: 10 UPPER-CASE
+    /// alphanumerics, per `TargetId`'s pattern `^[0-9a-zA-Z]{10}$`, which \u2014
+    /// unlike a gateway id \u2014 carries no name.
+    ///
+    /// The pattern admits either case; the ids this service hands back are the
+    /// ones the service it emulates issues, which are upper case
+    /// ([`upper_suffix_for`]).
     pub fn mint_target_id(&mut self, gateway_id: &str, name: &str, at: SystemTime) -> String {
-        self.mint_gateway_child_id(gateway_id, name, at, suffix_for, |gateway, candidate| {
+        self.mint_gateway_child_id(gateway_id, name, at, upper_suffix_for, |gateway, candidate| {
             gateway.targets.contains_key(candidate)
         })
     }
@@ -851,14 +915,26 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
             .retain(|token| live.contains_key(token));
     }
 
-    /// Remove every browser profile whose accepted deletion the clock has made
-    /// due, and the name index entry and idempotency records naming it:
-    /// `DeleteBrowserProfile` reports the profile `DELETING`, and the record
-    /// itself goes when the span it owes passes, so a caller polling the profile
-    /// sees `DELETING` and then the modelled 404. The removal is owed by the
-    /// CLOCK — it was due at this instant whether or not anybody called — so
-    /// every operation that reads the profile store materialises it first, and
-    /// nothing ever sleeps for it.
+    /// Remove the browser profile `profile_id`, and with it the name index entry and the
+    /// idempotency records naming it: the name is free for another create, and no replay of
+    /// the create resurrects a profile that is gone.
+    ///
+    /// `DeleteBrowserProfile` reports the terminal `DELETED` and takes the profile away
+    /// inside the call, so the removal is this one place rather than a span the clock owes.
+    pub fn remove_browser_profile(&mut self, profile_id: &str) {
+        if let Some(record) = self.browser_profiles.remove(profile_id) {
+            self.browser_profile_names.remove(&record.name);
+            self.forget_browser_profile_client_tokens_for(&record.profile_id);
+        }
+    }
+
+    /// Remove every browser profile whose accepted deletion the clock has made due, through
+    /// the one removal above.
+    ///
+    /// THIS control plane's delete takes a profile away inside the call, so it arms no such
+    /// deletion; the sweep stays because the AgentCore DATA plane reads this store for a
+    /// profile on its way out, and because a removal owed by the clock must be materialised
+    /// by whatever reads the store next rather than slept for.
     pub fn expire_deleted_browser_profiles(&mut self, now: SystemTime) {
         let due: Vec<String> = self
             .browser_profiles
@@ -867,10 +943,7 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
             .map(|(id, _)| id.clone())
             .collect();
         for id in due {
-            if let Some(record) = self.browser_profiles.remove(&id) {
-                self.browser_profile_names.remove(&record.name);
-                self.forget_browser_profile_client_tokens_for(&record.profile_id);
-            }
+            self.remove_browser_profile(&id);
         }
     }
 

@@ -468,11 +468,12 @@ async fn an_alias_is_assigned_only_once_the_directory_is_serving() {
 }
 
 /// RULE: `DirectoryIds` is a FILTER over the directories this reporting call reports, and each
-/// id in it is resolved against the directories the account HOLDS — so an id it holds none
-/// under is an unresolved filter value the refusal names, in filter order, each once, whether
-/// its directory was deleted or no directory was ever minted under it.
+/// id in it is resolved against the ids the account WAS ISSUED — so an id whose directory it
+/// held and has since deleted narrows the page to the directories that are still there, while
+/// an id no directory was ever minted under is an unresolved filter value the refusal names, in
+/// filter order, each once.
 #[tokio::test]
-async fn an_id_the_account_holds_no_directory_under_is_the_unresolved_filter_value() {
+async fn an_id_the_account_was_never_issued_is_the_unresolved_filter_value() {
     let router = service();
     let case = "the deleted filter";
 
@@ -508,13 +509,35 @@ async fn an_id_the_account_holds_no_directory_under_is_the_unresolved_filter_val
     // digits so no row can pass by matching one value.
     let unknown = ["d-0000000000", "d-ffffffffff", "d-abcdef0123"];
 
-    // The served rows: every id in the filter names a directory the account HOLDS, so the page
-    // holds exactly those. Rows differ in count and repetition.
+    // The served rows: every id in the filter is one the account WAS issued, so the page holds
+    // exactly the directories of those it still holds — none, for an id whose directory was
+    // deleted. Rows differ in count, repetition, and where the deleted ids sit.
     let served: Vec<(&str, Vec<String>, Vec<String>)> = vec![
         ("the live id alone", vec![kept.clone()], vec![kept.clone()]),
         (
             "the live id the filter repeats",
             vec![kept.clone(), kept.clone()],
+            vec![kept.clone()],
+        ),
+        ("one deleted id", vec![deleted[0].clone()], Vec::new()),
+        (
+            "both deleted ids",
+            vec![deleted[0].clone(), deleted[1].clone()],
+            Vec::new(),
+        ),
+        (
+            "a deleted id the filter repeats",
+            vec![deleted[1].clone(), deleted[1].clone()],
+            Vec::new(),
+        ),
+        (
+            "a deleted id before a live one",
+            vec![deleted[0].clone(), kept.clone()],
+            vec![kept.clone()],
+        ),
+        (
+            "a live id between two deleted ones",
+            vec![deleted[0].clone(), kept.clone(), deleted[1].clone()],
             vec![kept.clone()],
         ),
     ];
@@ -542,36 +565,11 @@ async fn an_id_the_account_holds_no_directory_under_is_the_unresolved_filter_val
         );
     }
 
-    // The refused rows: every id the account holds NO directory under is named, in filter order
-    // and each once — a deleted one exactly as an unknown one. Rows differ in how many such ids
-    // they carry, in their order, in whether the filter repeats one, in whether the id's
-    // directory was deleted or never minted, and in whether a live id is mixed in.
+    // The refused rows: every id this account was NEVER issued is named, in filter order and
+    // each once — and only those, so an id whose directory was deleted is not among them. Rows
+    // differ in how many such ids they carry, in their order, in whether the filter repeats one,
+    // and in whether a deleted or a live id is mixed in.
     let refused_rows: Vec<(&str, Vec<String>, Vec<&str>)> = vec![
-        (
-            "one deleted id",
-            vec![deleted[0].clone()],
-            vec![deleted[0].as_str()],
-        ),
-        (
-            "both deleted ids",
-            vec![deleted[0].clone(), deleted[1].clone()],
-            vec![deleted[0].as_str(), deleted[1].as_str()],
-        ),
-        (
-            "a deleted id the filter repeats",
-            vec![deleted[1].clone(), deleted[1].clone()],
-            vec![deleted[1].as_str()],
-        ),
-        (
-            "a deleted id before a live one",
-            vec![deleted[0].clone(), kept.clone()],
-            vec![deleted[0].as_str()],
-        ),
-        (
-            "a live id between two deleted ones",
-            vec![deleted[0].clone(), kept.clone(), deleted[1].clone()],
-            vec![deleted[0].as_str(), deleted[1].as_str()],
-        ),
         (
             "one unknown id",
             vec![unknown[0].to_string()],
@@ -580,7 +578,7 @@ async fn an_id_the_account_holds_no_directory_under_is_the_unresolved_filter_val
         (
             "an unknown id after a deleted one",
             vec![deleted[0].clone(), unknown[1].to_string()],
-            vec![deleted[0].as_str(), unknown[1]],
+            vec![unknown[1]],
         ),
         (
             "two unknown ids around a deleted one",
@@ -589,7 +587,7 @@ async fn an_id_the_account_holds_no_directory_under_is_the_unresolved_filter_val
                 deleted[1].clone(),
                 unknown[0].to_string(),
             ],
-            vec![unknown[2], deleted[1].as_str(), unknown[0]],
+            vec![unknown[2], unknown[0]],
         ),
         (
             "an unknown id the filter repeats",
@@ -611,8 +609,8 @@ async fn an_id_the_account_holds_no_directory_under_is_the_unresolved_filter_val
         .await;
         assert_eq!(
             status, 400,
-            "case {row:?}: expected an id the account holds no directory under to be refused, \
-             got {status} with {parsed}"
+            "case {row:?}: expected an id the account was never issued to be refused, got \
+             {status} with {parsed}"
         );
         assert_eq!(
             parsed["__type"],

@@ -170,7 +170,18 @@ pub struct CreateProtectedResource {
     pub s3_bucket: Option<CreateS3BucketResource>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.guardduty#CreateS3BucketResource")]
+// `skip_validation = ["ObjectPrefixes"]` and `skip_validation = ["Status"]` below keep
+// the boundary walk off the two constrained members of the Malware Protection plan's
+// own shapes. The bounds themselves still hold and are applied by the plan handlers
+// (`crate::state::malware_protection_plan_body_rejection`), because this surface words
+// a body it will not take in a sentence of its own
+// (`crate::state::MALWARE_PROTECTION_PLAN_INVALID_BODY_MESSAGE`) and the boundary walk
+// can state only the service-wide ones. `skip_validation` drops only those members'
+// constraint traits, so every other member of these shapes is judged as before.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#CreateS3BucketResource",
+    skip_validation = ["ObjectPrefixes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateS3BucketResource {
     pub bucket_name: Option<String>,
@@ -183,7 +194,10 @@ pub struct MalwareProtectionPlanActions {
     pub tagging: Option<MalwareProtectionPlanTaggingAction>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.guardduty#MalwareProtectionPlanTaggingAction")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.guardduty#MalwareProtectionPlanTaggingAction",
+    skip_validation = ["Status"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct MalwareProtectionPlanTaggingAction {
     pub status: Option<String>,

@@ -29,7 +29,7 @@
 //! creator-moderator, the administrator that deleted it, an outsider reading a PUBLIC
 //! channel) and the operation that addresses the message.
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 // ONE bearer-aware harness and ONE percent-encoder per test binary: this suite drives
 // `channel_membership.rs`'s `Emulator`/`Reply` and `channel_messaging.rs`'s `@httpLabel`
@@ -414,16 +414,18 @@ async fn a_message_that_left_the_channel_is_refused_as_access_to_every_later_rea
 }
 
 /// RULE: the refusal an unservable `MessageId` owes is the same on every operation that
-/// addresses a message by id, including the ones whose model declares no
-/// `NotFoundException` at all, and reading one changes nothing a later caller sees.
+/// REPORTS a message by id or rewrites one, including the ones whose model declares no
+/// `NotFoundException` at all, and reading one changes nothing a later caller sees — while the
+/// DELETION of such an id is served rather than refused, because the state it asks for already
+/// holds.
 #[tokio::test]
 async fn every_operation_addressing_a_withdrawn_message_answers_the_same_refusal() {
     let emulator = emulator_with_administrator();
     let seeded = seed(&emulator, "withdrawn-ops", "UNRESTRICTED", "PUBLIC").await;
 
     // Each row addresses the message by `MessageId`; `GetChannelMessageStatus`,
-    // `UpdateChannelMessage`, `RedactChannelMessage` and `DeleteChannelMessage` declare no
-    // 404, and `GetChannelMessage`'s own 404 is not the answer this condition owes.
+    // `UpdateChannelMessage` and `RedactChannelMessage` declare no 404, and
+    // `GetChannelMessage`'s own 404 is not the answer this condition owes.
     let withdrawn: Vec<(&str, String)> = vec![
         (
             "a deleted STANDARD message",
@@ -467,13 +469,21 @@ async fn every_operation_addressing_a_withdrawn_message_answers_the_same_refusal
                     )
                     .await,
             ),
-            (
-                "DeleteChannelMessage, by the administrator, a second time",
-                delete_message(&emulator, ADMIN, &seeded.arn, message_id).await,
-            ),
         ] {
             assert_access_refusal(case, what, &reply);
         }
+        // The DELETION is the one address that is not a report: it asks for the channel to
+        // hold no message under the id, which already holds, so the administrator's repeat is
+        // answered with the modelled 204 and an empty body.
+        let deleted_again = delete_message(&emulator, ADMIN, &seeded.arn, message_id).await;
+        assert_eq!(
+            (deleted_again.status, &deleted_again.body),
+            (204, &Value::Null),
+            "case {case:?}: DeleteChannelMessage, by the administrator, a second time must \
+             answer 204 with an empty body, got {} {:?}",
+            deleted_again.status,
+            deleted_again.body
+        );
     }
 
     // Those refusals are reports, not writes: the message the channel still holds is read,

@@ -78,6 +78,11 @@ pub mod presigned_session;
 /// ([`studio_landing::StudioLandingRoute`]).
 pub mod studio_landing;
 
+/// Serves the addresses a rendered worker UI template hands a worker for the Amazon S3 objects
+/// its task references ([`task_object::TaskObjectRoute`]). The grant token such an address
+/// carries is the credential that route verifies for itself before it serves any object.
+pub mod task_object;
+
 /// What the routes that serve an ADDRESS this service published share: how such an address's
 /// path is read, and how one fetch of it is answered ([`published_address`]).
 mod published_address;
@@ -105,6 +110,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The route that serves the Studio landing address a domain publishes as its `Url`.
     /// Held for the same reason the presigned-session route is.
     studio_landing: studio_landing::StudioLandingRoute<Eng>,
+    /// The route that serves the addresses a rendered worker UI template hands a worker for
+    /// the objects its task references. Held for the same reason the routes above are.
+    task_object: task_object::TaskObjectRoute<Eng>,
     /// The wrapper every routable request is served through, so a constraint a list's
     /// ELEMENTS break is stated at the list member quoting the list the request sent, and a
     /// clause about a collection member quotes that collection; see
@@ -130,6 +138,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             presigned_session: presigned_session::PresignedSessionRoute::new(Arc::clone(&engine)),
             studio_landing: studio_landing::StudioLandingRoute::new(Arc::clone(&engine)),
+            task_object: task_object::TaskObjectRoute::new(Arc::clone(&engine)),
             stated_from_request: refusals_stated_from_request::StatedFromRequest,
             entry: crate::ServiceDefinition::new(engine),
         }
@@ -155,23 +164,37 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             .then_some(&self.studio_landing as &dyn ErasedOperation)
     }
 
+    /// The granted-object route, when it is what serves this request — the same one-place
+    /// decision the routes above are resolved through. Claiming is routing alone: the grant
+    /// token the address carries is verified by the route itself
+    /// (`task_object::TaskObjectRoute::serve`), which serves nothing without it.
+    fn task_object_route(&self, method: &str, uri: &str) -> Option<&dyn ErasedOperation> {
+        self.task_object
+            .claims(method, uri)
+            .then_some(&self.task_object as &dyn ErasedOperation)
+    }
+
     /// The route that serves a request addressed at one of the ADDRESSES this service
     /// published for a caller to follow, rather than at a modelled operation.
     ///
     /// Matching the method and the path is ROUTING and nothing else: it decides which route
     /// answers the fetch, never that the fetch may be answered. The CREDENTIAL such an
-    /// address carries is the grant token `CreatePresignedDomainUrl` minted into it, and
+    /// address carries is the grant token the operation that published it minted into it, and
     /// each route verifies that token for itself before it reads or writes anything of the
     /// resource — a fetch carrying no token, a token no grant of that resource holds, one
-    /// whose window the clock has closed, or one belonging to another domain is answered
-    /// `403` and nothing else (`presigned_session::PresignedSessionRoute::serve`,
-    /// `studio_landing::StudioLandingRoute::serve`). The framework cannot do it for them:
-    /// these addresses are fetched by a browser, which presents no SigV4 credential, so the
-    /// token in the URL is the only credential there is to check and the route that
+    /// whose window the clock has closed, or one belonging to another domain or another object
+    /// is answered `403` and nothing else (`presigned_session::PresignedSessionRoute::serve`,
+    /// `studio_landing::StudioLandingRoute::serve`, and
+    /// `task_object::TaskObjectRoute::serve`, which matches the token the rendered worker UI
+    /// template carried against the grant `RenderUiTemplate` recorded for that very object and
+    /// then authorizes the read AS the role that grant names). The framework cannot do it for
+    /// them: these addresses are fetched by a browser, which presents no SigV4 credential, so
+    /// the token in the URL is the only credential there is to check and the route that
     /// published it is the only layer that holds what to check it against.
     fn published_address_route(&self, method: &str, uri: &str) -> Option<&dyn ErasedOperation> {
         self.presigned_session_route(method, uri)
             .or_else(|| self.studio_landing_route(method, uri))
+            .or_else(|| self.task_object_route(method, uri))
     }
 }
 
@@ -203,13 +226,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // claimed by it alone — and a root-path request targeted at some other RPC peer
         // sharing the signing name is not claimed here either.
         // The ADDRESSES this service published for a caller to follow — a presigned URL, a
-        // Studio domain's landing `Url` — are claimed by their PATH: such an address is
+        // Studio domain's landing `Url`, the address a rendered worker UI template hands a
+        // worker for an object — are claimed by their PATH: such an address is
         // fetched by a browser, which presents no credential scope and names no route key,
-        // so nothing else would claim it (see [`presigned_session::PresignedSessionRoute`]
-        // and [`studio_landing::StudioLandingRoute`]). Claiming is routing alone: the grant
-        // token the address carries is the credential, and the route that published it
-        // verifies that token itself before answering anything (see
-        // [`Self::published_address_route`]).
+        // so nothing else would claim it (see [`presigned_session::PresignedSessionRoute`],
+        // [`studio_landing::StudioLandingRoute`] and [`task_object::TaskObjectRoute`]).
+        // Claiming is routing alone: the grant token the address carries is the credential,
+        // and the route that published it verifies that token itself before answering
+        // anything (see [`Self::published_address_route`]).
         if self
             .published_address_route(parts.method.as_str(), &parts.uri.to_string())
             .is_some()

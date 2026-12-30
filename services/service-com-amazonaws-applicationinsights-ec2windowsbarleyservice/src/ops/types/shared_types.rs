@@ -81,7 +81,45 @@ pub struct BadRequestException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.applicationinsights#ApplicationComponent")]
+/// One member schema of a hand-written structure of this service, at `index` in that
+/// structure's member list: the member's shape id, its shape type and its wire name,
+/// exactly as the vendored codegen emits them.
+const fn application_insights_member_schema(
+    shape_id: &'static str,
+    name: &'static str,
+    shape_type: ::aws_smithy_schema::ShapeType,
+    index: usize,
+) -> ::aws_smithy_schema::Schema {
+    ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(shape_id, "com.amazonaws.applicationinsights", name),
+        shape_type,
+        name,
+        index,
+    )
+}
+
+// `ApplicationComponent`'s schema and codec are written out by hand rather than derived
+// with `#[smithy_macros::smithy(shape = ...)]`.
+//
+// WHY: the wire a reported component is served on carries three members this on-disk
+// model does not declare at all — `MultiWorkload`, `ResourceARN` and `ResourceList`, the
+// members that say whether the component carries more than one workload and WHICH
+// resources it is made up of. The derive admits EXACTLY the model's member list (a Rust
+// field with no member behind it is a compile error), so a member the service really
+// reports but the model omits cannot be declared through it. The items below are the ones
+// the derive emits — one `M_<MEMBER>` member schema per member (index = that member's
+// position in the member list), a `SCHEMA` naming them in that order, the
+// `APPLICATION_COMPONENT_SCHEMA` static and the `SerializableStruct` /
+// `DeserializableStruct` pair — from a member list this file gives, so the extra members
+// can be appended to it.
+//
+// The model's own members keep the names, order and indices the model gives them
+// (`smithy_query(query="shape", shape="ApplicationComponent")`), and the unmodelled ones
+// are appended LAST, so a later model refresh that declares them only has to move them
+// into place and put the derive back. Each member schema carries the wire name as its
+// member name (no member of this shape declares a `@jsonName`) and no constraint trait:
+// the validating walk reads an operation's INPUT schema only, and this shape appears in
+// no operation input.
 #[derive(Debug, Clone, Default)]
 pub struct ApplicationComponent {
     pub component_name: Option<String>,
@@ -91,6 +129,213 @@ pub struct ApplicationComponent {
     pub tier: Option<String>,
     pub monitor: Option<bool>,
     pub detected_workload: Option<std::collections::HashMap<String, std::collections::HashMap<String, String>>>,
+    /// `MultiWorkload`: whether the component carries more than one workload.
+    pub multi_workload: Option<bool>,
+    /// `ResourceARN`: the ARN of the resource the component stands for.
+    pub resource_arn: Option<String>,
+    /// `ResourceList`: the resources the component is made up of, when it is made up
+    /// of more than one.
+    pub resource_list: Option<Vec<String>>,
+}
+
+impl ApplicationComponent {
+    pub const M_COMPONENT_NAME: ::aws_smithy_schema::Schema = application_insights_member_schema(
+        "com.amazonaws.applicationinsights#ApplicationComponent$ComponentName",
+        "ComponentName",
+        ::aws_smithy_schema::ShapeType::String,
+        0,
+    );
+    pub const M_COMPONENT_REMARKS: ::aws_smithy_schema::Schema = application_insights_member_schema(
+        "com.amazonaws.applicationinsights#ApplicationComponent$ComponentRemarks",
+        "ComponentRemarks",
+        ::aws_smithy_schema::ShapeType::String,
+        1,
+    );
+    pub const M_RESOURCE_TYPE: ::aws_smithy_schema::Schema = application_insights_member_schema(
+        "com.amazonaws.applicationinsights#ApplicationComponent$ResourceType",
+        "ResourceType",
+        ::aws_smithy_schema::ShapeType::String,
+        2,
+    );
+    // An enum member's shape type is `String`, as the vendored codegen maps it.
+    pub const M_OS_TYPE: ::aws_smithy_schema::Schema = application_insights_member_schema(
+        "com.amazonaws.applicationinsights#ApplicationComponent$OsType",
+        "OsType",
+        ::aws_smithy_schema::ShapeType::String,
+        3,
+    );
+    pub const M_TIER: ::aws_smithy_schema::Schema = application_insights_member_schema(
+        "com.amazonaws.applicationinsights#ApplicationComponent$Tier",
+        "Tier",
+        ::aws_smithy_schema::ShapeType::String,
+        4,
+    );
+    pub const M_MONITOR: ::aws_smithy_schema::Schema = application_insights_member_schema(
+        "com.amazonaws.applicationinsights#ApplicationComponent$Monitor",
+        "Monitor",
+        ::aws_smithy_schema::ShapeType::Boolean,
+        5,
+    );
+    pub const M_DETECTED_WORKLOAD: ::aws_smithy_schema::Schema =
+        application_insights_member_schema(
+            "com.amazonaws.applicationinsights#ApplicationComponent$DetectedWorkload",
+            "DetectedWorkload",
+            ::aws_smithy_schema::ShapeType::Map,
+            6,
+        );
+    /// The first member the model does not declare, appended after the modelled ones.
+    pub const M_MULTI_WORKLOAD: ::aws_smithy_schema::Schema = application_insights_member_schema(
+        "com.amazonaws.applicationinsights#ApplicationComponent$MultiWorkload",
+        "MultiWorkload",
+        ::aws_smithy_schema::ShapeType::Boolean,
+        7,
+    );
+    pub const M_RESOURCE_ARN: ::aws_smithy_schema::Schema = application_insights_member_schema(
+        "com.amazonaws.applicationinsights#ApplicationComponent$ResourceARN",
+        "ResourceARN",
+        ::aws_smithy_schema::ShapeType::String,
+        8,
+    );
+    pub const M_RESOURCE_LIST: ::aws_smithy_schema::Schema = application_insights_member_schema(
+        "com.amazonaws.applicationinsights#ApplicationComponent$ResourceList",
+        "ResourceList",
+        ::aws_smithy_schema::ShapeType::List,
+        9,
+    );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.applicationinsights#ApplicationComponent",
+            "com.amazonaws.applicationinsights",
+            "ApplicationComponent",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[
+            &Self::M_COMPONENT_NAME,
+            &Self::M_COMPONENT_REMARKS,
+            &Self::M_RESOURCE_TYPE,
+            &Self::M_OS_TYPE,
+            &Self::M_TIER,
+            &Self::M_MONITOR,
+            &Self::M_DETECTED_WORKLOAD,
+            &Self::M_MULTI_WORKLOAD,
+            &Self::M_RESOURCE_ARN,
+            &Self::M_RESOURCE_LIST,
+        ],
+    );
+}
+
+pub static APPLICATION_COMPONENT_SCHEMA: &::aws_smithy_schema::Schema =
+    &ApplicationComponent::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for ApplicationComponent {
+    fn serialize_members(
+        &self,
+        s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        // Every member of this shape is optional, so each one is written only when the
+        // handler supplied it — the derive's `is_option` split.
+        if let ::std::option::Option::Some(component_name) = self.component_name.as_ref() {
+            s.write_string(&Self::M_COMPONENT_NAME, component_name.as_str())?;
+        }
+        if let ::std::option::Option::Some(component_remarks) = self.component_remarks.as_ref() {
+            s.write_string(&Self::M_COMPONENT_REMARKS, component_remarks.as_str())?;
+        }
+        if let ::std::option::Option::Some(resource_type) = self.resource_type.as_ref() {
+            s.write_string(&Self::M_RESOURCE_TYPE, resource_type.as_str())?;
+        }
+        if let ::std::option::Option::Some(os_type) = self.os_type.as_ref() {
+            s.write_string(&Self::M_OS_TYPE, os_type.as_str())?;
+        }
+        if let ::std::option::Option::Some(tier) = self.tier.as_ref() {
+            s.write_string(&Self::M_TIER, tier.as_str())?;
+        }
+        if let ::std::option::Option::Some(monitor) = self.monitor {
+            s.write_boolean(&Self::M_MONITOR, monitor)?;
+        }
+        // A map writes each key and then its value against the MAP member's own schema,
+        // which is where the codec reads the entry layout from.
+        if let ::std::option::Option::Some(detected_workload) = self.detected_workload.as_ref() {
+            s.write_map(&Self::M_DETECTED_WORKLOAD, &|entries| {
+                for (workload, attributes) in detected_workload.iter() {
+                    entries.write_string(&Self::M_DETECTED_WORKLOAD, workload.as_str())?;
+                    entries.write_map(&Self::M_DETECTED_WORKLOAD, &|inner| {
+                        for (key, value) in attributes.iter() {
+                            inner.write_string(&Self::M_DETECTED_WORKLOAD, key.as_str())?;
+                            inner.write_string(&Self::M_DETECTED_WORKLOAD, value.as_str())?;
+                        }
+                        Ok(())
+                    })?;
+                }
+                Ok(())
+            })?;
+        }
+        if let ::std::option::Option::Some(multi_workload) = self.multi_workload {
+            s.write_boolean(&Self::M_MULTI_WORKLOAD, multi_workload)?;
+        }
+        if let ::std::option::Option::Some(resource_arn) = self.resource_arn.as_ref() {
+            s.write_string(&Self::M_RESOURCE_ARN, resource_arn.as_str())?;
+        }
+        if let ::std::option::Option::Some(resource_list) = self.resource_list.as_ref() {
+            s.write_list(&Self::M_RESOURCE_LIST, &|elements| {
+                for resource in resource_list.iter() {
+                    elements.write_string(&Self::M_RESOURCE_LIST, resource.as_str())?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for ApplicationComponent {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut out = Self::default();
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => out.component_name = Some(d.read_string(&Self::M_COMPONENT_NAME)?),
+                Some(1) => {
+                    out.component_remarks = Some(d.read_string(&Self::M_COMPONENT_REMARKS)?);
+                }
+                Some(2) => out.resource_type = Some(d.read_string(&Self::M_RESOURCE_TYPE)?),
+                Some(3) => out.os_type = Some(d.read_string(&Self::M_OS_TYPE)?),
+                Some(4) => out.tier = Some(d.read_string(&Self::M_TIER)?),
+                Some(5) => out.monitor = Some(d.read_boolean(&Self::M_MONITOR)?),
+                Some(6) => {
+                    let mut detected: std::collections::HashMap<
+                        String,
+                        std::collections::HashMap<String, String>,
+                    > = std::collections::HashMap::new();
+                    d.read_map(&Self::M_DETECTED_WORKLOAD, &mut |workload, d| {
+                        let mut attributes: std::collections::HashMap<String, String> =
+                            std::collections::HashMap::new();
+                        d.read_map(&Self::M_DETECTED_WORKLOAD, &mut |key, d| {
+                            attributes.insert(key, d.read_string(&Self::M_DETECTED_WORKLOAD)?);
+                            Ok(())
+                        })?;
+                        detected.insert(workload, attributes);
+                        Ok(())
+                    })?;
+                    out.detected_workload = Some(detected);
+                }
+                Some(7) => out.multi_workload = Some(d.read_boolean(&Self::M_MULTI_WORKLOAD)?),
+                Some(8) => out.resource_arn = Some(d.read_string(&Self::M_RESOURCE_ARN)?),
+                Some(9) => {
+                    let mut resources: Vec<String> = Vec::new();
+                    d.read_list(&Self::M_RESOURCE_LIST, &mut |d| {
+                        resources.push(d.read_string(&Self::M_RESOURCE_LIST)?);
+                        Ok(())
+                    })?;
+                    out.resource_list = Some(resources);
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.applicationinsights#Observation")]

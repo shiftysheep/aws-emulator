@@ -177,6 +177,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides this call before anything of this service is read
+        // (`crate::service::authorization`). The list addresses the account's ALIASES rather
+        // than one of them, so the decision is taken over every alias of this account and
+        // Region.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::every_alias_resource(&crate::state::request_region(
+                ctx.parts(),
+            )),
+        )
+        .map_err(ListAliasesErrorModeled::AccessDeniedException)?;
         // `MaxResults`' 1..100 range, `NextToken`'s 1..8192 length and `KeyArn`'s own
         // pattern are modelled, so the centralized walk refuses values outside them
         // before this body runs. The page size is clamped again below, so the page

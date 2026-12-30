@@ -279,12 +279,68 @@ pub fn public_hub_content_arn(region: &str, model: &str, version: &str) -> Strin
 ///
 /// `HubContentDocument` "describes information about the hub content such as type,
 /// associated containers, scripts, and more". The emulator holds no copy of Amazon's
-/// catalogue and invents no container image or artifact location, so the document it
-/// publishes states only what the catalogue entry IS — the model published under this
-/// entry and the version of it — and declares no dependency locations, so every reader
-/// reports exactly the locations the entry carries, which is none.
-fn public_hub_model_document(model: &str, version: &str) -> String {
-    ::serde_json::json!({ "ModelId": model, "Version": version }).to_string()
+/// catalogue and invents no container image, so the document it publishes states what the
+/// catalogue entry IS — the model published under this entry and the version of it — and
+/// where the entry's own FILES are published ([`published_artifacts`]), which is what a reader
+/// of its dependencies reports and what a presigned URL over the entry hands out.
+fn public_hub_model_document(
+    region: &str,
+    model: &str,
+    id: &PublishedId<'_>,
+    version: &str,
+) -> String {
+    let mut document = ::serde_json::json!({ "ModelId": model, "Version": version });
+    document[DOCUMENT_DEPENDENCIES] =
+        ::serde_json::Value::Array(published_artifacts(region, model, id, version));
+    document.to_string()
+}
+
+/// The bucket a Region's published model artifacts are downloaded from: the cache SageMaker
+/// publishes the catalogue's artifacts in for that Region (`jumpstart-cache-prod-<region>`),
+/// which is the store a presigned URL over a published entry addresses.
+fn published_artifact_bucket(region: &str) -> String {
+    format!("jumpstart-cache-prod-{region}")
+}
+
+/// The FILES the catalogue publishes for `model` at `version`, as the entry's document
+/// declares them: the inference artifact the model is served from, and the source directory of
+/// inference code packaged beside it.
+///
+/// These are the files a deployment of a published model downloads, so they are what a caller
+/// asking for this entry's presigned URLs is handed
+/// ([`crate::state::hub_content_artifacts`]). An entry declaring no file at all would publish a
+/// model nothing can be downloaded for, which is not what the catalogue publishes; each
+/// location is read off the published id, the Region and the version alone, exactly as the
+/// entry's metadata is, so nothing is claimed about the entry that its id does not state.
+fn published_artifacts(
+    region: &str,
+    model: &str,
+    id: &PublishedId<'_>,
+    version: &str,
+) -> Vec<::serde_json::Value> {
+    let bucket = published_artifact_bucket(region);
+    let namespace = id.namespace.to_lowercase();
+    [
+        (
+            format!("s3://{bucket}/{namespace}-infer/infer-{model}.tar.gz"),
+            format!("/infer-{model}.tar.gz"),
+        ),
+        (
+            format!(
+                "s3://{bucket}/source-directory-tarballs/{namespace}/inference/{model}/\
+                 v{version}/sourcedir.tar.gz"
+            ),
+            "/sourcedir.tar.gz".to_string(),
+        ),
+    ]
+    .into_iter()
+    .map(|(origin, copy_path)| {
+        ::serde_json::json!({
+            "DependencyOriginPath": origin,
+            "DependencyCopyPath": copy_path,
+        })
+    })
+    .collect()
 }
 
 /// The `UserContext` a record Amazon Web Services published carries.
@@ -358,7 +414,7 @@ pub fn public_hub_publication(
         None => HUB_CONTENT_FIRST_VERSION.to_string(),
     };
     let version = version.as_str();
-    let document = public_hub_model_document(model, version);
+    let document = public_hub_model_document(region, model, &id, version);
     Some((
         HubContentKey {
             hub_name: PUBLIC_HUB_NAME.to_string(),

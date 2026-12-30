@@ -197,14 +197,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // supported"), so the union has one member to take the payload from.
         let ContentSource::Inline(inline) = &input.source;
 
-        // The same two bounds `CreateEvent` holds its payload to, for the same reason: the
-        // union member `Content$text` declares a `@length` the centralized request walk does
-        // not apply, and the memory plane bounds the DATA one request submits. Applied here,
-        // before the container is resolved and before anything is persisted.
-        if let Some(message) = crate::service::payload_bounds::ingest_payload_refusal(
-            "source.inline.payload",
-            &inline.payload,
-        ) {
+        // The SIZE of the content a submission carries, counted over the payload's own items
+        // before the container is resolved and before anything is persisted. The modelled
+        // character length `Content$text` declares is not applied to a submitted item; see
+        // [`crate::service::payload_bounds`].
+        if let Some(message) =
+            crate::service::payload_bounds::ingest_payload_refusal(&inline.payload)
+        {
             return Err(IngestDataErrorModeled::ValidationException(ValidationException {
                 message,
                 reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
@@ -274,7 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service's own store is taken.
         if !crate::state::memory_holds_a_strategy(&*self.engine, &input.memory_id) {
             return Err(IngestDataErrorModeled::ValidationException(ValidationException {
-                message: crate::state::ingestion_without_a_strategy(&input.memory_id),
+                message: crate::state::ingestion_without_a_strategy(),
                 reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
                 field_list: None,
             })

@@ -33,7 +33,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::wire::{
-    call, constraint_message, emulator, error_code, error_message, ok,
+    call, carried_catalog_answer, constraint_message, emulator, error_code, error_message, ok,
     ASSET_TYPE_IDENTIFIER_REQUIRED,
 };
 
@@ -240,13 +240,13 @@ async fn the_asset_types_requirement_is_the_handlers_and_not_the_published_shape
         "case \"no asset type under either member name\": expected the handler's refusal, \
          got {body}"
     );
-    // The front end serving this surface carries that sentence out beside it, so the member an
-    // SDK reads an error's text from states the handler's sentence too — and neither member
-    // carries the boundary's own validation clause, which is what a published `@required`
-    // member would have earned.
+    // The front end serving this surface carries that answer out beside it, so the member an
+    // SDK reads an error's text from carries the document the handler's answer states — and
+    // neither member carries the boundary's own validation clause, which is what a published
+    // `@required` member would have earned.
     assert_eq!(
         constraint_message(&body),
-        ASSET_TYPE_IDENTIFIER_REQUIRED,
+        carried_catalog_answer(Some(ASSET_TYPE_IDENTIFIER_REQUIRED)),
         "case \"no asset type under either member name\": expected the handler's refusal to be \
          carried out as the surface's front end carries one, got {body}"
     );

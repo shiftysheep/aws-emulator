@@ -454,10 +454,10 @@ fn developer_session(
 
 #[test]
 fn a_developer_tokens_principal_tag_decides_an_object_tag_gated_read() {
-    std::thread::Builder::new()
-        .name("cognito-developer-token-object-tag".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "cognito-developer-token-object-tag",
+        BOOT_STACK_SIZE,
+        || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -684,10 +684,6 @@ fn a_developer_tokens_principal_tag_decides_an_object_tag_gated_read() {
                     );
                 }
             }
-        })
-        .expect("spawn the cognito-developer-token-object-tag thread")
-        .join()
-        .expect(
-            "a developer token's principal tag must decide an object-tag gated read",
-        );
+        },
+    );
 }

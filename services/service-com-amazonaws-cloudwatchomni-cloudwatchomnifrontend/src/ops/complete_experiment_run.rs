@@ -251,7 +251,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .map(|case| crate::state::case_record(&experiment_record, &ended, case)),
         );
-        let case_records = i32::try_from(ended.detail.cases.len()).unwrap_or(i32::MAX);
 
         // The write goes into the log group the experiment's configuration names — a group of
         // the ACCOUNT's, which the service writes into and does not create — with no state
@@ -299,11 +298,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         held.detail.updated_at = ended.detail.updated_at;
         if written {
             held.summary.status = crate::state::RUN_STATUS_COMPLETED.to_string();
-            // "The number of case records written, across every attempt and revision."
-            held.detail.case_records_written = held
-                .detail
-                .case_records_written
-                .saturating_add(case_records);
         } else {
             // The run record IS the result of the run: a run whose results could not be
             // written did not finish, and the reason the model declares for exactly that is

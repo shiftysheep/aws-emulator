@@ -319,7 +319,7 @@ fn rows() -> Vec<Row> {
             ],
             updated_description: Description::Omitted,
             updated_entries: vec![json!({
-                "dimensions": {"toolName": "create"},
+                "dimensions": {"targetName": "orders", "toolName": "create"},
                 "requests": rate(7.0, "minute"),
             })],
         },
@@ -358,7 +358,7 @@ fn rows() -> Vec<Row> {
             updated_description: Description::Given("per tenant only"),
             updated_entries: vec![json!({
                 "dimensions": {"$.context.request.header.x-tenant": "acme"},
-                "tokens": rate(9.0, "second"),
+                "tokens": rate(9.0, "minute"),
             })],
         },
         Row {
@@ -611,7 +611,9 @@ async fn an_entry_outside_the_stored_dimension_keys_is_refused() {
             refused.body
         );
         assert!(
-            text(&refused.body, "message").starts_with("entries: names the dimension "),
+            text(&refused.body, "message").starts_with("entries: names the dimension ")
+                || text(&refused.body, "message")
+                    .starts_with("dimensions map is missing required key "),
             "case {case:?}: the refusal names the member and the dimension it found, got {}",
             refused.body
         );

@@ -571,7 +571,8 @@ async fn update_dataset_refuses_an_unknown_id_and_a_description_past_the_bound()
 }
 
 /// A `clientToken` replayed against `UpdateDataset` applies ONE update: the second
-/// request is ignored and answers what the first one wrote.
+/// request is ignored and answers what the first one wrote, while the same token with a
+/// changed body is the modelled conflict.
 #[tokio::test]
 async fn a_replayed_client_token_applies_one_update() {
     let emulator = Emulator::new();
@@ -583,24 +584,15 @@ async fn a_replayed_client_token_applies_one_update() {
     emulator.poll_until_status(case, &id, "ACTIVE").await;
 
     let token = client_token("update");
-    let first = emulator
-        .update_dataset(
-            &id,
-            &json!({"clientToken": token, "description": "the first wording"}),
-        )
-        .await;
+    let body = json!({"clientToken": token, "description": "the first wording"});
+    let first = emulator.update_dataset(&id, &body).await;
     assert_eq!(
         first.status, 200,
         "case {case:?}: expected HTTP 200 from UpdateDataset, got {} and body {}",
         first.status, first.body
     );
 
-    let replayed = emulator
-        .update_dataset(
-            &id,
-            &json!({"clientToken": token, "description": "the second wording"}),
-        )
-        .await;
+    let replayed = emulator.update_dataset(&id, &body).await;
     assert_eq!(
         replayed.status, 200,
         "case {case:?}: a replayed token is not an error, got {} and body {}",
@@ -614,11 +606,25 @@ async fn a_replayed_client_token_applies_one_update() {
         replayed.seconds("updatedAt")
     );
 
+    let case = "the same token with another wording";
+    let refused = emulator
+        .update_dataset(
+            &id,
+            &json!({"clientToken": token, "description": "the second wording"}),
+        )
+        .await;
+    assert_eq!(
+        refused.status, 409,
+        "case {case:?}: a token already served for another request is refused, got {} and \
+         body {}",
+        refused.status, refused.body
+    );
+
     let read = emulator.get_dataset(&id).await;
     assert_eq!(
         read.text("description"),
         "the first wording",
-        "case {case:?}: expected the replayed request to be ignored, got {}",
+        "case {case:?}: expected the repeated request to leave the dataset alone, got {}",
         read.text("description")
     );
 }

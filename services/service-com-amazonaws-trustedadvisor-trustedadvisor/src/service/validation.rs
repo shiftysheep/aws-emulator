@@ -63,7 +63,7 @@
 //! sentence for it is [`page_token_refusal`] rather than one copy per handler, which is
 //! what keeps those copies from drifting from each other as well as from this module.
 //!
-//! A `@sensitive` member reached INSIDE a collection declines the same way, so rule 3
+//! A `@sensitive` member reached INSIDE a collection declines the same way, so rule 2
 //! holds wherever a value is stated and not only where the violation was raised. Declining
 //! is ALL OR NOTHING per request ([`rendered_collections`]): otherwise the sentence for one
 //! member would depend on the order the request's other members happen to be written in.
@@ -1009,5 +1009,216 @@ mod tests {
 
     fn owned(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    // A request shaped for the one case this service's model cannot build: a member
+    // this service withholds the value of reached INSIDE a collection. The member
+    // NAMES are this service's (`updateReason` is its one input member whose target
+    // shape the model marks `@sensitive`; `arn` is a member of its one list's element
+    // shape), while the SHAPES below are synthetic, because no input member of this
+    // model nests that member inside a list today — and the rule is about where a value
+    // is STATED, not about which member one report happened to cite.
+    static M_ELEMENT_ARN: Schema = Schema::new_member(
+        aws_smithy_schema::ShapeId::from_static("test#Element$arn", "test", "arn"),
+        aws_smithy_schema::ShapeType::String,
+        "arn",
+        0,
+    );
+    static M_ELEMENT_UPDATE_REASON: Schema = Schema::new_member(
+        aws_smithy_schema::ShapeId::from_static(
+            "test#Element$updateReason",
+            "test",
+            "updateReason",
+        ),
+        aws_smithy_schema::ShapeType::String,
+        "updateReason",
+        1,
+    );
+    static ELEMENT_SCHEMA: Schema = Schema::new_struct(
+        aws_smithy_schema::ShapeId::from_static("test#Element", "test", "Element"),
+        aws_smithy_schema::ShapeType::Structure,
+        &[&M_ELEMENT_ARN, &M_ELEMENT_UPDATE_REASON],
+    );
+    static M_EXCLUSIONS: Schema = Schema::new_member(
+        aws_smithy_schema::ShapeId::from_static("test#Input$exclusions", "test", "exclusions"),
+        aws_smithy_schema::ShapeType::List,
+        "exclusions",
+        0,
+    );
+    static M_NOTES: Schema = Schema::new_member(
+        aws_smithy_schema::ShapeId::from_static("test#Input$notes", "test", "notes"),
+        aws_smithy_schema::ShapeType::List,
+        "notes",
+        1,
+    );
+    static M_UPDATE_REASON: Schema = Schema::new_member(
+        aws_smithy_schema::ShapeId::from_static("test#Input$updateReason", "test", "updateReason"),
+        aws_smithy_schema::ShapeType::String,
+        "updateReason",
+        2,
+    );
+    static INPUT_SCHEMA: Schema = Schema::new_struct(
+        aws_smithy_schema::ShapeId::from_static("test#Input", "test", "Input"),
+        aws_smithy_schema::ShapeType::Structure,
+        &[&M_EXCLUSIONS, &M_NOTES, &M_UPDATE_REASON],
+    );
+
+    /// One element of that request's structure list.
+    struct Element {
+        arn: String,
+        update_reason: Option<String>,
+    }
+
+    impl SerializableStruct for Element {
+        fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+            s.write_string(&M_ELEMENT_ARN, &self.arn)?;
+            if let Some(reason) = self.update_reason.as_deref() {
+                s.write_string(&M_ELEMENT_UPDATE_REASON, reason)?;
+            }
+            Ok(())
+        }
+    }
+
+    /// The request itself: a structure list, a scalar list, and the withheld member as a
+    /// member of the request — written LAST, so a row can put it after the collections it
+    /// declines.
+    struct Input {
+        exclusions: Vec<Element>,
+        notes: Vec<String>,
+        update_reason: Option<String>,
+    }
+
+    impl SerializableStruct for Input {
+        fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+            s.write_list(&M_EXCLUSIONS, &|elements| {
+                for element in &self.exclusions {
+                    elements.write_struct(&ELEMENT_SCHEMA, element)?;
+                }
+                Ok(())
+            })?;
+            s.write_list(&M_NOTES, &|elements| {
+                for note in &self.notes {
+                    elements.write_string(&M_NOTES, note)?;
+                }
+                Ok(())
+            })?;
+            if let Some(reason) = self.update_reason.as_deref() {
+                s.write_string(&M_UPDATE_REASON, reason)?;
+            }
+            Ok(())
+        }
+    }
+
+    fn element(arn: &str, update_reason: Option<&str>) -> Element {
+        Element {
+            arn: arn.to_string(),
+            update_reason: update_reason.map(str::to_string),
+        }
+    }
+
+    /// Rule 2 holds wherever a value is STATED and not only where the violation was
+    /// raised: a member this service withholds the value of, reached while a collection
+    /// is being rendered, declines EVERY rendering of that request — so no clause echoes
+    /// such a value through a collection, and which clauses state a collection does not
+    /// depend on the order the request's members happen to be written in.
+    ///
+    /// The rows differ along where that member is reached (inside the first element,
+    /// inside the last, as a member of the request after both collections, nowhere) and
+    /// along the element counts, so neither one position nor one count is what the
+    /// decision is read off.
+    #[test]
+    fn a_withheld_value_anywhere_declines_every_collection_rendering() {
+        // Each row: what it is about, the request, and the renderings it must produce —
+        // the member path a violation on the collection carries, the framework's own
+        // summary of it, and the collection as a clause states it.
+        let cases = [
+            (
+                "no withheld value anywhere: both collections are stated",
+                Input {
+                    exclusions: vec![element("arn-1", None), element("arn-2", None)],
+                    notes: owned(&["one", "two"]),
+                    update_reason: None,
+                },
+                vec![
+                    (
+                        "exclusions",
+                        "2 items",
+                        "[Element(arn=arn-1), Element(arn=arn-2)]",
+                    ),
+                    ("notes", "2 items", "[one, two]"),
+                ],
+            ),
+            (
+                "empty collections: still stated, as the collections the caller sent",
+                Input {
+                    exclusions: Vec::new(),
+                    notes: Vec::new(),
+                    update_reason: None,
+                },
+                vec![
+                    ("exclusions", "0 items", "[]"),
+                    ("notes", "0 items", "[]"),
+                ],
+            ),
+            (
+                "withheld on the FIRST element: nothing of the request is stated",
+                Input {
+                    exclusions: vec![
+                        element("arn-1", Some("a reason of a legal length")),
+                        element("arn-2", None),
+                    ],
+                    notes: owned(&["one", "two", "three"]),
+                    update_reason: None,
+                },
+                Vec::new(),
+            ),
+            (
+                "withheld on the LAST element: nothing of the request is stated",
+                Input {
+                    exclusions: vec![
+                        element("arn-1", None),
+                        element("arn-2", Some("a reason of a legal length")),
+                    ],
+                    notes: owned(&["one"]),
+                    update_reason: None,
+                },
+                Vec::new(),
+            ),
+            (
+                "withheld as a member of the request, after both collections",
+                Input {
+                    exclusions: vec![element("arn-1", None)],
+                    notes: owned(&["one"]),
+                    update_reason: Some("a reason of a legal length".to_string()),
+                },
+                Vec::new(),
+            ),
+        ];
+
+        for (case, input, expected) in cases {
+            let rendered = rendered_collections(&input, &INPUT_SCHEMA);
+            let mut actual: Vec<(String, String, String)> = rendered
+                .iter()
+                .map(|(path, collection)| {
+                    (
+                        path.clone(),
+                        collection.summary.clone(),
+                        collection.value.clone(),
+                    )
+                })
+                .collect();
+            actual.sort();
+            let mut want: Vec<(String, String, String)> = expected
+                .iter()
+                .map(|(path, summary, value)| {
+                    ((*path).to_string(), (*summary).to_string(), (*value).to_string())
+                })
+                .collect();
+            want.sort();
+            assert_eq!(
+                actual, want,
+                "case {case}: expected renderings {want:?}, got {actual:?}"
+            );
+        }
     }
 }

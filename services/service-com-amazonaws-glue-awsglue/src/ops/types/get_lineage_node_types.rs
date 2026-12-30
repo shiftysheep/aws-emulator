@@ -17,7 +17,15 @@ pub struct GetLineageNodeInput {
     pub identifier: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetLineageNodeResponse")]
+/// One lineage node, as a read of it reports it: the nine members the model declares, in the
+/// model's own member order, and the two instants the real service reports beside them
+/// appended last.
+///
+/// Member set and order from `smithy_query(query="operation", operation="GetLineageNode")`,
+/// plus `CreatedAt` and `UpdatedAt` — the instants the catalog recorded the node at and last
+/// moved it on at, which the real service reports and the on-disk model omits, which is why
+/// the schema and the serializer come from `types/recorded_catalog_members.rs` rather than
+/// from the derive (see that module's note).
 #[derive(Debug, Clone, Default)]
 pub struct GetLineageNodeOutput {
     pub id: String,
@@ -29,7 +37,77 @@ pub struct GetLineageNodeOutput {
     pub upstream_nodes: Option<Vec<LineageNodeReference>>,
     pub downstream_nodes: Option<Vec<LineageNodeReference>>,
     pub forms_output: Option<Vec<LineageForm>>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
+
+glue_schema_and_serializer!(
+    GetLineageNodeOutput,
+    GET_LINEAGE_NODE_OUTPUT_SCHEMA,
+    "com.amazonaws.glue#GetLineageNodeResponse",
+    "com.amazonaws.glue",
+    "GetLineageNodeResponse",
+    (M_ID, id, "Id", 0, req, string),
+    (M_TYPE_NAME, type_name, "TypeName", 1, req, string),
+    (
+        M_SOURCE_IDENTIFIER,
+        source_identifier,
+        "SourceIdentifier",
+        2,
+        opt,
+        string
+    ),
+    (
+        M_EVENT_TIMESTAMP,
+        event_timestamp,
+        "EventTimestamp",
+        3,
+        opt,
+        timestamp
+    ),
+    (M_NAME, name, "Name", 4, opt, string),
+    (M_DESCRIPTION, description, "Description", 5, opt, string),
+    (
+        M_UPSTREAM_NODES,
+        upstream_nodes,
+        "UpstreamNodes",
+        6,
+        opt,
+        list_of_struct(LineageNodeReference)
+    ),
+    (
+        M_DOWNSTREAM_NODES,
+        downstream_nodes,
+        "DownstreamNodes",
+        7,
+        opt,
+        list_of_struct(LineageNodeReference)
+    ),
+    (
+        M_FORMS_OUTPUT,
+        forms_output,
+        "FormsOutput",
+        8,
+        opt,
+        list_of_struct(LineageForm)
+    ),
+    (
+        M_CREATED_AT,
+        created_at,
+        "CreatedAt",
+        9,
+        opt,
+        recorded("com.amazonaws.glue.recorded", timestamp)
+    ),
+    (
+        M_UPDATED_AT,
+        updated_at,
+        "UpdatedAt",
+        10,
+        opt,
+        recorded("com.amazonaws.glue.recorded", timestamp)
+    ),
+);
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#LineageNodeReference")]
 #[derive(Debug, Clone, Default)]

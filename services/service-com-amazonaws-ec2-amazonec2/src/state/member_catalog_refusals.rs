@@ -477,6 +477,12 @@ pub fn lock_mode_refusal_message(value: &str) -> String {
     )
 }
 
+/// The member the disk image format of a VM EXPORT is named by
+/// (`ExportImageRequest$DiskImageFormat`, and `ExportToS3TaskSpecification$DiskImageFormat` for
+/// an instance's export): both are VM Import/Export's own surface, which refuses a format it
+/// cannot read as a malformed parameter.
+pub const DISK_IMAGE_FORMAT_MEMBER: &str = "DiskImageFormat";
+
 /// The member whether a zone group is opted in to is named by
 /// (`ModifyAvailabilityZoneGroupRequest$OptInStatus`).
 pub const OPT_IN_STATUS_MEMBER: &str = "OptInStatus";
@@ -668,6 +674,23 @@ pub fn member_catalog_refusal(
             Some((
                 INVALID_DNS_RECORD_IP_TYPE,
                 unrecognized_dns_record_ip_type_message(value),
+            ))
+        }
+        // The disk image format a VM EXPORT writes its image in: that surface is VM
+        // Import/Export's, which refuses a value it cannot read as the malformed PARAMETER it is
+        // ([`invalid_vm_import_parameter_message`]). The SENTENCE is generalised from the
+        // recorded `license-type` refusal of that same surface rather than recorded for this
+        // member itself — the template is the one that surface words every unreadable parameter
+        // with, and the member is named in it the way that service names the parameter.
+        DISK_IMAGE_FORMAT_MEMBER
+            if is_modelled_catalog(catalog, crate::ops::types::DISK_IMAGE_FORMAT_VALUES) =>
+        {
+            Some((
+                INVALID_PARAMETER,
+                super::invalid_vm_import_parameter_message(
+                    super::VM_IMPORT_DISK_IMAGE_FORMAT_PARAMETER,
+                    value,
+                ),
             ))
         }
         // The protocol a Reachability Analyzer path is analyzed for: that surface states every

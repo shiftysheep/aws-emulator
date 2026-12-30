@@ -178,13 +178,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.advance_clock(::std::time::SystemTime::now());
 
         // The listing is of ONE directory's extensions, so it is refused for an id this
-        // account holds no directory under: there is no directory to list the extensions of,
-        // whether the id names a directory that was deleted — the teardown took the
-        // directory's own records with it, and this service keeps no memory of an id it once
-        // minted — or one no directory of this account was ever minted under. Both are the
-        // modelled "specified entity could not be found"
-        // (`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::holds_directory`).
-        if !store.holds_directory(&input.directory_id) {
+        // account was NEVER issued a directory under: there is no directory whose extensions
+        // could be listed, and the value is one the caller has to fix — the modelled
+        // "specified entity could not be found". An id whose directory this account HELD and
+        // has since deleted is not such a value: the listing is served and reports the
+        // extension records that are there, which is none, because the teardown took the
+        // directory's records away with it
+        // (`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::resolves_directory_id`).
+        if !store.resolves_directory_id(&input.directory_id) {
             return Err(
                 ListSchemaExtensionsErrorModeled::EntityDoesNotExistException(
                     crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),

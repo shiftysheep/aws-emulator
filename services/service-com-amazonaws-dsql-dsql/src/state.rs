@@ -119,6 +119,12 @@ pub use metric_groups::*;
 pub mod cluster_early_access;
 pub use cluster_early_access::*;
 
+/// The MAJOR VERSION UPGRADE an update asks for: the versions a cluster runs on and
+/// the action for each of them, as a request replaces the list and the clock completes
+/// what it asked for.
+pub mod cluster_version_upgrades;
+pub use cluster_version_upgrades::*;
+
 /// POINT-IN-TIME RECOVERY: how far back a cluster can be recovered to, the window
 /// that leaves open — for a live cluster and for a deleted one — the source a cluster
 /// was created FROM, and the restore the clock owes such a cluster.
@@ -540,10 +546,11 @@ pub struct Cluster {
     /// The major versions this cluster runs on, as `MvrVersion` spells them —
     /// the version its create named, or the version of the cluster it was created
     /// FROM, and empty for a cluster whose version this service holds none of
-    /// ([the early-access module docs](cluster_early_access)). Reported with the
-    /// most recent action for each version and the status of that action
+    /// ([the early-access module docs](cluster_early_access)) — each with the most
+    /// recent action for it, as an update asked for it
+    /// ([`requested_cluster_versions`]). Reported with the status of that action
     /// ([`reported_versions`]).
-    pub versions: Vec<String>,
+    pub versions: Vec<ClusterVersion>,
 }
 
 impl Cluster {
@@ -1549,6 +1556,13 @@ impl ComAmazonawsDsqlDsqlState {
             // ([`Cluster::has_been_active`]).
             if pending.next_status == STATUS_ACTIVE {
                 cluster.has_been_active = true;
+            }
+            // A cluster that has reached a status in which it serves connections has
+            // finished applying the actions its last update asked for on its major
+            // versions, the removal of a version whose upgrade was cancelled included
+            // ([`complete_version_actions`]).
+            if pending.next_status == STATUS_ACTIVE || pending.next_status == STATUS_IDLE {
+                complete_version_actions(&mut cluster.versions);
             }
             // A settled deletion retires the cluster: `GetCluster` answers
             // `ResourceNotFoundException` and `ListClusters` stops listing it.

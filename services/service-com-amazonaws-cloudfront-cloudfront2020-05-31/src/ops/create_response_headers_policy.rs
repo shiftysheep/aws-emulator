@@ -21,6 +21,14 @@
 //! * more response headers of the policy's own than CloudFront's published quota per policy
 //!   ([`crate::state::MAX_CUSTOM_HEADERS_IN_RESPONSE_HEADERS_POLICY`]) —
 //!   `TooManyCustomHeadersInResponseHeadersPolicy`;
+//! * more headers taken OFF a response than CloudFront's published quota per policy
+//!   ([`crate::state::MAX_REMOVE_HEADERS_IN_RESPONSE_HEADERS_POLICY`]) —
+//!   `TooManyRemoveHeadersInResponseHeadersPolicy`;
+//! * a response header of the policy's own whose name or value is longer than CloudFront publishes
+//!   for it ([`crate::state::MAX_CUSTOM_HEADER_NAME_IN_RESPONSE_HEADERS_POLICY`],
+//!   [`crate::state::MAX_CUSTOM_HEADER_VALUE_IN_RESPONSE_HEADERS_POLICY`]) — `InvalidArgument`
+//!   naming the `CustomHeaders` parameter and the header the request submitted
+//!   ([`crate::state::custom_header_too_big`]);
 //! * a `Name` carrying a character CloudFront does not admit in a policy name —
 //!   `InvalidArgument` naming the parameter: the name travels with the policy for its whole
 //!   life, so one outside that set is refused before any policy is minted under it
@@ -34,13 +42,6 @@
 //!
 //! Each of them is decided before the insert, so a refused create leaves nothing behind —
 //! not even the `Name` it carried, which the next create is free to take.
-//!
-//! The model declares one more refusal that nothing here raises:
-//! `TooManyRemoveHeadersInResponseHeadersPolicy`, the quota on how many headers one policy
-//! may take OFF a response. No recorded refusal states the sentence CloudFront answers that
-//! condition with, and a sentence invented for it would be this emulator's wording rather
-//! than the service's — which is why the quota that IS recorded (the custom header one above)
-//! is refused and this one is left to the recording that words it.
 //!
 //! One further modelled error is deliberately unreachable from this handler, so a
 //! reader does not take it for an omission:
@@ -277,6 +278,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+
+        // The same published quota over the headers a policy takes OFF a response, under the error
+        // the model binds for that list's own count
+        // ([`crate::state::MAX_REMOVE_HEADERS_IN_RESPONSE_HEADERS_POLICY`]).
+        if crate::state::response_headers_policy_remove_headers_over_quota(&config) {
+            return Err(
+                CreateResponseHeadersPolicyErrorModeled::TooManyRemoveHeadersInResponseHeadersPolicy(
+                    crate::state::too_many_remove_headers_in_response_headers_policy(),
+                )
+                .into(),
+            );
+        }
+
+        // CloudFront's published LENGTHS for one response header a policy adds — the name's and the
+        // value's ([`crate::state::MAX_CUSTOM_HEADER_NAME_IN_RESPONSE_HEADERS_POLICY`],
+        // [`crate::state::MAX_CUSTOM_HEADER_VALUE_IN_RESPONSE_HEADERS_POLICY`]): a header past
+        // either is a header the service would not send, so the configuration is refused as the
+        // parameter the list arrived in, naming the header the request spelled, before anything is
+        // minted.
+        if let Some(header) = crate::state::response_headers_policy_oversize_custom_header(&config) {
+            return Err(CreateResponseHeadersPolicyErrorModeled::InvalidArgument(
+                crate::state::custom_header_too_big(&header),
+            )
+            .into());
         }
 
         // A policy name is written in the characters CloudFront admits in one, and the name

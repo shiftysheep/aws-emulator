@@ -483,20 +483,20 @@ async fn an_absent_directory_is_refused_by_both_operations() {
 
     // A directory this account never created, in several forms the modelled
     // `DirectoryId` pattern `^d-[0-9a-f]{10}$` admits...
-    let mut absent: Vec<String> = vec![
+    let never_issued: Vec<String> = vec![
         "d-0000000000".to_string(),
         "d-00000000ff".to_string(),
         "d-abcdef0123".to_string(),
         "d-ffffffffff".to_string(),
     ];
-    // ...and one that existed until it was deleted, so the refusal follows the store
-    // rather than the shape of the id.
+    // ...and one that existed until it was deleted: a MUTATION of it is refused the same way,
+    // because the account holds no directory under the id, while the READ of its associations
+    // is served and reports nothing, because the id is one this account WAS issued.
     let doomed = create_directory(&router, minimal_create("doomed.example.com"), "absent").await;
     register(&router, &doomed, "doomed-topic", "absent").await;
     crate::harness::delete_directory_and_wait(&router, &doomed, "absent: delete").await;
-    absent.push(doomed.clone());
 
-    for directory_id in &absent {
+    for directory_id in &never_issued {
         for (operation, body) in [
             (
                 "RegisterEventTopic",
@@ -529,6 +529,30 @@ async fn an_absent_directory_is_refused_by_both_operations() {
             );
         }
     }
+
+    let case = format!("RegisterEventTopic against the deleted {doomed}");
+    refused(
+        &router,
+        "RegisterEventTopic",
+        json!({ "DirectoryId": &doomed, "TopicName": "nowhere" }),
+        "EntityDoesNotExistException",
+        &case,
+    )
+    .await;
+    let case = format!("DescribeEventTopics against the deleted {doomed}");
+    let gone = ok(
+        &router,
+        "DescribeEventTopics",
+        json!({ "DirectoryId": &doomed }),
+        &case,
+    )
+    .await;
+    assert_eq!(
+        gone["EventTopics"],
+        json!([]),
+        "case {case:?}: expected the associations of the deleted directory to be reported as \
+         none, got {gone}"
+    );
 
     // A refused register stored nothing, and a deleted directory took its own
     // associations with it: the account's associations are the surviving directory's.

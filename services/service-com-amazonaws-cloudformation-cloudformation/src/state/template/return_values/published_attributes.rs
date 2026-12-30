@@ -181,6 +181,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         LAMBDA_VERSION => &["FunctionArn", "Version"],
         // "Fn::GetAtt … AliasArn: the Amazon Resource Name (ARN) of the alias."
         LAMBDA_ALIAS => &["AliasArn"],
+        // "Fn::GetAtt … FunctionArn: the Amazon Resource Name (ARN) of the function. FunctionUrl:
+        // the HTTP URL endpoint for your function." Both are values AWS Lambda answers for the
+        // URL it created ([`crate::state::provisioning::lambda_url`]), and the ARN is also what
+        // that type's `Ref` returns.
+        crate::state::provisioning::lambda_url::LAMBDA_URL => &["FunctionArn", "FunctionUrl"],
         "AWS::Logs::LogGroup" => &["Arn"],
         TRANSFER_SERVER => &["Arn", "ServerId"],
         // The four Transfer Family types beside it, each publishing the ARN that service
@@ -267,6 +272,13 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // that service can produce: it carries an identifier that service draws per
         // resource, so it is read off the resource it created rather than computed here.
         EKS_ADDON | EKS_NODEGROUP => &["Arn"],
+        // A capability publishes the ARN Amazon EKS minted for it beside the status it is in
+        // and the version of the software that service installed, each of them a value only
+        // that service can produce
+        // ([`crate::state::provisioner::eks_capabilities`] reads them off the capability).
+        crate::state::provisioner::eks_capabilities::EKS_CAPABILITY => {
+            &["Arn", "Status", "Version"]
+        }
         SSM_ASSOCIATION => &[SSM_ASSOCIATION_ID_ATTRIBUTE],
         // A resource policy publishes the two values Systems Manager computes for it — the id
         // it minted and the hash of the version in force — which are the properties its schema
@@ -980,6 +992,14 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // An Amazon Detective behavior graph publishes the one value its own "Return values"
         // section names: the ARN Detective drew for it, which is also what its `Ref` returns.
         DETECTIVE_GRAPH => DETECTIVE_GRAPH_ATTRIBUTES,
+        // An IAM Identity Center identity-store group publishes the `GroupId` the store minted
+        // for it, and a membership of one the `MembershipId` it minted for the membership — in
+        // each case the single value the type's own "Return values" section names beside the
+        // `Ref` that carries the same string.
+        IDENTITYSTORE_GROUP => identitystore_resources::IDENTITYSTORE_GROUP_ATTRIBUTES,
+        IDENTITYSTORE_GROUP_MEMBERSHIP => {
+            identitystore_resources::IDENTITYSTORE_GROUP_MEMBERSHIP_ATTRIBUTES
+        }
         // An Amazon CodeGuru Profiler profiling group publishes the one value its own "Return
         // values" section names: the ARN that service identifies the group by, beside the `Ref`
         // that carries the group's own name.

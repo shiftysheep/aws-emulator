@@ -333,8 +333,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The entries themselves, last, as the model declares the member last. An entry
-        // IDENTIFIES a certificate — the subject certificate's TBS hash followed by its
-        // parent CA's — so one that is not two hex digests end to end identifies none,
+        // IDENTIFIES a certificate — a hexadecimal digest of the subject certificate's
+        // TBS bytes, or that one followed by its parent CA's — so one that is not
+        // hexadecimal, or whose size falls outside the band the refusal states, in
+        // either unit that band's numbers can name, identifies none,
         // and the rule is applied to EVERY entry rather than to the first. The number of
         // entries one request may ask about is capped as well, so a caller learns the
         // batch limit instead of having an oversized batch silently answered.

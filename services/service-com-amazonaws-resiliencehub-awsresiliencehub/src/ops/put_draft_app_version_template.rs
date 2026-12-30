@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutDraftAppVersionTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutDraftAppVersionTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutDraftAppVersionTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: the app template DOCUMENT the request carries is parsed and stored
+//! as the whole contents of the application's DRAFT app version — the resources it
+//! declares, the Application Components they are assigned to and the resources it
+//! keeps out of the application — so `DescribeAppVersionTemplate` renders back the
+//! document this call stored. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +170,851 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutDraftAppVersionTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutDraftAppVersionTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutDraftAppVersionTemplate"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // The document is read BEFORE the store is reached: a body that does not
+        // state an app template is refused having touched nothing, and the
+        // service-wide lock is never held while a caller-sized document is parsed.
+        let document = TemplateDocument::parse(&input.app_template_body)?;
+
+        let region = crate::state::request_region(ctx.parts());
+
+        let mut store = state.lock();
+
+        // A template is the template OF an application, so the application has to
+        // exist: storing one under an unknown `appArn` would make a later read
+        // report the template of an application that was never created.
+        if !store.apps.contains_key(&input.app_arn) {
+            return Err(app_not_found(&input.app_arn));
+        }
+
+        // What the draft holds NOW. The document states the application's
+        // STRUCTURE and carries no physical resource identifiers, so the records
+        // the draft already has are what each logical resource's mapping is
+        // carried over from — and the resources the document keeps out of the
+        // application are the ones it no longer lists under `resources`.
+        let held = store
+            .app_version(&input.app_arn, crate::state::DRAFT_APP_VERSION)
+            .cloned()
+            .unwrap_or_default();
+
+        let stored =
+            document.stored_contents(&held, &region, ::engine::emulator_account_id())?;
+
+        // The draft is replaced as the LAST thing this handler does, so a document
+        // any part of which is refused leaves the draft exactly as it was.
+        let draft = store.draft_app_version_mut(&input.app_arn);
+        draft.resources = stored.resources;
+        draft.app_components = stored.app_components;
+        draft.additional_info = stored.additional_info;
+        draft.declared_exclusions = stored.declared_exclusions;
+
+        Ok(PutDraftAppVersionTemplateOutput {
+            app_arn: Some(input.app_arn),
+            // "the app template for an Resilience Hub application DRAFT version"
+            // (this operation's own documentation): the draft is the one version it
+            // writes, and `PublishAppVersion` is what freezes a snapshot of it.
+            app_version: Some(crate::state::DRAFT_APP_VERSION.to_string()),
+        })
     }
 }
+
+/// What one app template document DECLARES, read out of the `appTemplateBody`
+/// string and checked against the structure the model documents for it
+/// (`smithy_query query="doc" shape="PutDraftAppVersionTemplateRequest"
+/// member="appTemplateBody"`).
+///
+/// Parsing is separate from storing: a document is wholly understood before any
+/// part of the draft is replaced, so a template this service will not carry out
+/// leaves the application's draft version as it was.
+#[derive(Debug)]
+struct TemplateDocument {
+    /// "The list of logical resources that must be included in the Resilience Hub
+    /// application" — each with the Application Component names assigned to it,
+    /// which the document states on the COMPONENT side.
+    resources: Vec<TemplateResource>,
+    /// The Application Components the document declares, each with the
+    /// `resourceNames` it groups.
+    app_components: Vec<TemplateAppComponent>,
+    /// "The list of logical resource identifiers to be excluded from the
+    /// application."
+    excluded: Vec<LogicalResourceId>,
+    /// The application-wide `additionalInfo` the document states, when it states
+    /// one.
+    additional_info: Option<::std::collections::HashMap<String, Vec<String>>>,
+}
+
+/// One item of the document's `resources`.
+#[derive(Debug)]
+struct TemplateResource {
+    logical_resource_id: LogicalResourceId,
+    resource_type: String,
+    /// The `name` the document gives the resource, when it gives one.
+    resource_name: Option<String>,
+    additional_info: Option<::std::collections::HashMap<String, Vec<String>>>,
+}
+
+/// One item of the document's `appComponents`: the component itself and the
+/// resources it groups, which the stored records carry on the RESOURCE side
+/// (`PhysicalResource$appComponents`).
+#[derive(Debug)]
+struct TemplateAppComponent {
+    component: AppComponent,
+    resource_names: Vec<String>,
+}
+
+/// The draft contents one document stores.
+#[derive(Debug)]
+struct StoredTemplate {
+    resources: ::std::collections::BTreeMap<String, PhysicalResource>,
+    app_components: ::std::collections::BTreeMap<String, AppComponent>,
+    additional_info: Option<::std::collections::HashMap<String, Vec<String>>>,
+    declared_exclusions: ::std::collections::BTreeMap<String, LogicalResourceId>,
+}
+
+impl TemplateDocument {
+    /// The document `body` states, or the refusal for a body that states no app
+    /// template.
+    fn parse(body: &str) -> Result<Self, PutDraftAppVersionTemplateError> {
+        let parsed: ::serde_json::Value = ::serde_json::from_str(body)
+            .map_err(|error| invalid_template(&format!("it is not a JSON document ({error})")))?;
+        let document = json_object(&parsed, DOCUMENT_PATH)?;
+
+        // Each ceiling is applied to the DECLARED count before anything is read out
+        // of the list it bounds, so a document past one is refused without this
+        // handler having allocated a record per item of it.
+        let declared_resources = json_array(document, DOCUMENT_PATH, "resources")?;
+        if declared_resources.len() > crate::state::MAX_RESOURCES_PER_APP_VERSION {
+            return Err(too_many_resources(declared_resources.len()));
+        }
+        let mut resources = Vec::with_capacity(declared_resources.len());
+        for (index, item) in declared_resources.iter().enumerate() {
+            resources.push(TemplateResource::parse(
+                item,
+                &format!("{DOCUMENT_PATH}.resources[{index}]"),
+            )?);
+        }
+
+        let declared_components = json_array(document, DOCUMENT_PATH, "appComponents")?;
+        if declared_components.len() > crate::state::MAX_APP_COMPONENTS_PER_APP_VERSION {
+            return Err(too_many_app_components(declared_components.len()));
+        }
+        let mut app_components = Vec::with_capacity(declared_components.len());
+        for (index, item) in declared_components.iter().enumerate() {
+            app_components.push(TemplateAppComponent::parse(
+                item,
+                &format!("{DOCUMENT_PATH}.appComponents[{index}]"),
+            )?);
+        }
+
+        Ok(Self {
+            resources,
+            app_components,
+            excluded: excluded_logical_resource_ids(document)?,
+            additional_info: json_additional_info(document, DOCUMENT_PATH, "additionalInfo")?,
+        })
+    }
+
+    /// What this document stores in a draft version that currently holds `held`.
+    ///
+    /// The document is the application's whole structure, so what it states
+    /// REPLACES the version's resources and Application Components rather than
+    /// adding to them: a resource the document no longer lists is no longer part
+    /// of the application, which is exactly what makes the document a client reads,
+    /// edits and writes back the one record of what the draft holds.
+    fn stored_contents(
+        &self,
+        held: &crate::state::AppVersionContents,
+        region: &str,
+        account: &str,
+    ) -> Result<StoredTemplate, PutDraftAppVersionTemplateError> {
+        // The store is bounded, so a document past a ceiling is refused BEFORE
+        // anything is stored from it. Both the included and the excluded resources
+        // are records of the version, so both count against the one ceiling; each
+        // list was bounded on its own as it was read.
+        let resource_count = self.resources.len() + self.excluded.len();
+        if resource_count > crate::state::MAX_RESOURCES_PER_APP_VERSION {
+            return Err(too_many_resources(resource_count));
+        }
+        if self.app_components.len() > crate::state::MAX_APP_COMPONENTS_PER_APP_VERSION {
+            return Err(too_many_app_components(self.app_components.len()));
+        }
+
+        let resource_names = self.resource_names()?;
+        let app_components = self.stored_app_components()?;
+        let mut resources = ::std::collections::BTreeMap::new();
+
+        for (resource, name) in self.resources.iter().zip(&resource_names.per_resource) {
+            let key = crate::state::logical_resource_key(&resource.logical_resource_id);
+            // The `logicalResourceId` identifies a resource within one app version,
+            // so one document cannot declare two resources under it.
+            if resources.contains_key(&key) {
+                return Err(duplicate_resource(
+                    &resource.logical_resource_id.identifier,
+                ));
+            }
+            let held = held.resources.get(&key);
+            resources.insert(
+                key,
+                PhysicalResource {
+                    app_components: Some(self.assigned_components(name.as_deref())),
+                    resource_name: name.clone(),
+                    logical_resource_id: resource.logical_resource_id.clone(),
+                    physical_resource_id: physical_resource_id(
+                        &resource.logical_resource_id,
+                        held,
+                        region,
+                        account,
+                    ),
+                    resource_type: resource.resource_type.clone(),
+                    additional_info: resource.additional_info.clone(),
+                    // A resource the document lists under `resources` is IN the
+                    // application: "Don't add the resources that you want to
+                    // exclude" (the member's own documentation).
+                    excluded: Some(false),
+                    // This resource was declared through the application's
+                    // template, which is one of the two values the modelled
+                    // `ResourceSourceType` enum carries — unless the draft already
+                    // held it, in which case it keeps the source it was found by.
+                    source_type: held
+                        .and_then(|held| held.source_type.clone())
+                        .or_else(|| Some(APP_TEMPLATE_SOURCE_TYPE.to_string())),
+                    // Nothing in the template document names a parent resource, so
+                    // a resource the draft already held keeps the one it has.
+                    parent_resource_name: held
+                        .and_then(|held| held.parent_resource_name.clone()),
+                },
+            );
+        }
+
+        // Every component's `resourceNames` names INCLUDED resources ("The list of
+        // included resources that are assigned to the Application Component"), so a
+        // name no resource of this document answers to groups nothing.
+        for component in &self.app_components {
+            for name in &component.resource_names {
+                if !resource_names.stated.contains(name) {
+                    return Err(invalid_template(&format!(
+                        "an Application Component is assigned the resource {}, which the \
+                         template does not include",
+                        crate::state::elided(name)
+                    )));
+                }
+            }
+        }
+
+        let mut declared_exclusions = ::std::collections::BTreeMap::new();
+        for logical in &self.excluded {
+            let key = crate::state::logical_resource_key(logical);
+            // An exclusion names a LOGICAL resource rather than a record, so what it
+            // does depends on what the version has for that logical resource: a
+            // resource this document declares, or one the draft already holds, is
+            // marked out of the assessment, keeping everything else known about it;
+            // one the version holds nothing for is stored as the exclusion it is,
+            // because the document states which resources are excluded and not what
+            // they are.
+            if let Some(declared) = resources.get_mut(&key) {
+                declared.excluded = Some(true);
+                continue;
+            }
+            match held.resources.get(&key) {
+                Some(held) => {
+                    resources.insert(
+                        key,
+                        PhysicalResource {
+                            excluded: Some(true),
+                            ..held.clone()
+                        },
+                    );
+                }
+                None => {
+                    declared_exclusions.insert(key, logical.clone());
+                }
+            }
+        }
+
+        Ok(StoredTemplate {
+            resources,
+            app_components,
+            additional_info: self.additional_info.clone(),
+            declared_exclusions,
+        })
+    }
+
+    /// The `resourceName` each of the document's resources is stored under, and the
+    /// whole set of names the document's resources answer to.
+    ///
+    /// A resource states its own `name`; one that states none is named by the
+    /// logical identifier it is declared under, exactly as `CreateAppVersionResource`
+    /// names a resource that carries no `resourceName`.
+    ///
+    /// Two resources of one version cannot share a name the DOCUMENT states: the
+    /// name is how an Application Component references a resource
+    /// (`AppComponent$resourceNames`) and one of the three members
+    /// `DescribeAppVersionResource` addresses a single resource by, so a shared one
+    /// would no longer resolve to one resource. A DERIVED name is taken only where
+    /// it is free — a logical identifier outside the modelled `EntityName` is not a
+    /// name a resource can carry, and a name another resource already answers to
+    /// stays that resource's — so a derived name is never the reason a template is
+    /// refused.
+    fn resource_names(&self) -> Result<ResourceNames, PutDraftAppVersionTemplateError> {
+        let mut stated: ::std::collections::BTreeSet<String> =
+            ::std::collections::BTreeSet::new();
+        for resource in &self.resources {
+            if let Some(name) = resource.resource_name.as_deref() {
+                if !stated.insert(name.to_string()) {
+                    return Err(duplicate_resource(name));
+                }
+            }
+        }
+
+        let mut per_resource: Vec<Option<String>> = Vec::with_capacity(self.resources.len());
+        for resource in &self.resources {
+            if let Some(name) = resource.resource_name.clone() {
+                per_resource.push(Some(name));
+                continue;
+            }
+            let identifier = resource.logical_resource_id.identifier.as_str();
+            let free = crate::state::matches_modeled_entity_name(identifier)
+                && stated.insert(identifier.to_string());
+            per_resource.push(free.then(|| identifier.to_string()));
+        }
+
+        Ok(ResourceNames {
+            per_resource,
+            stated,
+        })
+    }
+
+    /// The Application Components the document assigns the resource named `name`
+    /// to, in the order the document declares them.
+    ///
+    /// The assignment is stated on the COMPONENT side of the document
+    /// (`resourceNames`) and stored on the RESOURCE side
+    /// (`PhysicalResource$appComponents`), which is where every reader of this
+    /// service reads it from. A resource with no name is referenced by no component,
+    /// so it is assigned to none.
+    fn assigned_components(&self, name: Option<&str>) -> Vec<AppComponent> {
+        let Some(name) = name else {
+            return Vec::new();
+        };
+        self.app_components
+            .iter()
+            .filter(|declared| declared.resource_names.iter().any(|stated| stated == name))
+            .map(|declared| declared.stored_component())
+            .collect()
+    }
+
+    /// The document's Application Components, keyed by the `id` they are addressed
+    /// by — the same key `CreateAppVersionAppComponent` stores one under.
+    ///
+    /// The AppCommon component the SERVICE maintains in every app version is not
+    /// among them: it belongs to a version by virtue of the application existing,
+    /// so nothing creates it and nothing redefines it, and a document that states
+    /// it — every document a template read renders does — states what is already
+    /// there. The resources it groups are unaffected: an assignment is stored on
+    /// the resource.
+    fn stored_app_components(
+        &self,
+    ) -> Result<
+        ::std::collections::BTreeMap<String, AppComponent>,
+        PutDraftAppVersionTemplateError,
+    > {
+        let mut components = ::std::collections::BTreeMap::new();
+        let mut declared_ids: ::std::collections::BTreeSet<String> =
+            ::std::collections::BTreeSet::new();
+        for declared in &self.app_components {
+            let component = declared.stored_component();
+            let id = component
+                .id
+                .clone()
+                .unwrap_or_else(|| component.name.clone());
+            // The `id` identifies a component within one app version, so one
+            // document cannot declare two components under it.
+            if !declared_ids.insert(id.clone()) {
+                return Err(invalid_template(&format!(
+                    "the Application Component {} is declared more than once",
+                    crate::state::elided(&id)
+                )));
+            }
+            if id == crate::state::APP_COMMON_COMPONENT_ID {
+                continue;
+            }
+            components.insert(id, component);
+        }
+        Ok(components)
+    }
+}
+
+impl TemplateResource {
+    /// One `resources` item, read from `value` at the document path `path`.
+    fn parse(
+        value: &::serde_json::Value,
+        path: &str,
+    ) -> Result<Self, PutDraftAppVersionTemplateError> {
+        let resource = json_object(value, path)?;
+        let logical_resource_id = logical_resource_id(resource, path)?;
+
+        // The type says what KIND of resource the application depends on, so it has
+        // to name a type this service supports — the same catalogue
+        // `CreateAppVersionResource` judges its `resourceType` against, stated here
+        // in the same words.
+        let resource_type = json_string(resource, path, "type")?
+            .ok_or_else(|| missing_member(path, "type"))?;
+        if !crate::state::is_supported_resource_type(&resource_type) {
+            return Err(invalid_request(crate::state::invalid_resource_type_message(
+                &resource_type,
+            )));
+        }
+
+        // The name is stored as `PhysicalResource$resourceName`, a modelled
+        // `EntityName`: a value outside that pattern is not a name a resource can
+        // carry, and nothing validated this one — it arrived inside a string.
+        let resource_name = json_string(resource, path, "name")?;
+        if let Some(name) = resource_name.as_deref() {
+            if !crate::state::matches_modeled_entity_name(name) {
+                return Err(invalid_template(&format!(
+                    "{path}.name does not name a resource"
+                )));
+            }
+        }
+
+        Ok(Self {
+            logical_resource_id,
+            resource_type,
+            resource_name,
+            additional_info: json_additional_info(resource, path, "additionalInfo")?,
+        })
+    }
+}
+
+/// The names one document's resources answer to: the name of each resource in the
+/// order the document declares them, and every name the document states.
+#[derive(Debug)]
+struct ResourceNames {
+    /// One entry per item of the document's `resources`, `None` for a resource
+    /// that neither states a name nor can be named by its logical identifier.
+    per_resource: Vec<Option<String>>,
+    /// Every name the document's resources answer to — what a component's
+    /// `resourceNames` is resolved against.
+    stated: ::std::collections::BTreeSet<String>,
+}
+
+impl TemplateAppComponent {
+    /// One `appComponents` item, read from `value` at the document path `path`.
+    fn parse(
+        value: &::serde_json::Value,
+        path: &str,
+    ) -> Result<Self, PutDraftAppVersionTemplateError> {
+        let component = json_object(value, path)?;
+
+        let name = json_string(component, path, "name")?
+            .ok_or_else(|| missing_member(path, "name"))?;
+        if !matches_modeled_app_component_name(&name) {
+            return Err(invalid_template(&format!(
+                "{path}.name does not name an Application Component"
+            )));
+        }
+
+        // The type has to name an Application Component type, judged by the same
+        // rule `CreateAppVersionAppComponent` judges its own `type` by and stated
+        // in the same words.
+        let r#type = json_string(component, path, "type")?
+            .ok_or_else(|| missing_member(path, "type"))?;
+        if !crate::state::is_app_component_type(&r#type) {
+            return Err(invalid_request(
+                crate::state::invalid_app_component_type_message(&r#type),
+            ));
+        }
+
+        // `id` is optional in the document while `name` is required, and the id is
+        // what every later call addresses the component by, so a component that
+        // states no id is addressed by the name the client chose — exactly as one
+        // created through `CreateAppVersionAppComponent` is.
+        let id = json_string(component, path, "id")?;
+        if let Some(id) = id.as_deref() {
+            if !matches_modeled_app_component_name(id) {
+                return Err(invalid_template(&format!(
+                    "{path}.id does not identify an Application Component"
+                )));
+            }
+        }
+
+        Ok(Self {
+            component: AppComponent {
+                id: Some(id.unwrap_or_else(|| name.clone())),
+                name,
+                r#type,
+                additional_info: json_additional_info(component, path, "additionalInfo")?,
+            },
+            resource_names: json_string_list(component, path, "resourceNames")?,
+        })
+    }
+
+    /// This component as the version stores it.
+    ///
+    /// A component whose id is the AppCommon component's IS that component — the
+    /// one the service maintains in every app version — so it is stored as the
+    /// service defines it rather than as the document restates it: a caller neither
+    /// creates it nor redefines it.
+    fn stored_component(&self) -> AppComponent {
+        if self.component.id.as_deref() == Some(crate::state::APP_COMMON_COMPONENT_ID) {
+            return crate::state::app_common_component();
+        }
+        self.component.clone()
+    }
+}
+
+/// The path the refusals name the document's own root by.
+const DOCUMENT_PATH: &str = "appTemplateBody";
+
+/// The `PhysicalResource$sourceType` of a resource declared through an app
+/// template: one of the two values the modelled `ResourceSourceType` enum carries
+/// (`AppTemplate`, `Discovered`).
+const APP_TEMPLATE_SOURCE_TYPE: &str = "AppTemplate";
+
+/// The `PhysicalResourceId$type` of a resource no mapping has named a physical
+/// resource for: one of the two values the modelled `PhysicalIdentifierType` enum
+/// carries — "an Resilience Hub-native identifier", as against an ARN.
+const NATIVE_IDENTIFIER_TYPE: &str = "Native";
+
+/// The longest a `String255` is, the shape every identifier and source name of a
+/// `logicalResourceId` targets (`smithy_query query="shape"
+/// shape="LogicalResourceId"`: `identifier`, `logicalStackName`,
+/// `terraformSourceName` and `eksSourceName` all target `String255`, `length`
+/// 1..255).
+const STRING_255_MAX_LENGTH: usize = 255;
+
+/// The longest an `EntityName255` is — the shape `AppComponent$name` and
+/// `AppComponent$id` target (`^[A-Za-z0-9][A-Za-z0-9_\-]{0,254}$`).
+const ENTITY_NAME_255_MAX_LENGTH: usize = 255;
+
+/// Whether `value` satisfies the `@pattern` of `EntityName255`, the shape
+/// `AppComponent$name` and `AppComponent$id` target (`smithy_query query="shape"
+/// shape="AppComponent"`): an alphanumeric head, then up to 254 more characters out
+/// of alphanumerics, `_` and `-`.
+///
+/// A component name and id arrive inside the template document rather than as
+/// modelled members, so nothing has judged them by the time they reach here — while
+/// both are reported back through members the model DOES constrain.
+fn matches_modeled_app_component_name(value: &str) -> bool {
+    let mut characters = value.chars();
+    let Some(head) = characters.next() else {
+        return false;
+    };
+    if !head.is_ascii_alphanumeric() {
+        return false;
+    }
+    let mut tail_length = 0usize;
+    for character in characters {
+        if !(character.is_ascii_alphanumeric() || character == '_' || character == '-') {
+            return false;
+        }
+        tail_length += 1;
+        if tail_length >= ENTITY_NAME_255_MAX_LENGTH {
+            return false;
+        }
+    }
+    true
+}
+
+/// The physical resource behind one logical resource of the template.
+///
+/// A template document declares LOGICAL resources and carries no physical
+/// identifier at all, so a resource the draft already holds keeps the physical
+/// resource it was mapped to, and one this document introduces is addressed by the
+/// identifier the template declared it under — a Resilience Hub-native identifier,
+/// as against the ARN a mapping or a resolution supplies.
+fn physical_resource_id(
+    logical: &LogicalResourceId,
+    held: Option<&PhysicalResource>,
+    region: &str,
+    account: &str,
+) -> PhysicalResourceId {
+    if let Some(held) = held {
+        return held.physical_resource_id.clone();
+    }
+    PhysicalResourceId {
+        identifier: logical.identifier.clone(),
+        r#type: NATIVE_IDENTIFIER_TYPE.to_string(),
+        aws_region: Some(region.to_string()),
+        aws_account_id: Some(account.to_string()),
+    }
+}
+
+/// One `logicalResourceId` object, read from the member of `parent` the document
+/// states it under.
+fn logical_resource_id(
+    parent: &::serde_json::Map<String, ::serde_json::Value>,
+    path: &str,
+) -> Result<LogicalResourceId, PutDraftAppVersionTemplateError> {
+    let path = format!("{path}.logicalResourceId");
+    let value = parent
+        .get("logicalResourceId")
+        .ok_or_else(|| invalid_template(&format!("{path} is required")))?;
+    let logical = json_object(value, &path)?;
+
+    let identifier = json_string_255(logical, &path, "identifier")?
+        .ok_or_else(|| missing_member(&path, "identifier"))?;
+
+    // `resourceGroupName` targets the modelled `EntityName`, a narrower shape than
+    // the `String255` the logical id's other members target.
+    let resource_group_name = json_string_255(logical, &path, "resourceGroupName")?;
+    if let Some(group) = resource_group_name.as_deref() {
+        if !crate::state::matches_modeled_entity_name(group) {
+            return Err(invalid_template(&format!(
+                "{path}.resourceGroupName does not name a resource group"
+            )));
+        }
+    }
+
+    Ok(LogicalResourceId {
+        identifier,
+        logical_stack_name: json_string_255(logical, &path, "logicalStackName")?,
+        resource_group_name,
+        terraform_source_name: json_string_255(logical, &path, "terraformSourceName")?,
+        eks_source_name: json_string_255(logical, &path, "eksSourceName")?,
+    })
+}
+
+/// The `member` of `object` as a `String255` — the shape every identifier and
+/// source name of a `logicalResourceId` targets — `None` when the document states
+/// no such member.
+fn json_string_255(
+    object: &::serde_json::Map<String, ::serde_json::Value>,
+    path: &str,
+    member: &str,
+) -> Result<Option<String>, PutDraftAppVersionTemplateError> {
+    let Some(value) = json_string(object, path, member)? else {
+        return Ok(None);
+    };
+    let length = value.chars().count();
+    if length == 0 || length > STRING_255_MAX_LENGTH {
+        return Err(invalid_template(&format!(
+            "{path}.{member} is {length} characters; it is 1 to {STRING_255_MAX_LENGTH} \
+             characters"
+        )));
+    }
+    Ok(Some(value))
+}
+
+/// The `excludedResources` the document states: the object the service's own
+/// template read renders (`{"logicalResourceIds": [..]}`), or the array of such
+/// objects the member's documentation describes — a client that edits the document
+/// it read writes the first back, and one that composes a document from the
+/// documentation writes the second.
+fn excluded_logical_resource_ids(
+    document: &::serde_json::Map<String, ::serde_json::Value>,
+) -> Result<Vec<LogicalResourceId>, PutDraftAppVersionTemplateError> {
+    let path = format!("{DOCUMENT_PATH}.excludedResources");
+    let Some(excluded) = document.get("excludedResources") else {
+        return Ok(Vec::new());
+    };
+    if excluded.is_null() {
+        return Ok(Vec::new());
+    }
+
+    let groups: Vec<&::serde_json::Value> = match excluded {
+        ::serde_json::Value::Array(items) => items.iter().collect(),
+        other => vec![other],
+    };
+
+    let mut logical_ids = Vec::new();
+    for (group_index, group) in groups.iter().enumerate() {
+        let group_path = match excluded {
+            ::serde_json::Value::Array(_) => format!("{path}[{group_index}]"),
+            _ => path.clone(),
+        };
+        let group = json_object(group, &group_path)?;
+        let declared = json_array(group, &group_path, "logicalResourceIds")?;
+        // The exclusions are records of the version too, so they are bounded by
+        // the same ceiling, applied before anything is read out of the list.
+        if logical_ids.len() + declared.len() > crate::state::MAX_RESOURCES_PER_APP_VERSION {
+            return Err(too_many_resources(logical_ids.len() + declared.len()));
+        }
+        for (index, item) in declared.iter().enumerate() {
+            let item_path = format!("{group_path}.logicalResourceIds[{index}]");
+            let item = json_object(item, &item_path)?;
+            let mut wrapper = ::serde_json::Map::new();
+            wrapper.insert(
+                "logicalResourceId".to_string(),
+                ::serde_json::Value::Object(item.clone()),
+            );
+            logical_ids.push(logical_resource_id(&wrapper, &item_path)?);
+        }
+    }
+    Ok(logical_ids)
+}
+
+/// `value` as a JSON object, or the refusal for a document that states something
+/// else at `path`.
+fn json_object<'a>(
+    value: &'a ::serde_json::Value,
+    path: &str,
+) -> Result<&'a ::serde_json::Map<String, ::serde_json::Value>, PutDraftAppVersionTemplateError> {
+    value
+        .as_object()
+        .ok_or_else(|| invalid_template(&format!("{path} is not a JSON object")))
+}
+
+/// The `member` of `object` as an array — an EMPTY one when the document states no
+/// such member, because a template that declares no resources, no components or no
+/// exclusions declares none rather than being malformed.
+fn json_array<'a>(
+    object: &'a ::serde_json::Map<String, ::serde_json::Value>,
+    path: &str,
+    member: &str,
+) -> Result<&'a [::serde_json::Value], PutDraftAppVersionTemplateError> {
+    match object.get(member) {
+        None | Some(::serde_json::Value::Null) => Ok(&[]),
+        Some(value) => value
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or_else(|| {
+                invalid_template(&format!(
+                    "{path}.{} is not an array",
+                    crate::state::elided(member)
+                ))
+            }),
+    }
+}
+
+/// The `member` of `object` as a string, `None` when the document states no such
+/// member.
+fn json_string(
+    object: &::serde_json::Map<String, ::serde_json::Value>,
+    path: &str,
+    member: &str,
+) -> Result<Option<String>, PutDraftAppVersionTemplateError> {
+    match object.get(member) {
+        None | Some(::serde_json::Value::Null) => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(|value| Some(value.to_string()))
+            .ok_or_else(|| invalid_template(&format!("{path}.{member} is not a string"))),
+    }
+}
+
+/// The `member` of `object` as a list of strings — an empty one when the document
+/// states no such member.
+fn json_string_list(
+    object: &::serde_json::Map<String, ::serde_json::Value>,
+    path: &str,
+    member: &str,
+) -> Result<Vec<String>, PutDraftAppVersionTemplateError> {
+    let mut values = Vec::new();
+    for item in json_array(object, path, member)? {
+        let value = item.as_str().ok_or_else(|| {
+            // `member` can be a caller-chosen map key (an `additionalInfo` entry's
+            // name), so it is elided exactly as an echoed value is.
+            invalid_template(&format!(
+                "{path}.{} holds a value that is not a string",
+                crate::state::elided(member)
+            ))
+        })?;
+        values.push(value.to_string());
+    }
+    Ok(values)
+}
+
+/// The `member` of `object` as an `AdditionalInfoMap` — a map of name to value
+/// list, with the modelled `@length` of the value list enforced in the same words
+/// every other handler of this service enforces it in.
+fn json_additional_info(
+    object: &::serde_json::Map<String, ::serde_json::Value>,
+    path: &str,
+    member: &str,
+) -> Result<Option<::std::collections::HashMap<String, Vec<String>>>, PutDraftAppVersionTemplateError>
+{
+    let value = match object.get(member) {
+        None | Some(::serde_json::Value::Null) => return Ok(None),
+        Some(value) => value,
+    };
+    let path = format!("{path}.{member}");
+    let stated = json_object(value, &path)?;
+    let mut info = ::std::collections::HashMap::with_capacity(stated.len());
+    for key in stated.keys() {
+        info.insert(key.clone(), json_string_list(stated, &path, key)?);
+    }
+    if let Some(message) = crate::state::additional_info_violation(&path, &info) {
+        return Err(invalid_request(message));
+    }
+    Ok(Some(info))
+}
+
+/// The refusal for a document that leaves out a member it has to state.
+fn missing_member(path: &str, member: &str) -> PutDraftAppVersionTemplateError {
+    invalid_template(&format!("{path}.{member} is required"))
+}
+
+/// A 400 `ValidationException` for an `appTemplateBody` that states no app
+/// template, naming the part of the document that is wrong by the path the
+/// document states it under.
+fn invalid_template(reason: &str) -> PutDraftAppVersionTemplateError {
+    invalid_request(format!("Invalid app template body: {reason}."))
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> PutDraftAppVersionTemplateError {
+    PutDraftAppVersionTemplateErrorModeled::InternalServerException(InternalServerException {
+        message: Some("resiliencehub state is unavailable on this engine".to_string()),
+    })
+    .into()
+}
+
+/// A 404 `ResourceNotFoundException` for an `appArn` that was never created, or was
+/// deleted.
+fn app_not_found(app_arn: &str) -> PutDraftAppVersionTemplateError {
+    PutDraftAppVersionTemplateErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::app_not_found_message(app_arn)),
+        resource_id: Some(app_arn.to_string()),
+        resource_type: Some("App".to_string()),
+    })
+    .into()
+}
+
+/// A 400 `ValidationException` — this operation's OWN modelled one — for a request
+/// outside a rule the boundary validator could not reach.
+fn invalid_request(message: String) -> PutDraftAppVersionTemplateError {
+    PutDraftAppVersionTemplateErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The 409 for a document that declares one resource twice — by its
+/// `logicalResourceId` or by the name it is addressed under — stated in the words
+/// this service states a duplicated template resource in.
+fn duplicate_resource(resource_id: &str) -> PutDraftAppVersionTemplateError {
+    PutDraftAppVersionTemplateErrorModeled::ConflictException(ConflictException {
+        message: Some(crate::state::duplicate_template_resource_message(resource_id)),
+        resource_id: Some(resource_id.to_string()),
+        resource_type: Some("PhysicalResource".to_string()),
+    })
+    .into()
+}
+
+/// The 400 for a document declaring more resources than one app version holds.
+///
+/// This operation models no `ServiceQuotaExceededException`, so the ceiling is
+/// reported through the channel its model does offer for a request this service
+/// will not carry out, naming the ceiling.
+fn too_many_resources(declared: usize) -> PutDraftAppVersionTemplateError {
+    invalid_request(format!(
+        "the app template declares {declared} resources; this emulator stores at most {} \
+         per app version",
+        crate::state::MAX_RESOURCES_PER_APP_VERSION
+    ))
+}
+
+/// The 400 for a document declaring more Application Components than one app
+/// version holds; see [`too_many_resources`].
+fn too_many_app_components(declared: usize) -> PutDraftAppVersionTemplateError {
+    invalid_request(format!(
+        "the app template declares {declared} Application Components; this emulator stores at \
+         most {} per app version",
+        crate::state::MAX_APP_COMPONENTS_PER_APP_VERSION
+    ))
+}
+

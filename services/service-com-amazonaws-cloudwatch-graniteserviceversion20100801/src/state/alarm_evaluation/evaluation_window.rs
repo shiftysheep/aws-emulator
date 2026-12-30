@@ -20,15 +20,22 @@
 //!   optionally in a specific time zone" (`WallClockWindow`), so its range begins at the
 //!   boundary the alarm's own period repeats at.
 //!
-//! What the two windows share is which periods of their grid an evaluation GRADES: the ones that
-//! have CLOSED, and only those. An alarm "re-evaluates once per period" over the periods the
-//! metric is aggregated into — "CloudWatch aggregates all data points with time stamps that fall
-//! within each one-hour period" — so the period the clock is in is STILL BEING PUBLISHED INTO: it
-//! is not aggregated into a datapoint, and nothing of it is graded, until its own boundary has
-//! passed. Which is why the chain from a publish to the state it decides, and to the actions that
-//! state invokes, cannot complete inside the period it grades, whatever granularity the series is
-//! stored at. Where the two windows differ is where the boundaries between the periods fall, and
-//! so which span the periods counted back from the end cover.
+//! What the two windows share is HOW a period is aggregated: "CloudWatch aggregates all data
+//! points with time stamps that fall within each one-hour period", so which period a datapoint
+//! belongs to is decided by its own time stamp against the boundaries of the grid it is graded on.
+//! Where the two differ is where those boundaries fall AND which of the periods they lay an
+//! evaluation grades:
+//!
+//! * an ALIGNED grid grades the periods that have CLOSED, and only those: the aligned period the
+//!   clock is in is still being published into, so nothing of it is aggregated into a datapoint
+//!   until its own boundary has passed, and the chain from a publish to the state it decides
+//!   cannot complete inside the period it grades;
+//! * a ROLLING grid's range advances with the evaluation instant ([`rolling_range_end`]), so the
+//!   period it ends in is graded as it stands — the window a client chooses "when you need the
+//!   fastest detection", whose range reaches the newest measurement there is rather than the
+//!   newest calendar boundary that has passed.
+//!
+//! ([`EvaluationGrid::newest_graded_period`] is the one reading of both.)
 //!
 //! The zone the boundaries are the clock's own in is the one the window names, and it shifts
 //! them "for all periods, including periods of one hour or shorter"
@@ -182,19 +189,31 @@ impl EvaluationGrid {
     /// The newest period of this grid an evaluation running at `now_secs` GRADES, as a count of
     /// whole periods.
     ///
-    /// It is the newest period of this grid that has CLOSED — the one before the period the
-    /// evaluation instant falls in. The period the clock is in is still being published into:
-    /// "CloudWatch aggregates all data points with time stamps that fall within each one-hour
-    /// period", and that aggregation is not in until the period's own boundary has passed, so an
-    /// evaluation can conclude nothing of it — neither that it held nothing, nor that what it
-    /// holds now is what it will hold. Both grids withhold it alike; where they differ is only
-    /// where the boundary between two periods falls ([`Self::boundary_shift_secs`]), which for a
-    /// rolling range is counted back from the granule the series is read at rather than laid on
-    /// the calendar — so a rolling range reaches a closed granule that an aligned grid's open
-    /// period still covers.
+    /// The two grids answer this differently, and it is the whole of what a client chooses an
+    /// evaluation window for:
+    ///
+    /// * an ALIGNED grid grades the newest period that has CLOSED — the one before the period the
+    ///   evaluation instant falls in. Such a window "aligns the evaluated range to fixed clock
+    ///   boundaries that match the alarm's period" (`WallClockWindow`), and the aligned period the
+    ///   clock is in is still being published into: "CloudWatch aggregates all data points with
+    ///   time stamps that fall within each one-hour period", and that aggregation is not in until
+    ///   the period's own boundary has passed, so an evaluation can conclude nothing of it —
+    ///   neither that it held nothing, nor that what it holds now is what it will hold;
+    /// * a ROLLING grid grades the period that ends where its range ends ([`rolling_range_end`]),
+    ///   which is the period the evaluation instant itself falls in. A sliding window "advances
+    ///   each time the alarm is evaluated, forming a rolling time window" (`SlidingWindow`) and is
+    ///   what a client chooses "when you need the fastest detection": its range is not waiting for
+    ///   a calendar boundary to pass, so a datapoint published into the period the clock is in is
+    ///   graded by the next evaluation rather than by the one after that period's boundary.
     #[must_use]
     pub fn newest_graded_period(self, now_secs: f64, period: f64) -> f64 {
-        self.period_index(now_secs, now_secs, period) - 1.0
+        if self.aligned {
+            return self.period_index(now_secs, now_secs, period) - 1.0;
+        }
+        // The boundaries of a rolling grid are counted back from the end its range has rolled to,
+        // so that end is itself a boundary ([`Self::boundary_shift_secs`]): the period it opens is
+        // the one after the newest this evaluation grades.
+        self.period_index(now_secs, rolling_range_end(now_secs, period), period) - 1.0
     }
 
     /// The instant the range an evaluation running at `now_secs` grades ENDS at, the range being
@@ -258,8 +277,11 @@ impl EvaluationGrid {
     /// instant, for periods `period` seconds wide — the span the evaluation range has to reach
     /// back over on top of the look-back ([`super::evaluation_range_periods`]).
     ///
-    /// However long the period the clock is in has been open, since nothing of that period is
-    /// graded yet: nothing at the boundary, and almost a whole period just before the next one.
+    /// For an ALIGNED grid, however long the period the clock is in has been open, since nothing
+    /// of that period is graded yet: nothing at the boundary, and almost a whole period just
+    /// before the next one. A ROLLING range lags that instant by nothing at all — it advances with
+    /// it ([`rolling_range_end`]) — so such an alarm's evaluation range reaches back exactly the
+    /// span the look-back and the storage granularity ask for.
     #[must_use]
     pub fn lag_secs(self, now_secs: f64, period: f64) -> f64 {
         (now_secs - self.range_end(now_secs, period)).max(0.0)
@@ -271,23 +293,28 @@ impl EvaluationGrid {
 /// ([`EvaluationGrid::boundary_shift_secs`]).
 ///
 /// A rolling range "advances each time the alarm is evaluated, forming a rolling time window"
-/// (`SlidingWindow`), so where it ends is decided by the clock: the newest instant the series it
-/// grades has a value at, which is the granularity that series is stored at — the minute a
-/// regular-resolution datapoint is aggregated into ([`REGULAR_RESOLUTION_SECS`]), or the alarm's
-/// own period where that is finer, which is the granularity a high-resolution series is folded
-/// at. A range ending between two of those instants would open its span at a boundary no series
-/// this store holds has a value at.
+/// (`SlidingWindow`), so where it ends is decided by the clock: it advances WITH the evaluation
+/// instant, which is why such a window is the one to choose "when you need the fastest detection
+/// and the calendar boundaries of the data don't matter" — the range reaches the newest
+/// measurement there is rather than waiting for a calendar boundary to pass.
 ///
-/// The granule the clock is IN is left out: it is still being published into, so the end is where
-/// that granule began rather than where it will end. The end therefore MOVES with the clock,
-/// a granule at a time, and the boundaries counted back from it move with it — which is what
-/// makes a rolling range reach back across the boundary the alarm's period repeats at, and what
-/// tells it apart from an aligned one. Where the period is no wider than that granularity — a
-/// one-minute or high-resolution alarm — this end is a multiple of the period itself, so such an
-/// alarm's grid is exactly the one its metric is aggregated into.
+/// It ends on the granularity the series it grades is read at — the minute a regular-resolution
+/// datapoint is aggregated into ([`REGULAR_RESOLUTION_SECS`]), or the alarm's own period where
+/// that is finer, which is the granularity a high-resolution series is folded at. A range ending
+/// between two of those instants would open its span at a boundary no series this store holds has
+/// a value at. So the end is the end of the granule the clock is IN: that granule is the one the
+/// newest datapoint of the series was aggregated into, and a range stopping at its start would
+/// leave the newest measurement for a later evaluation — exactly the wait a sliding window exists
+/// to avoid.
+///
+/// The end therefore MOVES with the clock, a granule at a time, and the boundaries counted back
+/// from it move with it — which is what makes a rolling range reach back across the boundary the
+/// alarm's period repeats at, and what tells it apart from an aligned one. Where the period is no
+/// wider than that granularity — a one-minute or high-resolution alarm — this end is a multiple of
+/// the period itself, so such an alarm's grid is exactly the one its metric is aggregated into.
 fn rolling_range_end(now_secs: f64, period: f64) -> f64 {
     let granularity = period.clamp(1.0, REGULAR_RESOLUTION_SECS);
-    (now_secs / granularity).floor() * granularity
+    (now_secs / granularity).floor() * granularity + granularity
 }
 
 /// The zone an ALIGNED window lays its boundaries on the clock of.

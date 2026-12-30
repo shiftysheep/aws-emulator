@@ -139,6 +139,15 @@ pub(super) use crate::state::provisioning::s3files_resources::{
     S3FILES_ACCESS_POINT, S3FILES_FILE_SYSTEM, S3FILES_FILE_SYSTEM_POLICY, S3FILES_MOUNT_TARGET,
 };
 
+// The two IAM Identity Center identity-store types: their own NAMES and the names of the
+// attributes each publishes live beside the arms that provision them
+// ([`crate::state::provisioning::identitystore_resources`]), so this catalogue and the
+// provisioner cannot name the same attribute differently.
+pub(super) use crate::state::provisioning::identitystore_resources;
+pub(super) use crate::state::provisioning::identitystore_resources::{
+    IDENTITYSTORE_GROUP, IDENTITYSTORE_GROUP_MEMBERSHIP,
+};
+
 /// Amazon EFS's ARN namespace, which its own model carries as `awsService.arnNamespace`
 /// (`elasticfilesystem`) — the service segment of a file system's and an access point's ARN.
 pub(super) const EFS_ARN_NAMESPACE: &str = "elasticfilesystem";
@@ -438,6 +447,21 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // states.)
         || resource_type
             == crate::state::provisioner::service_catalog_tag_options::SERVICECATALOG_TAG_OPTION
+        // An `AWS::EKS::CertificateAuthority` is one more: `CreateCertificateAuthority` takes
+        // the cluster the authority is appended to and no identifier at all, and answers the
+        // `id` Amazon EKS minted for it — the one every later call on the authority takes
+        // (`DescribeCertificateAuthority$certificateAuthorityId` and its siblings), so no
+        // naming rule could compute it and the declaration states only which cluster the
+        // authority belongs to
+        // ([`crate::state::provisioner::eks_capabilities`]). An `AWS::EKS::Capability` is in
+        // the same position: "Ref returns the capability ARN", and that ARN carries the
+        // identifier Amazon EKS drew for the capability beside the cluster, the kind and the
+        // name, so the identity in force is the one the create answered.
+        || matches!(
+            resource_type,
+            crate::state::provisioner::eks_capabilities::EKS_CERTIFICATE_AUTHORITY
+                | crate::state::provisioner::eks_capabilities::EKS_CAPABILITY
+        )
         || resource_type == APIGATEWAYV2_API
         // A REST API, a resource of one and a deployment of it are three more, for the same
         // reason the API Gateway v2 types below are: `CreateRestApi`, `CreateResource` and
@@ -1477,6 +1501,16 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // later call on a graph takes as its `GraphArn`, and no name CloudFormation decides is
         // such an ARN, so the identity in force is the one that service answered.
         || resource_type == DETECTIVE_GRAPH
+        // The two IAM IDENTITY CENTER identity-store types are two more: `CreateGroup` takes
+        // the group's display name and `CreateGroupMembership` the group and the member it
+        // binds, neither takes an identifier, and each answers the `ResourceId` the store drew
+        // (`^(arn:aws[a-z-]*:identitystore:::(user|group|membership)/)?([0-9a-f]{10}-|)…`, an
+        // 8-4-4-4-12 hexadecimal value). That id is what "Ref returns the GroupId" and "Ref
+        // returns the MembershipId" publish and what every later call of that API on the
+        // resource takes, and no name CloudFormation decides is such a value, so the identity
+        // in force is the one that service answered.
+        || resource_type == IDENTITYSTORE_GROUP
+        || resource_type == IDENTITYSTORE_GROUP_MEMBERSHIP
         // The two AMAZON INSPECTOR types are two more: neither `CreateFilter` nor
         // `CreateCodeSecurityScanConfiguration` takes an identifier — a declaration states the
         // filter's name, criteria and action, or the configuration's name, level and settings —
@@ -2033,6 +2067,18 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
             crate::state::provisioner::wafv2_logging::WAFV2_LOGGING_CONFIGURATION_IDENTITY
         }
         EKS_ACCESS_ENTRY => &["ClusterName", "PrincipalArn"],
+        // The two IAM Identity Center identity-store types: a group and a membership are each
+        // identified by the identifier the store MINTED together with the store it was minted
+        // in — every call of that API on one takes the `IdentityStoreId` beside the resource's
+        // own id, so that id names no resource on its own. The second part is the declaration's
+        // own value while the FIRST is the one the store mints, which the declaration cannot
+        // carry: [`composite_identity`] therefore answers `None` for one — as it does for the
+        // AmplifyUIBuilder entities above — and the identity is built from what the create
+        // answered instead ([`crate::state::provisioning::identitystore_resources::identity`]).
+        IDENTITYSTORE_GROUP => identitystore_resources::IDENTITYSTORE_GROUP_IDENTITY,
+        IDENTITYSTORE_GROUP_MEMBERSHIP => {
+            identitystore_resources::IDENTITYSTORE_GROUP_MEMBERSHIP_IDENTITY
+        }
         COGNITO_IDENTITY_POOL_PRINCIPAL_TAG => &["IdentityPoolId", "IdentityProviderName"],
         // An `AWS::Cognito::IdentityPoolRoleAttachment` is identified by the ONE pool whose
         // roles it sets. The attachment is no resource of Amazon Cognito Identity's own — a
@@ -3734,17 +3780,19 @@ fn is_not_an_attribute_of_the_type(
     logical_id: &str,
     attribute: &str,
 ) -> bool {
-    if attribute.contains('.') {
-        return false;
-    }
     let Some(resource) = scope.resources.get(logical_id) else {
         return false;
     };
     // A property the type's schema marks WRITE-ONLY is no attribute of the type whatever the
     // resource's own record happens to carry ([`super::write_only_properties`]): it travels to
-    // the create and is answered by no read, so a read of it can never resolve.
+    // the create and is answered by no read, so a read of it can never resolve — and neither can
+    // a read of a member under a structure that schema marks write-only, which `Fn::GetAtt`
+    // names by the dotted path to it.
     if super::is_write_only_property(&resource.resource_type, attribute) {
         return true;
+    }
+    if attribute.contains('.') {
+        return false;
     }
     if publishes_attribute(&resource.attributes, attribute) {
         return false;

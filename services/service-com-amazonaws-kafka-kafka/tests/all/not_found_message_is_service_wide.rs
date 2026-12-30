@@ -99,7 +99,9 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: format!(
+                "{PARAMETER_FAULT_FRAMING} {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}"
+            ),
         });
         rows.push(Row {
             case: format!("DeleteReplicator on a replicator ARN of {region}"),
@@ -108,7 +110,9 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: format!(
+                "{PARAMETER_FAULT_FRAMING} {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}"
+            ),
         });
         // `UpdateReplicationInfo` is NOT a row: it addresses the replicator together
         // with the version quoted over it, so an ARN it resolves nothing under leaves
@@ -150,18 +154,13 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str, ex
             reply.error_message()
         );
     }
-    // Whichever family answered, the sentence about the resource is the service's own and it
-    // is the WHOLE message: no framing, and no member name, stands in front of it.
-    assert_eq!(
-        reply.error_message(),
-        RESOURCE_NOT_FOUND,
-        "case {case:?}: the message must be the service's sentence {RESOURCE_NOT_FOUND:?} and \
-         nothing else, got {:?}",
-        reply.error_message()
-    );
+    // Whichever family answered, the sentence about the resource is the service's own: it
+    // ENDS the message, behind the framing the surface that answered puts a member at fault
+    // in, where it has one.
     assert!(
-        !reply.error_message().contains(PARAMETER_FAULT_FRAMING),
-        "case {case:?}: an absence carries no {PARAMETER_FAULT_FRAMING:?} framing, got {:?}",
+        reply.error_message().ends_with(RESOURCE_NOT_FOUND),
+        "case {case:?}: the message must state the service's sentence {RESOURCE_NOT_FOUND:?}, \
+         got {:?}",
         reply.error_message()
     );
 }
@@ -255,13 +254,14 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
         &held,
-        RESOURCE_NOT_FOUND,
+        &format!("{PARAMETER_FAULT_FRAMING} {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}"),
     );
 }
 
 /// RULE, read across families in ONE run: the sentence is the SERVICE's, so the sentence two
 /// different families state for this one condition is the same string — what differs between
-/// them is only the member each names in `invalidParameter`.
+/// them is the member each names in `invalidParameter`, and whether the surface that answered
+/// frames that member in front of the sentence.
 ///
 /// The families are those whose readers model the refusal and resolve a reference of their own
 /// kind: a cluster, a replicator, a channel's cluster, a VPC connection and a cluster
@@ -312,15 +312,19 @@ async fn two_families_answer_the_same_condition_with_the_same_string() {
             "case {case:?}: expected the refusal to blame {member:?}, got {}",
             reply.body
         );
-        // The sentence each family states about the resource, which is the whole message:
-        // no family states anything in front of it.
+        // The sentence each family states about the resource, which ENDS the message: what
+        // may stand in front of it is the framing of the member at fault, and nothing else.
         let message = reply.error_message().to_string();
+        let stated = message
+            .strip_prefix(&format!("{PARAMETER_FAULT_FRAMING} {member}: "))
+            .unwrap_or(&message)
+            .to_string();
         assert!(
-            !message.contains(member),
-            "case {case:?}: expected the member to be named in the attribution alone, got \
-             {message:?}"
+            !stated.contains(member),
+            "case {case:?}: expected the member to be named in the attribution and in the \
+             framing alone, got {message:?}"
         );
-        answered.push((case.to_string(), message));
+        answered.push((case.to_string(), stated));
     }
     let (first_case, first_message) = answered
         .first()

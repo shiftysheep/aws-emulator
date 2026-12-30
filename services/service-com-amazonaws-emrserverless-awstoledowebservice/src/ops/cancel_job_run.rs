@@ -143,7 +143,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names is resolved: a `shutdownGracePeriodInSeconds` outside the window this
         // service admits is a fault in the request, so it is refused whether or not the
         // route's labels name a job run that exists
-        // (`crate::state::admits_shutdown_grace_period`).
+        // (`crate::state::admits_shutdown_grace_period`). ZERO is not outside it: the member
+        // is a duration to wait before the job is forcefully terminated, so zero asks for no
+        // wait at all rather than for a wait shorter than the service's shortest, and it is
+        // the value a client that wants its run stopped at once sends.
         if let Some(seconds) = input.shutdown_grace_period_in_seconds {
             if !crate::state::admits_shutdown_grace_period(seconds) {
                 return Err(CancelJobRunErrorModeled::ValidationException(
@@ -197,8 +200,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `shutdownGracePeriodInSeconds` is "the duration in seconds to wait before
         // forcefully terminating the job after cancellation is requested" — a wait the
         // CALLER asked for, so it keeps its value, inside the window this service admits
-        // for it (judged at the top of this handler). With the member absent, the
-        // emulator's own transition span applies.
+        // for it (judged at the top of this handler). A zero asks for no wait, so the move to
+        // `CANCELLED` is due from the instant the cancel is answered. With the member absent,
+        // the emulator's own transition span applies.
         let grace = input
             .shutdown_grace_period_in_seconds
             .map(crate::state::shutdown_grace_period)

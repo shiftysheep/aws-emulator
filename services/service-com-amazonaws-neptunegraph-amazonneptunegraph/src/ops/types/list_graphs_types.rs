@@ -26,7 +26,7 @@ pub struct ListGraphsOutput {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.neptunegraph#GraphSummary")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct GraphSummary {
     pub id: String,
     pub name: String,
@@ -38,6 +38,6 @@ pub struct GraphSummary {
     pub replica_count: Option<i32>,
     pub kms_key_identifier: Option<String>,
     pub deletion_protection: Option<bool>,
-    pub compute_configuration: Option<ComputeConfiguration>,
+    pub compute_configuration: ComputeConfiguration,
 }
 

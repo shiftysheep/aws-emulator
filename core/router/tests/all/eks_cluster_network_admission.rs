@@ -194,10 +194,7 @@ fn left_no_cluster(
 
 #[test]
 fn a_cluster_network_is_admitted_on_what_ec2_reports_for_it() {
-    std::thread::Builder::new()
-        .name("eks-cluster-network-admission".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-cluster-network-admission", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -592,8 +589,5 @@ fn a_cluster_network_is_admitted_on_what_ec2_reports_for_it() {
                  report the network it was created with, got {}",
                 answer.text
             );
-        })
-        .expect("spawn the eks cluster-network-admission thread")
-        .join()
-        .expect("the eks cluster-network-admission thread");
+    });
 }

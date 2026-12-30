@@ -76,7 +76,14 @@
 //! material that cannot be exported — are not here: they are modelled errors the operations
 //! build themselves. The STATUS each of those is answered at is this service's too, and is
 //! decided once in [`wire`].
+//!
+//! ## The decision taken ahead of every handler
+//!
+//! Whether the CALLER may perform the action at all is not a property of the request's shape:
+//! it is the IAM decision [`authorization`] takes from the policies in force on the principal
+//! that signed, which every implemented operation asks for before it reads or writes anything.
 
+pub mod authorization;
 mod message_member;
 mod modes_of_use_type_discriminator;
 mod validation;

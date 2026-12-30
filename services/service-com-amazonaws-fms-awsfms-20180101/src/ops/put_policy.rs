@@ -14,19 +14,22 @@
 //!   administrative scope in force covers, which names the policy types the
 //!   administrator "can create and manage" and the Regions it "can perform
 //!   actions in" (`InvalidOperationException` otherwise,
-//!   [`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_creation_refusal`]);
+//!   [`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_write_refusal`]);
 //!   then the service mints the `PolicyId` and the
 //!   first `PolicyUpdateToken`, builds the policy ARN, and stores the whole
 //!   modelled `Policy` plus the request's `TagList`.
-//! * UPDATE (`Policy.PolicyId` present) — the policy must be one the
-//!   administrative scope governing it covers (a policy reported
-//!   `OUT_OF_ADMIN_SCOPE` is one the administrator "can view … but they can't
-//!   edit or delete"), and the request's `PolicyUpdateToken` must
+//! * UPDATE (`Policy.PolicyId` present) — BOTH the stored policy and the policy
+//!   the call would store must be ones the administrative scope in force covers
+//!   (a policy reported `OUT_OF_ADMIN_SCOPE` is one the administrator "can view
+//!   … but they can't edit or delete", and a policy of a type that scope does
+//!   not name is not the administrator's to write, whether the write mints it
+//!   or rewrites a covered policy into it), and the request's
+//!   `PolicyUpdateToken` must
 //!   equal the stored one (the model: "the `PolicyUpdateToken` in the request
 //!   must match the `PolicyUpdateToken` of the current policy version"), and a
 //!   successful update rotates it. An unknown id is `ResourceNotFoundException`;
-//!   an out-of-scope policy or a stale or absent token is
-//!   `InvalidOperationException`.
+//!   an out-of-scope policy, a policy the update would carry out of scope, or a
+//!   stale or absent token is `InvalidOperationException`.
 //!
 //! Either way the SERVICE-OWNED members of the document are not the caller's to
 //! set: the `PolicyId` and `PolicyUpdateToken` the service mints, and the
@@ -573,6 +576,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if let Some(refusal) = store.policy_mutation_refusal(existing, now) {
                     return Err(PutPolicyErrorModeled::InvalidOperationException(refusal).into());
                 }
+                // And the policy this call WOULD STORE has to be one that scope
+                // covers too, weighed from the document the request carries
+                // rather than from the record the store holds
+                // ([`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_write_refusal`],
+                // the same check the create branch takes): an edit that rewrote
+                // a covered policy into a type the scope does not name would
+                // leave behind, in one call, exactly the policy the same scope
+                // reports `OUT_OF_ADMIN_SCOPE` and so forbids its administrator
+                // to edit or delete — the very policy the create branch refuses
+                // to mint. The Region is the policy's own, the one it keeps
+                // below, because an update edits the document and does not move
+                // the resource. Refused before the token is judged and before
+                // anything is written, so the stored document and its token are
+                // left exactly as they were.
+                if let Some(refusal) = store.policy_write_refusal(
+                    policy.security_service_policy_data.r#type.as_str(),
+                    &existing.region,
+                    now,
+                ) {
+                    return Err(PutPolicyErrorModeled::InvalidOperationException(refusal).into());
+                }
                 // The one required-update-token rule, applied from the store's
                 // single copy of it
                 // ([`crate::state::stale_update_token_refusal`], which documents
@@ -614,13 +638,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // policy the administrative scope in force covers: that scope
                 // names the policy types it "can create and manage" and the
                 // Regions it "can perform actions in"
-                // ([`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_creation_refusal`]),
+                // ([`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_write_refusal`]),
                 // so a policy outside it is refused here rather than stored —
                 // storing it would mint, in one call, exactly the policy the
                 // same scope reports `OUT_OF_ADMIN_SCOPE` and so forbids its
                 // creator to edit or delete. Decided before anything is
                 // written, so a refused create leaves the store as it was.
-                if let Some(refusal) = store.policy_creation_refusal(
+                if let Some(refusal) = store.policy_write_refusal(
                     policy.security_service_policy_data.r#type.as_str(),
                     &region,
                     now,

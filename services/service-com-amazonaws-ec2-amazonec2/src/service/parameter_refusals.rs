@@ -937,6 +937,31 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
             if crate::state::is_network_insights_address_member(
                 input_being_read().as_deref(),
                 &violation.path,
+            ) && super::network_insights_path_requests::names_no_destination() =>
+        {
+            // A create of a path that names NO DESTINATION, which EC2 answers for the
+            // destination it is missing rather than for the form of an address it did state. A
+            // path is analyzed BETWEEN two ends, and its destination end is named either by the
+            // resource there (`CreateNetworkInsightsPathRequest$Destination`) or by the address
+            // the source reaches it at (`FilterAtSource.DestinationAddress`), so a request
+            // carrying neither has not said what to analyze toward at all — a requirement over
+            // the request as a whole, which the model cannot declare on either member and which
+            // EC2 therefore answers with its own `MissingParameter` naming both parameters
+            // ([`crate::state::NETWORK_INSIGHTS_PATH_DESTINATION_REQUIRED_MESSAGE`]). It stands
+            // in front of the ADDRESS rules the model declares, so a caller is told what the
+            // request is missing rather than sent to correct an address that was never the
+            // problem. The same requirement is answered from inside the handler for a request
+            // whose addresses the model admits, so the two cannot drift apart.
+            Some(Refused {
+                code: crate::state::MISSING_PARAMETER.to_string(),
+                message: crate::state::NETWORK_INSIGHTS_PATH_DESTINATION_REQUIRED_MESSAGE
+                    .to_string(),
+            })
+        }
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) | ViolationKind::Pattern(_)
+            if crate::state::is_network_insights_address_member(
+                input_being_read().as_deref(),
+                &violation.path,
             ) =>
         {
             // BOTH halves of the rule an ADDRESS member of a Reachability Analyzer path is held
@@ -964,15 +989,12 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
             // A PORT member of that same path, outside the `@range` the modelled `Port`
             // publishes: the surface states every member whose value it cannot use in ONE
             // sentence ([`crate::state::network_insights_invalid_member_message`]), so a port
-            // outside its range is refused in the same words as an address that is no address,
-            // naming the member as the request paths it — a filter's port range by the filter it
-            // sits in — and the value the request sent.
+            // outside its range is refused in the same words as an address that is no address —
+            // naming the member whose VALUE the service could not use, which for an endpoint of
+            // a filter's port range is the range itself ([`network_insights_port_message`]).
             Some(Refused {
                 code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
-                message: crate::state::network_insights_invalid_member_message(
-                    &crate::state::declared_member_name(&violation.path),
-                    violation.value.as_deref().unwrap_or_default(),
-                ),
+                message: network_insights_port_message(violation),
             })
         }
         ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) | ViolationKind::Pattern(_)
@@ -990,6 +1012,32 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
             Some(Refused {
                 code: crate::state::INVALID_FLEX_COST_ALLOCATION_POLICY_ID_MALFORMED.to_string(),
                 message: crate::state::flex_cost_allocation_policy_id_malformed_message(
+                    violation.value.as_deref().unwrap_or_default(),
+                ),
+            })
+        }
+        ViolationKind::MinLength(_)
+        | ViolationKind::MaxLength(_)
+        | ViolationKind::Pattern(_)
+            if crate::state::is_flex_cost_allocation_policy_association_id_member(
+                &violation.path,
+            ) =>
+        {
+            // BOTH halves of the rule a flex cost allocation policy ASSOCIATION ID is held to,
+            // on the terms of the policy id above: the modelled
+            // `FlexCostAllocationPolicyAssociationId` publishes an `@length` of 27..27 and a
+            // `@pattern`, which are two readings of one rule — the value is an id EC2 could have
+            // issued — so a value outside either is refused with this resource's own
+            // id-malformed code over the sentence AWS words for it
+            // ([`crate::state::flex_cost_allocation_policy_association_id_malformed_message`]),
+            // which is what lets a caller tell "not an association id" from "no such
+            // association" and is the code its clients key retry and skip logic on. Keyed on the
+            // MEMBER the walk paths, so the single id and an element of a list of them are
+            // refused identically whichever operation named it.
+            Some(Refused {
+                code: crate::state::INVALID_FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_MALFORMED
+                    .to_string(),
+                message: crate::state::flex_cost_allocation_policy_association_id_malformed_message(
                     violation.value.as_deref().unwrap_or_default(),
                 ),
             })
@@ -1065,4 +1113,44 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
         }
         _ => None,
     }
+}
+
+/// The sentence this service words a PORT of a Reachability Analyzer path outside the published
+/// `Port` range with.
+///
+/// Which MEMBER's value EC2 reports is the member the request carried that value as part of: a
+/// port range a filter scopes an end by is a structure of two ends
+/// (`PathRequestFilter$SourcePortRange` targets `RequestFilterPortRange`), so a port of one is an
+/// ENDPOINT rather than a parameter of its own, and the refusal names the range and renders the
+/// whole of it as the request stated it
+/// ([`crate::state::network_insights_filter_port_range_message`]) — including the end that is
+/// inside the bound, which the walk reports no violation for and which is read off the request
+/// itself ([`super::network_insights_path_requests`]). The path's own destination port is a port
+/// of the REQUEST and is named as the member it is, in this surface's one sentence for a member's
+/// value being wrong.
+fn network_insights_port_message(violation: &aws_smithy_schema_server::Violation) -> String {
+    let named_member = |path: &str| {
+        crate::state::network_insights_invalid_member_message(
+            &crate::state::declared_member_name(path),
+            violation.value.as_deref().unwrap_or_default(),
+        )
+    };
+    // A port that is an endpoint of a range, for a call whose request this front door read: the
+    // range, stated whole. A call it holds nothing for — one answered without the request having
+    // been read at all — keeps the member the violation itself names.
+    let Some(range) = crate::state::network_insights_filter_port_range(
+        input_being_read().as_deref(),
+        &violation.path,
+    ) else {
+        return named_member(&violation.path);
+    };
+    let Some((from_port, to_port)) = super::network_insights_path_requests::stated_port_range(range)
+    else {
+        return named_member(&violation.path);
+    };
+    crate::state::network_insights_filter_port_range_message(
+        &crate::state::declared_member_name(range),
+        from_port.as_deref(),
+        to_port.as_deref(),
+    )
 }

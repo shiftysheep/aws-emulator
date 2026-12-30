@@ -881,16 +881,32 @@ pub fn require_service_state<Eng: Send + Sync + 'static, E>(
     ::engine::ServiceState<ComAmazonawsEc2Amazonec2State>,
     crate::scaffolded::Scaffolded<E>,
 > {
-    service_state(engine).ok_or_else(|| {
+    match service_state(engine) {
+        Some(state) => Ok(state),
         // The refusal is built on the non-generic error itself, so the sentence every
         // operation of this service would answer here is compiled once rather than inside
         // each operation's own error type.
-        crate::scaffolded::Scaffolded::ServiceError(crate::scaffolded::ServiceError::new(
-            "InternalError",
-            500,
-            "the EC2 emulator is mounted on an engine that holds no state".to_string(),
-        ))
-    })
+        None => Err(crate::scaffolded::Scaffolded::ServiceError(
+            stateless_engine_refusal(),
+        )),
+    }
+}
+
+/// The refusal [`require_service_state`] answers when this service is mounted on an engine
+/// that holds no state for it.
+///
+/// `Scaffolded<E>` is a different type per operation, so the function above is compiled once
+/// for EVERY operation of this service; this one carries no `E` and is kept out of line, so
+/// each of those copies holds a call rather than its own copy of the sentence and of the
+/// allocation that builds it. The reasoning is [`crate::scaffolded::ServiceError::new`]'s,
+/// applied to the one refusal every handler shares.
+#[inline(never)]
+fn stateless_engine_refusal() -> crate::scaffolded::ServiceError {
+    crate::scaffolded::ServiceError::new(
+        "InternalError",
+        500,
+        "the EC2 emulator is mounted on an engine that holds no state".to_string(),
+    )
 }
 
 // ---------------------------------------------------------------------------

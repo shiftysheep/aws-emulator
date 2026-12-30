@@ -192,8 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::Instant::now();
         let created_at = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        store.materialise_due_transitions(now);
+        let mut store = crate::state::settled_store(&state, now);
 
         // @idempotencyToken: "if this token matches a previous request, the service
         // returns the result of the original request and does not start a new search".

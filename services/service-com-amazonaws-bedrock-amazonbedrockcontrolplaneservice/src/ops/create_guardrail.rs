@@ -419,12 +419,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             Ok(grants) => grants,
             Err(refusal) => {
-                // Which of the two modelled errors words it is what KMS answered: a caller whose
-                // permissions do not reach the key is an authorization refusal, stated in this
-                // operation's OWN fixed sentence for such a key
+                // Which of the two modelled errors words it is what KMS answered, and the
+                // SENTENCE is this service's own either way: a caller whose permissions do not
+                // reach the key is an authorization refusal, stated in this operation's OWN
+                // fixed sentence for such a key
                 // ([`crate::state::kms_grant::INSUFFICIENT_KMS_PERMISSIONS`]), and everything
-                // else KMS said about the key is reported against the request in KMS's own
-                // words.
+                // else KMS said about the key is reported against the request in the sentence
+                // this service words that class with
+                // ([`crate::state::kms_grant::GrantRefusal::stated_by_this_service`]), never in
+                // the words of the call this service made to another service.
                 return Err(if refusal.unauthorized() {
                     CreateGuardrailErrorModeled::AccessDeniedException(AccessDeniedException {
                         message: Some(
@@ -433,7 +436,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                 } else {
                     CreateGuardrailErrorModeled::ValidationException(ValidationException {
-                        message: Some(refusal.stated),
+                        message: Some(refusal.stated_by_this_service()),
                     })
                 }
                 .into());

@@ -293,8 +293,10 @@ async fn a_replayed_delete_is_answered_with_the_first_calls_result() {
 
 /// A delete that is NOT a replay is served fresh, so once the resource is gone
 /// it is the modelled 404 — whether the request carries a token no accepted
-/// delete used, no token at all, or a token that accepted delete used against
-/// ANOTHER resource.
+/// delete used or no token at all. A token an accepted delete used against
+/// ANOTHER resource is neither: it repeats a token this service already served
+/// with different parameters, which is the modelled conflict rather than a fresh
+/// delete.
 #[tokio::test]
 async fn a_delete_carrying_no_matching_token_is_the_modelled_not_found() {
     let router = router();
@@ -318,13 +320,9 @@ async fn a_delete_carrying_no_matching_token_is_the_modelled_not_found() {
         plane.poll_until_gone(&router, &elsewhere).await;
 
         // (what the repeat carries, the token on its query string)
-        let rows: [(&str, Option<String>); 3] = [
+        let rows: [(&str, Option<String>); 2] = [
             ("a token no accepted delete used", Some(client_token("neverUsed"))),
             ("no token at all", None),
-            (
-                "a token an accepted delete used against another resource",
-                Some(elsewhere_token.clone()),
-            ),
         ];
 
         for (row, token) in rows {
@@ -350,6 +348,27 @@ async fn a_delete_carrying_no_matching_token_is_the_modelled_not_found() {
                 text(&answered, "message")
             );
         }
+
+        // The token one accepted delete used against ANOTHER resource stands for that
+        // other request, so presenting it here asks for a deletion this service never
+        // performed under it.
+        let row = "a token an accepted delete used against another resource";
+        let (status, answered) = plane
+            .delete(&router, &deleted, Some(&elsewhere_token))
+            .await;
+        assert_eq!(
+            status, 409,
+            "case {:?} ({row}): a token already served for another request is refused, got \
+             {status} ({answered})",
+            plane.case
+        );
+        assert_eq!(
+            error_code(&answered),
+            "ConflictException",
+            "case {:?} ({row}): expected ConflictException, got {} ({answered})",
+            plane.case,
+            error_code(&answered)
+        );
     }
 }
 

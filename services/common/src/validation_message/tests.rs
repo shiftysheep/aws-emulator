@@ -18,7 +18,8 @@ use super::{
     enum_validity_clause,
     enum_value_bucket,
     enum_value_not_found,
-    envelope_over, float_value_text, hashed_enum_order, in_float_value_rendering,
+    envelope_over, float_value_text, handed_enum_table_buckets, hashed_enum_order,
+    in_float_value_rendering,
     in_hashed_enum_order, in_length_bounds_first_order, in_length_ceiling_first_order,
     in_member_path_order,
     in_pattern_first_order, in_stated_enum_order,
@@ -34,7 +35,7 @@ use super::{
     pattern_mismatch, pattern_requirement_unstated, property_count_refusal,
     quoting_the_submitted_collection, quoting_the_whole_submitted_value, requirement,
     stated_enum_value_set, stated_length, string_too_long, string_too_short, tabled_enum_order,
-    tabled_enum_order_by_value,
+    tabled_enum_order_by_value, tabled_order_by_key,
     StatedEnumValueSets,
 };
 use super::{blob_byte_count, stated_blob_byte_count};
@@ -2127,6 +2128,134 @@ fn a_value_filled_table_states_two_colliding_values_in_value_order() {
         in_tabled_enum_order_by_value(&other).message(),
         other.message(),
         "a violation that is not an enum value set must be left alone"
+    );
+}
+
+/// RULE: the width of the table an enumerated type's values are HANDED IN is the power of two
+/// at or above one more than four thirds of the count, and never below the minimum — so the
+/// count fits under three quarters of it with nothing to grow, where the width of the table the
+/// clause is LISTED from is grown to the count by doubling past three quarters full.
+///
+/// A table spanning the two: counts below the minimum's reach, counts where the two widths
+/// agree, every count at which one of them doubles, and one past each.
+#[test]
+fn a_handed_table_is_sized_for_the_count_and_a_listed_one_grown_to_it() {
+    // (the count, the handed width, the listed width)
+    for (values, handed, listed) in [
+        (0_usize, 16_usize, 16_usize),
+        (1, 16, 16),
+        (11, 16, 16),
+        (12, 32, 16),
+        (13, 32, 32),
+        (15, 32, 32),
+        (23, 32, 32),
+        (24, 64, 32),
+        (25, 64, 64),
+        (48, 128, 64),
+        (49, 128, 128),
+    ] {
+        let actual = (
+            handed_enum_table_buckets(values),
+            crate::submitted_collections::map_entry_table_buckets(values),
+        );
+        assert_eq!(
+            actual,
+            (handed, listed),
+            "case {values:?} values: expected a handed width of {handed} and a listed width of \
+             {listed}, got {actual:?}"
+        );
+    }
+}
+
+/// RULE, at a count where the two widths PART: a listed bucket's chain carries two colliding
+/// values in the HANDED table's order of them — its buckets first and the values' own text only
+/// inside one of those — rather than in value order, which is what the two agreeing widths
+/// reduce to.
+#[test]
+fn a_set_at_a_doubling_boundary_is_chained_in_the_handed_tables_order() {
+    // The set a refusal is recorded stating this way:
+    // `com.amazonaws.applicationautoscaling#ScalableDimension`
+    // (`smithy_query(query="shape", shape="ScalableDimension")`), twenty-four values — a count
+    // whose listed table is thirty-two buckets wide and whose handed table is sixty-four.
+    let declared = [
+        "ecs:service:DesiredCount",
+        "ec2:spot-fleet-request:TargetCapacity",
+        "elasticmapreduce:instancegroup:InstanceCount",
+        "appstream:fleet:DesiredCapacity",
+        "dynamodb:table:ReadCapacityUnits",
+        "dynamodb:table:WriteCapacityUnits",
+        "dynamodb:index:ReadCapacityUnits",
+        "dynamodb:index:WriteCapacityUnits",
+        "rds:cluster:ReadReplicaCount",
+        "sagemaker:variant:DesiredInstanceCount",
+        "custom-resource:ResourceType:Property",
+        "comprehend:document-classifier-endpoint:DesiredInferenceUnits",
+        "comprehend:entity-recognizer-endpoint:DesiredInferenceUnits",
+        "lambda:function:ProvisionedConcurrency",
+        "cassandra:table:ReadCapacityUnits",
+        "cassandra:table:WriteCapacityUnits",
+        "kafka:broker-storage:VolumeSize",
+        "elasticache:cache-cluster:Nodes",
+        "elasticache:replication-group:NodeGroups",
+        "elasticache:replication-group:Replicas",
+        "neptune:cluster:ReadReplicaCount",
+        "sagemaker:variant:DesiredProvisionedConcurrency",
+        "sagemaker:inference-component:DesiredCopyCount",
+        "workspaces:workspacespool:DesiredUserSessions",
+    ];
+    let expected = [
+        "cassandra:table:WriteCapacityUnits",
+        "dynamodb:index:ReadCapacityUnits",
+        "cassandra:table:ReadCapacityUnits",
+        "dynamodb:index:WriteCapacityUnits",
+        "appstream:fleet:DesiredCapacity",
+        "sagemaker:inference-component:DesiredCopyCount",
+        "comprehend:document-classifier-endpoint:DesiredInferenceUnits",
+        "ec2:spot-fleet-request:TargetCapacity",
+        "rds:cluster:ReadReplicaCount",
+        "elasticache:cache-cluster:Nodes",
+        "elasticache:replication-group:Replicas",
+        "workspaces:workspacespool:DesiredUserSessions",
+        "sagemaker:variant:DesiredProvisionedConcurrency",
+        "dynamodb:table:WriteCapacityUnits",
+        "kafka:broker-storage:VolumeSize",
+        "ecs:service:DesiredCount",
+        "sagemaker:variant:DesiredInstanceCount",
+        "comprehend:entity-recognizer-endpoint:DesiredInferenceUnits",
+        "dynamodb:table:ReadCapacityUnits",
+        "lambda:function:ProvisionedConcurrency",
+        "custom-resource:ResourceType:Property",
+        "neptune:cluster:ReadReplicaCount",
+        "elasticache:replication-group:NodeGroups",
+        "elasticmapreduce:instancegroup:InstanceCount",
+    ];
+
+    // Whatever order the values arrive in: as declared, sorted, and reversed.
+    let mut sorted = declared;
+    sorted.sort_unstable();
+    let mut reversed = declared;
+    reversed.reverse();
+    for (case, values) in [
+        ("as the model declares them", &declared[..]),
+        ("sorted", &sorted[..]),
+        ("reversed", &reversed[..]),
+    ] {
+        let actual = tabled_enum_order_by_value(values);
+        assert_eq!(
+            actual,
+            expected.to_vec(),
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    // Sorting the values into the listed table alone — the reading a count whose widths agree
+    // reduces to — is NOT this order, so the handed table is what decides the leading chain.
+    let mut by_value_only = declared;
+    by_value_only.sort_unstable();
+    assert_ne!(
+        tabled_order_by_key(&by_value_only, |value| value.to_owned()),
+        expected.to_vec(),
+        "a chain filled from the values themselves is not a chain filled from the handed table"
     );
 }
 

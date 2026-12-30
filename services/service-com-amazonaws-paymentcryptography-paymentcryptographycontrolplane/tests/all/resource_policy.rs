@@ -30,7 +30,11 @@
 //!   principal element names the wildcard (bare or under any principal type) or excludes a
 //!   named set, unless a condition binds the request to a caller something names;
 //! * a text that is not a policy document this service attaches is refused with
-//!   `ValidationException`, and an ARN naming no key with `ResourceNotFoundException`.
+//!   `ValidationException`, and an ARN naming no key with `ResourceNotFoundException`;
+//! * and — the other policy that decides a call, the CALLER's own identity-based one — every
+//!   operation is decided at the IAM layer before it reads or writes anything: see
+//!   `identity_authorization` at the end of this file, which mounts IAM and STS beside this
+//!   service so the documents it reads are the ones those services wrote.
 //!
 //! Each case is a row of a table spanning what those rules generalise over: the form of the
 //! principal element, the effect, how many statements a document carries, the whitespace it
@@ -1016,6 +1020,751 @@ async fn the_read_reports_the_document_the_last_accepted_mutation_left() {
                 arn,
                 "case {case:?} after step {position} {step:?}: expected the read to echo \
                  {arn}, got {got}"
+            );
+        }
+    }
+}
+
+/// WHO may call this control plane, decided from the CALLER's own identity-based policies.
+///
+/// RULE: AWS decides a request at the IAM layer, ahead of the service, so a call is served only
+/// where the policies in force on the principal its SigV4 credential names allow
+/// `payment-cryptography:<OperationName>` on the resource the request addresses — a key's ARN,
+/// an alias's ARN, or the collection ARN for a call that addresses no single one — and a
+/// request that WRITES tags is decided with those tags in the condition context and performs
+/// this service's tagging action besides its own. Every other call is refused
+/// `AccessDeniedException`, naming the principal, the action, that resource and which of IAM's
+/// rules withheld the grant, and performs nothing.
+///
+/// The principals are the real ones: each is made with IAM's and STS's OWN operations over the
+/// same engine (`CreateRole` + `PutRolePolicy` + `AssumeRole`), so the documents this service
+/// reads are the ones those services wrote.
+mod identity_authorization {
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use serde_json::{json, Value};
+    use smithy_server_runtime::MultiServiceRouter;
+
+    use service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::EmulatedService;
+
+    use crate::key_lifecycle::{error_code, REGION, TARGET_PREFIX};
+
+    /// The account this emulator serves, which every ARN and every session ARN carries.
+    const ACCOUNT: &str = ::engine::EMULATOR_ACCOUNT_ID;
+
+    /// This service's SigV4 signing name, which routes a request to it, and its IAM action
+    /// namespace (`smithy_query(query="service_info")` -> `sigv4Name` / `arnNamespace`).
+    const PAYMENT_CRYPTOGRAPHY: &str = "payment-cryptography";
+
+    /// The wire code a request IAM does not permit is refused with, and the status this
+    /// service's front door answers every client error of this protocol with.
+    const ACCESS_DENIED: &str = "AccessDeniedException";
+    const CLIENT_ERROR_STATUS: u16 = 400;
+
+    /// An access key id neither STS nor IAM holds a record of, so it resolves to the account's
+    /// own published credential, which no identity policy governs — used for the setup calls
+    /// and to read the store back, never as the caller under test.
+    const ACCOUNT_KEY: &str = "AKIDEXAMPLE";
+
+    /// The session name every role of these cases is assumed under.
+    const SESSION: &str = "pc-gate-probe";
+
+    /// The tag key the request-tag rows condition on, and the two values they pass.
+    const TEAM_TAG: &str = "Team";
+    const ADMITTED_TEAM: &str = "payments";
+    const OTHER_TEAM: &str = "treasury";
+
+    /// This service beside the IAM and STS services the principals are made with, all on ONE
+    /// shared engine — the same set `core/router`'s `build_router` assembles, narrowed to what
+    /// this rule touches.
+    fn emulator() -> MultiServiceRouter {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        // Signatures are the emulator core's business, not this service's: the credential
+        // scope routes the request and the access key id names the caller.
+        router.set_request_authentication(false);
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(
+            service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        router.register_service(
+            service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+                engine,
+            ),
+        );
+        router
+    }
+
+    /// A SigV4 `Authorization` header presenting `access_key_id`, scoped to `signing_name`.
+    fn authorization(access_key_id: &str, signing_name: &str) -> String {
+        format!(
+            "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/{signing_name}/\
+             aws4_request, SignedHeaders=host, Signature=0000"
+        )
+    }
+
+    /// What one control-plane call answered: the status, the wire error code and the body.
+    #[derive(Debug)]
+    struct Answer {
+        status: u16,
+        code: String,
+        body: Value,
+    }
+
+    impl Answer {
+        /// The `Message` the answer carries, or the empty string.
+        fn message(&self) -> &str {
+            self.body["Message"].as_str().unwrap_or_default()
+        }
+
+        /// Whether this answer is the modelled authorization refusal at this service's
+        /// client-error status.
+        fn refused(&self) -> bool {
+            self.code == ACCESS_DENIED && self.status == CLIENT_ERROR_STATUS
+        }
+    }
+
+    /// One control-plane call over its `awsJson1_0` wire, signed as `access_key_id`.
+    async fn control(
+        router: &MultiServiceRouter,
+        access_key_id: &str,
+        operation: &str,
+        body: &Value,
+    ) -> Answer {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header(
+                "host",
+                format!("controlplane.{PAYMENT_CRYPTOGRAPHY}.{REGION}.amazonaws.com"),
+            )
+            .header("content-type", "application/x-amz-json-1.0")
+            .header(
+                "authorization",
+                authorization(access_key_id, PAYMENT_CRYPTOGRAPHY),
+            )
+            .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
+            .body(Bytes::from(body.to_string()))
+            .expect("a well-formed request");
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let raw = response.into_body();
+        let body: Value = if raw.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&raw)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&raw).to_string()))
+        };
+        let code = error_code(&body);
+        Answer { status, code, body }
+    }
+
+    /// One `awsQuery` call of IAM or STS, made as the account's own credential: the status and
+    /// the XML body.
+    async fn query(
+        router: &MultiServiceRouter,
+        service: &str,
+        version: &str,
+        action: &str,
+        members: &[(&str, &str)],
+    ) -> (u16, String) {
+        let mut body = format!("Action={action}&Version={version}");
+        for (key, value) in members {
+            body.push('&');
+            body.push_str(&form_encode(key));
+            body.push('=');
+            body.push_str(&form_encode(value));
+        }
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("{service}.{REGION}.amazonaws.com"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("authorization", authorization(ACCOUNT_KEY, service))
+            .body(Bytes::from(body))
+            .expect("a well-formed request");
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        (status, String::from_utf8_lossy(response.body()).to_string())
+    }
+
+    /// Percent-encode a form value the way an awsQuery client does, so a policy document's
+    /// braces and quotes survive the round trip.
+    fn form_encode(value: &str) -> String {
+        let mut encoded = String::with_capacity(value.len());
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                encoded.push(char::from(byte));
+            } else {
+                encoded.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        encoded
+    }
+
+    /// The text of the first `<name>…</name>` element of an awsQuery response.
+    fn element(body: &str, name: &str) -> String {
+        let open = format!("<{name}>");
+        let close = format!("</{name}>");
+        let start = body
+            .find(&open)
+            .unwrap_or_else(|| panic!("expected a <{name}> element in {body}"))
+            + open.len();
+        let end = body[start..]
+            .find(&close)
+            .unwrap_or_else(|| panic!("expected a </{name}> element in {body}"))
+            + start;
+        body[start..end].to_string()
+    }
+
+    /// A `CreateKey` body for one symmetric data-encryption key, optionally carrying `tags`.
+    ///
+    /// The attribute set is one the service accepts: `TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY`
+    /// names a function a block cipher keys, and `AES_128` is a block cipher
+    /// (`smithy_query(query="shape",shape="KeyUsage,KeyAlgorithm")`).
+    fn create_key_body(tags: &[(&str, &str)]) -> Value {
+        let mut body = json!({
+            "KeyAttributes": {
+                "KeyUsage": "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY",
+                "KeyClass": "SYMMETRIC_KEY",
+                "KeyAlgorithm": "AES_128",
+                "KeyModesOfUse": {"Encrypt": true, "Decrypt": true},
+            },
+            "Exportable": true,
+        });
+        if !tags.is_empty() {
+            body["Tags"] = Value::Array(
+                tags.iter()
+                    .map(|(key, value)| json!({"Key": key, "Value": value}))
+                    .collect(),
+            );
+        }
+        body
+    }
+
+    /// Mint one key as the ACCOUNT's own credential and answer its ARN.
+    async fn account_key(router: &MultiServiceRouter) -> String {
+        let answer = control(router, ACCOUNT_KEY, "CreateKey", &create_key_body(&[])).await;
+        assert_eq!(
+            answer.status, 200,
+            "setup: CreateKey as the account must succeed, got {answer:?}"
+        );
+        answer.body["Key"]["KeyArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("setup: CreateKey must answer a KeyArn, got {answer:?}"))
+            .to_string()
+    }
+
+    /// How many keys the account holds, read as the account's own credential: what shows a
+    /// refused create minted nothing.
+    async fn key_count(router: &MultiServiceRouter) -> usize {
+        let answer = control(router, ACCOUNT_KEY, "ListKeys", &json!({})).await;
+        assert_eq!(
+            answer.status, 200,
+            "setup: ListKeys as the account must succeed, got {answer:?}"
+        );
+        answer.body["Keys"].as_array().map_or(0, Vec::len)
+    }
+
+    /// The tags the account holds for `key_arn`, read as the account's own credential.
+    async fn key_tags(router: &MultiServiceRouter, key_arn: &str) -> Vec<(String, String)> {
+        let answer = control(
+            router,
+            ACCOUNT_KEY,
+            "ListTagsForResource",
+            &json!({"ResourceArn": key_arn}),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "setup: ListTagsForResource as the account must succeed, got {answer:?}"
+        );
+        answer.body["Tags"]
+            .as_array()
+            .map(|tags| {
+                tags.iter()
+                    .map(|tag| {
+                        (
+                            tag["Key"].as_str().unwrap_or_default().to_string(),
+                            tag["Value"].as_str().unwrap_or_default().to_string(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The ARN of the alias `alias_name` in this account and Region, which is the resource an
+    /// IAM statement names an alias by.
+    fn alias_arn(alias_name: &str) -> String {
+        format!("arn:aws:{PAYMENT_CRYPTOGRAPHY}:{REGION}:{ACCOUNT}:{alias_name}")
+    }
+
+    /// Create a role carrying `statements` as its inline policy, assume it, and answer the
+    /// session access key id with the session ARN STS reports — the principal a refusal names.
+    async fn assumed_role(
+        router: &MultiServiceRouter,
+        role_name: &str,
+        statements: Vec<Value>,
+    ) -> (String, String) {
+        let trust = json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Principal": {"AWS": format!("arn:aws:iam::{ACCOUNT}:root")},
+                "Action": "sts:AssumeRole",
+            }],
+        })
+        .to_string();
+        let (status, created) = query(
+            router,
+            "iam",
+            "2010-05-08",
+            "CreateRole",
+            &[("RoleName", role_name), ("AssumeRolePolicyDocument", &trust)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "setup: CreateRole({role_name:?}) must succeed, got {status} with {created}"
+        );
+        let document = json!({"Version": "2012-10-17", "Statement": statements}).to_string();
+        let (status, embedded) = query(
+            router,
+            "iam",
+            "2010-05-08",
+            "PutRolePolicy",
+            &[
+                ("RoleName", role_name),
+                ("PolicyName", "inline"),
+                ("PolicyDocument", &document),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "setup: PutRolePolicy({role_name:?}) must succeed, got {status} with {embedded}"
+        );
+        let (status, assumed) = query(
+            router,
+            "sts",
+            "2011-06-15",
+            "AssumeRole",
+            &[
+                ("RoleArn", &format!("arn:aws:iam::{ACCOUNT}:role/{role_name}")),
+                ("RoleSessionName", SESSION),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "setup: AssumeRole({role_name:?}) must succeed, got {status} with {assumed}"
+        );
+        (element(&assumed, "AccessKeyId"), element(&assumed, "Arn"))
+    }
+
+    /// One statement allowing `actions` on `resource`.
+    fn allow(actions: &[&str], resource: &str) -> Value {
+        json!({"Effect": "Allow", "Action": actions, "Resource": resource})
+    }
+
+    /// A deny of every action of this service for a request that passes the OTHER team's tag:
+    /// the clause tag-on-create governance is written with, decided on the value the request
+    /// carries for `aws:RequestTag/<key>`.
+    fn deny_of_the_other_teams_tag() -> Value {
+        json!({
+            "Effect": "Deny",
+            "Action": "payment-cryptography:*",
+            "Resource": "*",
+            "Condition": {"StringEquals": {format!("aws:RequestTag/{TEAM_TAG}"): OTHER_TEAM}},
+        })
+    }
+
+    /// The action spelling a refusal names.
+    fn action(operation: &str) -> String {
+        format!("{PAYMENT_CRYPTOGRAPHY}:{operation}")
+    }
+
+    /// One row of the tag-on-create table.
+    struct TagRow {
+        /// What the role this row assumes is granted, in words.
+        case: &'static str,
+        /// The statements its inline policy carries.
+        statements: Vec<Value>,
+        /// The tags the create passes.
+        tags: Vec<(&'static str, &'static str)>,
+        /// The action a refusal must name, or `None` when the create is served.
+        refused_action: Option<String>,
+    }
+
+    /// RULE: a create that carries tags performs the TAGGING action besides its own, and both
+    /// are decided with the tags it passes in the condition context — so a caller granted the
+    /// create alone may create an untagged key and nothing else, and a deny conditioned on a
+    /// tag value refuses exactly the create that passes it.
+    #[tokio::test]
+    async fn tag_on_create_is_decided_as_the_tagging_action_too() {
+        let router = emulator();
+        let tag_action = action("TagResource");
+        let create_action = action("CreateKey");
+
+        let rows: Vec<TagRow> = vec![
+            TagRow {
+                case: "granted nothing of this service",
+                statements: vec![allow(&["logs:PutLogEvents"], "*")],
+                tags: vec![],
+                refused_action: Some(create_action.clone()),
+            },
+            TagRow {
+                case: "granted the create alone, creating no tag",
+                statements: vec![allow(&["payment-cryptography:CreateKey"], "*")],
+                tags: vec![],
+                refused_action: None,
+            },
+            TagRow {
+                case: "granted the create alone, passing a tag",
+                statements: vec![allow(&["payment-cryptography:CreateKey"], "*")],
+                tags: vec![(TEAM_TAG, ADMITTED_TEAM)],
+                refused_action: Some(tag_action.clone()),
+            },
+            TagRow {
+                case: "granted the tagging action alone",
+                statements: vec![allow(&["payment-cryptography:TagResource"], "*")],
+                tags: vec![(TEAM_TAG, ADMITTED_TEAM)],
+                refused_action: Some(create_action.clone()),
+            },
+            TagRow {
+                case: "granted both, passing a tag",
+                statements: vec![allow(
+                    &[
+                        "payment-cryptography:CreateKey",
+                        "payment-cryptography:TagResource",
+                    ],
+                    "*",
+                )],
+                tags: vec![(TEAM_TAG, ADMITTED_TEAM)],
+                refused_action: None,
+            },
+            TagRow {
+                case: "granted both under a deny of another team's tag, passing its own",
+                statements: vec![
+                    allow(&["payment-cryptography:*"], "*"),
+                    deny_of_the_other_teams_tag(),
+                ],
+                tags: vec![(TEAM_TAG, ADMITTED_TEAM)],
+                refused_action: None,
+            },
+            TagRow {
+                case: "granted both under a deny of another team's tag, passing that tag",
+                statements: vec![
+                    allow(&["payment-cryptography:*"], "*"),
+                    deny_of_the_other_teams_tag(),
+                ],
+                tags: vec![(TEAM_TAG, OTHER_TEAM)],
+                refused_action: Some(create_action.clone()),
+            },
+        ];
+
+        for (index, row) in rows.into_iter().enumerate() {
+            let TagRow {
+                case,
+                statements,
+                tags,
+                refused_action,
+            } = row;
+            let (session_key, session_arn) =
+                assumed_role(&router, &format!("pc-tag-gate-{index}"), statements).await;
+            let before = key_count(&router).await;
+            let answer = control(&router, &session_key, "CreateKey", &create_key_body(&tags)).await;
+
+            let Some(expected_action) = refused_action else {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?}: the policies allow the call, expected 200, got {answer:?}"
+                );
+                let key_arn = answer.body["Key"]["KeyArn"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("case {case:?}: no KeyArn in {answer:?}"))
+                    .to_string();
+                let expected: Vec<(String, String)> = tags
+                    .iter()
+                    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                    .collect();
+                assert_eq!(
+                    key_tags(&router, &key_arn).await,
+                    expected,
+                    "case {case:?}: the served create must have written the tags it passed"
+                );
+                assert_eq!(
+                    key_count(&router).await,
+                    before + 1,
+                    "case {case:?}: the served create must have minted exactly one key"
+                );
+                continue;
+            };
+
+            assert!(
+                answer.refused(),
+                "case {case:?}: expected {ACCESS_DENIED} at {CLIENT_ERROR_STATUS}, got {answer:?}"
+            );
+            assert!(
+                answer.message().contains(&expected_action),
+                "case {case:?}: the refusal must name {expected_action}, got {:?}",
+                answer.message()
+            );
+            // The resource a create is judged and reported against is every key of the account
+            // and Region, since the key it would mint has no ARN of its own yet.
+            assert!(
+                answer
+                    .message()
+                    .contains(&format!("{PAYMENT_CRYPTOGRAPHY}:{REGION}:{ACCOUNT}:key/*")),
+                "case {case:?}: the refusal must name the key collection, got {:?}",
+                answer.message()
+            );
+            assert!(
+                answer.message().contains(&session_arn),
+                "case {case:?}: the refusal must name the principal {session_arn}, got {:?}",
+                answer.message()
+            );
+            assert_eq!(
+                key_count(&router).await,
+                before,
+                "case {case:?}: a refused create must mint no key"
+            );
+        }
+    }
+
+    /// RULE: an alias operation is decided against the ARN of the NAME it asks for, so a grant
+    /// scoped to a prefix of names covers the names under it and no others — and a refused
+    /// create leaves its name unused, which a later read reports as no alias at all.
+    #[tokio::test]
+    async fn an_alias_grant_covers_the_names_it_spells_and_no_others() {
+        let router = emulator();
+        let key_arn = account_key(&router).await;
+        let (session_key, session_arn) = assumed_role(
+            &router,
+            "pc-alias-prefix",
+            vec![allow(
+                &[
+                    "payment-cryptography:CreateAlias",
+                    "payment-cryptography:GetAlias",
+                ],
+                &alias_arn("alias/pc-in-*"),
+            )],
+        )
+        .await;
+
+        // The rows differ along where the name sits relative to the prefix the grant spells.
+        let rows: &[(&str, &str, bool)] = &[
+            ("a name under the prefix", "alias/pc-in-1", true),
+            ("another name under it", "alias/pc-in-team/2", true),
+            ("the prefix itself", "alias/pc-in-", true),
+            ("a name outside it", "alias/pc-out-1", false),
+            ("a name of another family", "alias/other-1", false),
+        ];
+        for (case, alias_name, granted) in rows {
+            let answer = control(
+                &router,
+                &session_key,
+                "CreateAlias",
+                &json!({"AliasName": alias_name, "KeyArn": key_arn}),
+            )
+            .await;
+            if *granted {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?}: the grant covers {alias_name}, expected 200, got {answer:?}"
+                );
+                // Read back through the implemented reader, as the caller the grant covers.
+                let read = control(
+                    &router,
+                    &session_key,
+                    "GetAlias",
+                    &json!({"AliasName": alias_name}),
+                )
+                .await;
+                assert_eq!(
+                    read.body["Alias"]["KeyArn"].as_str(),
+                    Some(key_arn.as_str()),
+                    "case {case:?}: the stored alias must bind the key it was created with, \
+                     got {read:?}"
+                );
+                continue;
+            }
+
+            assert!(
+                answer.refused(),
+                "case {case:?}: expected {ACCESS_DENIED} at {CLIENT_ERROR_STATUS}, got {answer:?}"
+            );
+            // The refusal names the resource the way this service reports an alias — the name
+            // the request asked for — while the statement it was judged against is written
+            // over the alias's whole ARN.
+            assert!(
+                answer.message().contains(alias_name)
+                    && !answer.message().contains(&alias_arn(alias_name))
+                    && answer.message().contains(&action("CreateAlias"))
+                    && answer.message().contains(&session_arn),
+                "case {case:?}: the refusal must name the principal, the action and \
+                 {alias_name}, got {:?}",
+                answer.message()
+            );
+            // The refused create took nothing: the name is still free, which the account's own
+            // credential sees as no alias at all.
+            let read = control(
+                &router,
+                ACCOUNT_KEY,
+                "GetAlias",
+                &json!({"AliasName": alias_name}),
+            )
+            .await;
+            assert_eq!(
+                read.code, "ResourceNotFoundException",
+                "case {case:?}: a refused create must leave the name unused, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: an explicit `Deny` wins over any `Allow`, and it covers exactly the resource it
+    /// names — so a deny scoped to one alias refuses the calls addressed to that alias while
+    /// the same caller's calls about every other alias are served.
+    #[tokio::test]
+    async fn an_explicit_deny_on_one_alias_leaves_the_other_aliases_served() {
+        let router = emulator();
+        let key_arn = account_key(&router).await;
+        let denied_name = "alias/pc-denied";
+        let other_name = "alias/pc-allowed";
+        let (session_key, _) = assumed_role(
+            &router,
+            "pc-alias-deny",
+            vec![
+                allow(&["payment-cryptography:*"], "*"),
+                json!({
+                    "Effect": "Deny",
+                    "Action": "payment-cryptography:DeleteAlias",
+                    "Resource": alias_arn(denied_name),
+                }),
+            ],
+        )
+        .await;
+        for name in [denied_name, other_name] {
+            let created = control(
+                &router,
+                &session_key,
+                "CreateAlias",
+                &json!({"AliasName": name, "KeyArn": key_arn}),
+            )
+            .await;
+            assert_eq!(
+                created.status, 200,
+                "setup: creating {name} must succeed, got {created:?}"
+            );
+        }
+
+        let refused = control(
+            &router,
+            &session_key,
+            "DeleteAlias",
+            &json!({"AliasName": denied_name}),
+        )
+        .await;
+        assert!(
+            refused.refused(),
+            "case the denied alias: expected {ACCESS_DENIED}, got {refused:?}"
+        );
+        assert!(
+            refused.message().contains(denied_name)
+                && refused.message().contains(&action("DeleteAlias")),
+            "case the denied alias: the refusal must name the action and the alias, got {:?}",
+            refused.message()
+        );
+        // The refused delete removed nothing.
+        let still_there = control(
+            &router,
+            ACCOUNT_KEY,
+            "GetAlias",
+            &json!({"AliasName": denied_name}),
+        )
+        .await;
+        assert_eq!(
+            still_there.status, 200,
+            "case the denied alias: a refused delete must leave the alias in place, got \
+             {still_there:?}"
+        );
+
+        let served = control(
+            &router,
+            &session_key,
+            "DeleteAlias",
+            &json!({"AliasName": other_name}),
+        )
+        .await;
+        assert_eq!(
+            served.status, 200,
+            "case another alias: the deny names another resource, expected 200, got {served:?}"
+        );
+    }
+
+    /// RULE: a call addressed to a key is decided against that KEY's ARN, before the service
+    /// resolves it — so a grant scoped to one key covers that key alone, and a caller the
+    /// policies do not cover learns nothing about whether the key it named exists.
+    #[tokio::test]
+    async fn a_key_call_is_decided_against_the_keys_arn_before_it_is_resolved() {
+        let router = emulator();
+        let granted_key = account_key(&router).await;
+        let other_key = account_key(&router).await;
+        let never_minted =
+            format!("arn:aws:{PAYMENT_CRYPTOGRAPHY}:{REGION}:{ACCOUNT}:key/neverminted00000");
+        let (session_key, _) = assumed_role(
+            &router,
+            "pc-key-scope",
+            vec![allow(&["payment-cryptography:GetKey"], &granted_key)],
+        )
+        .await;
+
+        // The rows differ along which key the request addresses: the one the grant names,
+        // another the account holds, and one nobody minted.
+        let rows: &[(&str, &str, bool)] = &[
+            ("the key the grant names", granted_key.as_str(), true),
+            ("another key of the account", other_key.as_str(), false),
+            ("a key nobody minted", never_minted.as_str(), false),
+        ];
+        for (case, identifier, granted) in rows {
+            let answer = control(
+                &router,
+                &session_key,
+                "GetKey",
+                &json!({"KeyIdentifier": identifier}),
+            )
+            .await;
+            if *granted {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?}: the grant covers this key, expected 200, got {answer:?}"
+                );
+                assert_eq!(
+                    answer.body["Key"]["KeyArn"].as_str(),
+                    Some(*identifier),
+                    "case {case:?}: the answer must report the key addressed, got {answer:?}"
+                );
+                continue;
+            }
+            assert!(
+                answer.refused(),
+                "case {case:?}: expected {ACCESS_DENIED} at {CLIENT_ERROR_STATUS}, got {answer:?}"
+            );
+            assert!(
+                answer.message().contains(identifier),
+                "case {case:?}: the refusal must name the resource it was taken against, got \
+                 {:?}",
+                answer.message()
+            );
+            // The refusal says nothing about the key itself, which is what keeps a missing
+            // grant from reporting whether the key exists.
+            assert!(
+                !answer.message().contains("KeyState") && answer.body.get("Key").is_none(),
+                "case {case:?}: a refused read must report nothing of the key, got {answer:?}"
             );
         }
     }

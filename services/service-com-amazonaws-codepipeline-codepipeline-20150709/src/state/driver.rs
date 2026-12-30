@@ -8,7 +8,8 @@
 //! lock, planning the next due step) and the emulated services an action's work runs
 //! through (without the lock: S3 for artifact I/O, KMS for the data key an artifact
 //! store's customer managed key encrypts an object with, CodeCommit for a source
-//! revision, Lambda for an invoke action — each over the framework's in-process
+//! revision, Lambda for an invoke action, Step Functions for the state machine execution
+//! an invoke action of that provider runs — each over the framework's in-process
 //! callback), so no step is ever reported as done without the work having been
 //! performed.
 //!
@@ -24,8 +25,8 @@ use std::io::Read as _;
 use std::time::SystemTime;
 
 use super::execution::{
-    is_terminal_status, transition_held, ArtifactRef, EnvironmentOverrides, Job, JobOutcome,
-    PinnedRevision, SOURCE_REVISION_TYPE_COMMIT_ID,
+    is_terminal_status, transition_held, ArtifactRef, EnvironmentOverrides, ExecutionInput, Job,
+    JobOutcome, PinnedRevision, SOURCE_REVISION_TYPE_COMMIT_ID,
     ACTION_STEP, CLAIM_TIMEOUT, FAILURE_CONFIGURATION_ERROR, FAILURE_JOB_FAILED,
     FAILURE_REVISION_UNAVAILABLE, MAX_ADVANCE_STEPS, MAX_ARCHIVE_ENTRIES, MAX_EXTRACTED_BYTES,
     MAX_EXTRACTED_ENTRY_BYTES,
@@ -58,6 +59,13 @@ pub use image_source::{resolved_ecr_source_revisions, StartedSourceRevision};
 /// in `state/driver/s3_source.rs`.
 mod s3_source;
 pub use s3_source::resolved_s3_source_revisions;
+/// ONE awsJson call this driver puts to another emulated service, in
+/// `state/driver/in_process_json.rs`: the request this service renders, signed through the
+/// workspace's one in-process signer and put over the callback's transport.
+mod in_process_json;
+/// The work a Step Functions invoke action's state machine execution is started and
+/// settled by, in `state/driver/step_functions.rs`.
+mod step_functions;
 
 /// The `ActionCategory` of an action that waits for a human decision.
 ///
@@ -89,6 +97,39 @@ const PROVIDER_CODE_BUILD: &str = "CodeBuild";
 
 /// The `provider` of an action whose work is an invocation of a Lambda function.
 pub(super) const PROVIDER_LAMBDA: &str = "Lambda";
+
+/// The `ActionCategory` of an action that invokes something that runs outside the
+/// pipeline.
+const CATEGORY_INVOKE: &str = "Invoke";
+
+/// The `provider` of an invoke action whose work is an execution of a Step Functions
+/// state machine.
+const PROVIDER_STEP_FUNCTIONS: &str = "StepFunctions";
+
+/// The configuration key naming the state machine a Step Functions invoke action starts
+/// an execution of (CodePipeline's action-structure reference for the Step Functions
+/// invoke action).
+const CONFIG_STATE_MACHINE_ARN: &str = "StateMachineArn";
+
+/// The configuration key carrying the prefix the name of that execution begins with.
+const CONFIG_EXECUTION_NAME_PREFIX: &str = "ExecutionNamePrefix";
+
+/// The configuration key stating WHERE that execution's input comes from.
+const CONFIG_INPUT_TYPE: &str = "InputType";
+
+/// The configuration key carrying that input itself: the input value under
+/// [`INPUT_TYPE_LITERAL`], and the path of the file carrying it under
+/// [`INPUT_TYPE_FILE_PATH`].
+const CONFIG_INPUT: &str = "Input";
+
+/// The `InputType` whose `Input` IS the execution's input. It is also the type an action
+/// that states none takes: the action's `InputType` is optional, and a literal input is
+/// what the key carries without it.
+const INPUT_TYPE_LITERAL: &str = "Literal";
+
+/// The `InputType` whose `Input` is the PATH of the file inside the action's input
+/// artifact whose content is the execution's input.
+const INPUT_TYPE_FILE_PATH: &str = "FilePath";
 
 /// The configuration key naming the bucket an Amazon S3 source action reads
 /// (CodePipeline's action-structure reference for the Amazon S3 source action).
@@ -886,7 +927,7 @@ fn step_stage(
                     if claim_in_flight || action.due.is_some_and(|due| due > now) {
                         continue;
                     }
-                    return poll_action(record, stage, index, now);
+                    return poll_action(record, context.declaration, stage, index, now);
                 }
                 // An action whose run reported PROGRESS rather than an outcome owes a
                 // further dispatch of its work, carrying the continuation token that run
@@ -960,25 +1001,51 @@ fn step_stage(
 /// Claim the next step of an action that is WAITING for a run in another service: reading
 /// that run, which is what settles the action once the run has finished.
 ///
-/// The only work this engine starts in another service and comes back to is a BUILD (see
+/// The runs this engine starts in another service and comes back to are a BUILD and a STATE
+/// MACHINE EXECUTION (see
 /// [`ActionRun::external_run`](super::execution::ActionRun::external_run)), so the step is
-/// the read of that build. Nothing about the action's status changes here: it was and
-/// stays `InProgress` until the build it names reaches a terminal status.
+/// the read of that run — through the service that holds it, which the action's own declared
+/// type says which is. Nothing about the action's status changes here: it was and stays
+/// `InProgress` until the run it names reaches a terminal status.
 fn poll_action(
     record: &mut PipelineExecutionRecord,
+    declaration: &crate::ops::types::PipelineDeclaration,
     stage: usize,
     index: usize,
     now: SystemTime,
 ) -> Option<Job> {
     let execution_id = record.pipeline_execution_id.clone();
+    // WHICH service holds the run follows from the pinned declaration, the same place the
+    // start read the action's type from, so the read cannot be addressed at a service the
+    // work was not handed to.
+    let step_functions = record
+        .stages
+        .get(stage)
+        .and_then(|run| super::execution::declared_action(declaration, run, index))
+        .is_some_and(|declared| {
+            declared.action_type_id.category == CATEGORY_INVOKE
+                && declared.action_type_id.provider == PROVIDER_STEP_FUNCTIONS
+        });
     let action = &mut record.stages[stage].actions[index];
-    let build_id = action.external_run.clone()?;
+    let external_run = action.external_run.clone()?;
     action.claimed = Some(now);
+    if step_functions {
+        return Some(Job::StepFunctionsPoll {
+            execution_id,
+            stage,
+            action: index,
+            execution_arn: external_run,
+            // The locations the start assigned this action's output artifacts, so the
+            // artifact the settled action publishes is the object the execution's output
+            // was written to.
+            outputs: action.output_locations.clone(),
+        });
+    }
     Some(Job::CodeBuildPoll {
         execution_id,
         stage,
         action: index,
-        build_id,
+        build_id: external_run,
         // The locations the build was told to write when it was started, so the artifacts
         // this action publishes are the objects that build really produced.
         outputs: action.output_locations.clone(),
@@ -1358,6 +1425,126 @@ fn start_action(
             job_id,
             inputs,
             outputs,
+        });
+    }
+
+    if category == CATEGORY_INVOKE && provider == PROVIDER_STEP_FUNCTIONS {
+        // A Step Functions action's work IS an execution of the state machine its
+        // configuration names: the action STARTS that execution and is settled from the
+        // execution's own terminal status, which the next step of the action reads. So
+        // nothing here reports an outcome — the state machine has not run yet.
+        let Some(state_machine_arn) = config.get(CONFIG_STATE_MACHINE_ARN) else {
+            fail_action(
+                action,
+                FAILURE_CONFIGURATION_ERROR,
+                &format!(
+                    "a {provider} {category} action must declare the configuration key \
+                     {CONFIG_STATE_MACHINE_ARN}"
+                ),
+                now,
+            );
+            return None;
+        };
+        // The NAME the started execution carries: the prefix the action declares and the
+        // id of this action execution, which is what makes one run of the action
+        // distinguishable from the next. An action that declares no prefix names the
+        // execution by that id alone.
+        let execution_name = match config
+            .get(CONFIG_EXECUTION_NAME_PREFIX)
+            .filter(|prefix| !prefix.is_empty())
+        {
+            Some(prefix) => format!("{prefix}-{}", action.action_execution_id),
+            None => action.action_execution_id.clone(),
+        };
+        // Where that execution's input comes from. The key is optional, and a literal
+        // input is what an action that states none carries.
+        let input_type = config
+            .get(CONFIG_INPUT_TYPE)
+            .filter(|declared| !declared.is_empty())
+            .map_or(INPUT_TYPE_LITERAL, String::as_str);
+        let input = match input_type {
+            INPUT_TYPE_LITERAL => ExecutionInput::Literal(config.get(CONFIG_INPUT).cloned()),
+            INPUT_TYPE_FILE_PATH => {
+                // Under `FilePath` the input is a FILE of the action's input artifact, so
+                // the declaration has to name both the path and the artifact it is read
+                // from — and that artifact has to be one an earlier action produced.
+                let Some(path) = config.get(CONFIG_INPUT).filter(|path| !path.is_empty())
+                else {
+                    fail_action(
+                        action,
+                        FAILURE_CONFIGURATION_ERROR,
+                        &format!(
+                            "a {provider} {category} action whose {CONFIG_INPUT_TYPE} is \
+                             {INPUT_TYPE_FILE_PATH} must declare the configuration key \
+                             {CONFIG_INPUT} as the path of the file its input is read from"
+                        ),
+                        now,
+                    );
+                    return None;
+                };
+                let Some(name) = input_artifacts.first() else {
+                    fail_action(
+                        action,
+                        FAILURE_CONFIGURATION_ERROR,
+                        &format!(
+                            "a {provider} {category} action whose {CONFIG_INPUT_TYPE} is \
+                             {INPUT_TYPE_FILE_PATH} must declare the input artifact the \
+                             file {path} is read from"
+                        ),
+                        now,
+                    );
+                    return None;
+                };
+                let Some(artifact) = produced.get(name).cloned() else {
+                    fail_action(
+                        action,
+                        FAILURE_CONFIGURATION_ERROR,
+                        &format!(
+                            "the input artifact {name} was not produced by an earlier action"
+                        ),
+                        now,
+                    );
+                    return None;
+                };
+                ExecutionInput::FilePath {
+                    path: path.clone(),
+                    artifact,
+                }
+            }
+            stated => {
+                fail_action(
+                    action,
+                    FAILURE_CONFIGURATION_ERROR,
+                    &format!(
+                        "the configuration key {CONFIG_INPUT_TYPE} of this action states \
+                         {stated}, which is neither {INPUT_TYPE_LITERAL} nor \
+                         {INPUT_TYPE_FILE_PATH}"
+                    ),
+                    now,
+                );
+                return None;
+            }
+        };
+        action.claimed = Some(now);
+        // The locations the action's output artifact occupies in the artifact store are
+        // kept on the RUN, because the step that settles the action is a later one: what
+        // it publishes has to be what this start assigned.
+        action.output_locations = output_artifacts
+            .iter()
+            .map(|name| ArtifactRef {
+                bucket: artifact_bucket.clone(),
+                key: artifact_key(&pipeline_name, name),
+                revision: None,
+                encryption: artifact_encryption_key.clone(),
+            })
+            .collect();
+        return Some(Job::StepFunctionsStart {
+            execution_id,
+            stage,
+            action: index,
+            state_machine_arn: state_machine_arn.clone(),
+            execution_name,
+            input,
         });
     }
 
@@ -1864,7 +2051,10 @@ fn record_outcome(
                 | Job::EcrSource { outputs, .. }
                 // A build action's artifacts are published by the step that SETTLED it,
                 // at the locations the build it followed was told to write.
-                | Job::CodeBuildPoll { outputs, .. } => outputs.as_slice(),
+                | Job::CodeBuildPoll { outputs, .. }
+                // And a Step Functions action's by the step that settled it, at the
+                // location the start assigned it.
+                | Job::StepFunctionsPoll { outputs, .. } => outputs.as_slice(),
                 _ => &[],
             };
             for (name, location) in output_names.iter().zip(produced.iter()) {
@@ -2075,29 +2265,6 @@ fn lambda_client(
     ::aws_sdk_lambda::Client::from_conf(config)
 }
 
-/// A KMS client over the in-process callback into this same emulator.
-///
-/// Built exactly like [`s3_client`], for the same reasons.
-fn kms_client(
-    callback: &smithy_server_runtime::EmbeddedEmulator,
-    region: &str,
-) -> ::aws_sdk_kms::Client {
-    let config = ::aws_sdk_kms::Config::builder()
-        .behavior_version(::aws_sdk_kms::config::BehaviorVersion::latest())
-        .region(::aws_sdk_kms::config::Region::new(region.to_string()))
-        .endpoint_url(super::in_process_endpoint("kms", region))
-        .credentials_provider(callback.aws_credentials_provider())
-        .http_client(callback.http_client())
-        .retry_config(::aws_sdk_kms::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_kms::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_kms::config::IdentityCache::no_cache())
-        .stalled_stream_protection(
-            ::aws_sdk_kms::config::StalledStreamProtectionConfig::disabled(),
-        )
-        .build();
-    ::aws_sdk_kms::Client::from_conf(config)
-}
-
 /// Take the data key one object's server-side encryption under `key_id` needs, and
 /// answer why that key cannot be used when KMS refuses it.
 ///
@@ -2109,21 +2276,38 @@ fn kms_client(
 /// that is disabled, pending deletion or not there at all refuses the call, and an
 /// artifact that cannot be encrypted as the store declares is an artifact that cannot
 /// be produced.
+///
+/// The call is the one this service renders, put through the driver's one in-process
+/// awsJson hop ([`in_process_json`]): the key's `KeyId` and the `KeySpec` of the data key
+/// an S3 object's SSE-KMS encryption takes, addressed at the KMS front door that service's
+/// own model states (`kms`, `TrentService`, `awsJson1_1`).
 async fn artifact_data_key(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     key_id: &str,
 ) -> Result<(), String> {
-    kms_client(callback, region)
-        .generate_data_key()
-        .key_id(key_id)
+    let asked = ::serde_json::json!({
+        "KeyId": key_id,
         // The data key an S3 object's SSE-KMS encryption takes.
-        .key_spec(::aws_sdk_kms::types::DataKeySpec::Aes256)
-        .send()
-        .await
-        .map(|_| ())
-        .map_err(|error| service_error_detail(&error))
+        "KeySpec": "AES_256",
+    });
+    let answered =
+        in_process_json::call(callback, region, KMS_PLANE, "GenerateDataKey", &asked).await?;
+    match answered.refusal() {
+        None => Ok(()),
+        Some(refusal) => Err(refusal),
+    }
 }
+
+/// The KMS front door the data key is taken from: that service's own signing name and
+/// endpoint prefix, the `X-Amz-Target` prefix its awsJson protocol binds its operations
+/// under and the media type that protocol carries (its OPERATIONS.md records `kms`,
+/// `TrentService.<Operation>` and `awsJson1_1`).
+const KMS_PLANE: in_process_json::JsonPlane = in_process_json::JsonPlane {
+    signing_name: "kms",
+    target_prefix: "TrentService",
+    content_type: "application/x-amz-json-1.1",
+};
 
 /// One object this service writes, carrying the server-side encryption CodePipeline
 /// performs it with.
@@ -2389,6 +2573,36 @@ async fn run_job(
         Job::CodeBuildPoll {
             build_id, outputs, ..
         } => build_action::run_codebuild_poll(callback, region, build_id, outputs).await,
+        Job::StepFunctionsStart {
+            state_machine_arn,
+            execution_name,
+            input,
+            ..
+        } => {
+            step_functions::run_step_functions_start(
+                callback,
+                &s3_client(callback, region),
+                region,
+                state_machine_arn,
+                execution_name,
+                input,
+            )
+            .await
+        }
+        Job::StepFunctionsPoll {
+            execution_arn,
+            outputs,
+            ..
+        } => {
+            step_functions::run_step_functions_poll(
+                callback,
+                &s3_client(callback, region),
+                region,
+                execution_arn,
+                outputs,
+            )
+            .await
+        }
     }
 }
 

@@ -2330,6 +2330,31 @@ pub fn request_query(uri: &str) -> Option<&str> {
     uri.split_once('?').map(|(_target, query)| query)
 }
 
+/// How many bytes of REQUEST TARGET `uri` carries: its path and, where there is one, the `?`
+/// and the query string after it — the part of the request line a front door's URI-length
+/// ceiling is measured against.
+///
+/// `aws_smithy_runtime_api::http::Request::uri` hands over whichever form arrived — the
+/// origin form a server usually sees, or the absolute form an SDK given an endpoint can send
+/// — so the authority is dropped first ([`request_path`]) and what is measured is the part
+/// that travels on the request line either way.
+///
+/// The CEILING is per-service and stays with that service: one front door admits what THAT
+/// door admits (CloudFront's 8,192 bytes in front of one control plane, a smaller number in
+/// front of another). Only the measurement is shared, so two doors cannot come to disagree
+/// about what a request target is.
+///
+/// # Services still carrying their own copy
+///
+/// `services/service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice/src/service/edge.rs`
+/// inlines the same four lines as `request_target_bytes`; it is to be MIGRATED onto this
+/// function in the change that owns that service. Nothing new should inline it again.
+#[must_use]
+pub fn request_target_bytes(uri: &str) -> usize {
+    let query = request_query(uri).map_or(0, |query| query.len() + 1);
+    request_path(uri).len() + query
+}
+
 /// The index, in `/endpoints/{EndpointName}/<operation>`, of the segment the two
 /// SageMaker Runtime endpoints' modelled URIs differ at.
 const RUNTIME_INVOCATION_SEGMENT_INDEX: usize = 2;

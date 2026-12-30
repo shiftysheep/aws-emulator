@@ -323,6 +323,33 @@ pub fn invalid_workload_identity_template_path_pattern<E>() -> crate::scaffolded
 /// the lowerCamel form every refusal of this service names a member by.
 const WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN_MEMBER: &str = "pathPattern";
 
+/// How a refusal of the ATTESTATION POLICY names that member: the spelling the model gives
+/// it, which is the spelling the recorded refusal of one carries — this sentence names the
+/// member as a request spells it rather than as a validation clause spells one.
+const ATTESTATION_POLICY_MEMBER: &str = "AttestationPolicy";
+
+/// How IAM refuses an attestation policy document it cannot use as a policy at all: `Invalid
+/// AttestationPolicy: ` and then WHY, as one sentence ending in a full stop.
+///
+/// The member carries "the attestation policy the template admits workloads under", so what
+/// is asked of it is the policy GRAMMAR rather than the elements one class of policy requires
+/// ([`super::policy_document_defect`]). The reason is the sentence this crate already states
+/// for that defect, and the two a document unreadable as a policy can carry are told APART —
+/// a text that is no JSON object ([`super::TRUST_POLICY_INVALID_JSON`]) from an object
+/// carrying no `Statement` ([`super::POLICY_HAS_NO_STATEMENTS`]) — which is the diagnosis the
+/// recorded refusal of this member carries.
+pub fn invalid_attestation_policy(defect: super::PolicyDocumentDefect) -> String {
+    let reason = match defect {
+        super::PolicyDocumentDefect::Syntax => super::TRUST_POLICY_INVALID_JSON,
+        super::PolicyDocumentDefect::NoStatements => super::POLICY_HAS_NO_STATEMENTS,
+        other => other.message(),
+    };
+    // The reason is stated INSIDE this sentence, so it ends where this sentence ends: a
+    // reason that already carries its own full stop keeps the one it has.
+    let full_stop = if reason.ends_with('.') { "" } else { "." };
+    format!("Invalid {ATTESTATION_POLICY_MEMBER}: {reason}{full_stop}")
+}
+
 impl ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// The id the NEXT workload identity template created at `resource_scope` carries: the
     /// account's counter, spelled with the prefix that scope's templates carry

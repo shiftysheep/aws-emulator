@@ -268,10 +268,7 @@ fn default_network(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtim
 
 #[test]
 fn eks_refuses_subnets_drawn_from_more_than_one_vpc() {
-    std::thread::Builder::new()
-        .name("eks-subnets-one-vpc".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-subnets-one-vpc", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -641,8 +638,5 @@ fn eks_refuses_subnets_drawn_from_more_than_one_vpc() {
                 "case {case:?}: the update must be applied, got {}",
                 applied.text
             );
-        })
-        .expect("spawn the eks subnets-one-vpc thread")
-        .join()
-        .expect("the eks subnets-one-vpc thread");
+    });
 }

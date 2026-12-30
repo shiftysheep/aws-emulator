@@ -98,19 +98,20 @@ impl UserPool {
     }
 
     /// Where THIS EMULATOR SERVES this pool's hosted authorization server: the ORIGIN its
-    /// managed login pages and OAuth2 endpoints answer under
-    /// ([`UserPool::hosted_ui_base`], read over the base this pool's documents are served at),
-    /// or `None` for a pool that hosts no such server — one holding no domain — and for one
-    /// whose documents are served at no endpoint of this emulator at all, which is an emulator
-    /// served on no port.
+    /// managed login pages and OAuth2 endpoints answer under — this pool's own hosted-UI
+    /// labels over a zone this emulator answers in, on the port it is served at
+    /// ([`super::hosted_ui_served_authority`]) — or `None` for a pool that hosts no such
+    /// server — one holding no domain — and for one whose documents are served at no endpoint
+    /// of this emulator at all, which is an emulator served on no port.
     ///
     /// The reading for a locator a client is HANDED AND FOLLOWS: a service other than this one
     /// that redirects a browser to this pool's sign-in sends it to an address, and the client
-    /// resolves and dials exactly what it was handed, so the address is the endpoint this pool
-    /// was created through — with no label of the pool's own written in front of it, because a
-    /// resolver answers the address this emulator is reached at and not labels prepended to it.
-    /// WHICH pool a request there is for is read from the request itself, the app client it
-    /// names (`crate::service::hosted_ui`).
+    /// resolves and dials exactly what it was handed — so the host carries the DOMAIN's own
+    /// leading labels, as the host Amazon Cognito serves that server on does, over the zone
+    /// this emulator is reached in rather than the one Amazon Cognito publishes, which resolves
+    /// nowhere near this process. WHICH pool a request there is for is read from the request
+    /// itself: the domain its `Host` carries in those labels, else the app client it names
+    /// (`crate::service::hosted_ui`).
     ///
     /// [`UserPool::published_hosted_ui_base`] is the sibling reading for a value that merely
     /// NAMES the provider this pool is, which carries the authority Amazon Cognito publishes
@@ -119,7 +120,31 @@ impl UserPool {
         // Only an endpoint of THIS emulator is an address to send a client to; a pool that
         // publishes its documents on the host AWS's documented form names has none.
         self.issuer_endpoint.as_ref()?;
-        self.hosted_ui_base(&self.served_document_base())
+        let origin = self.hosted_ui_base(&self.served_document_base())?;
+        let served = ::service_common::data_plane_addressing::url_authority(&origin);
+        Some(format!(
+            "https://{}",
+            super::hosted_ui_served_authority(&self.hosted_ui_domain_labels()?, served)
+        ))
+    }
+
+    /// The labels this pool's hosted authorization server is identified by in the HOST that
+    /// serves it — `<prefix>.auth.<region>` for an Amazon Cognito prefix domain
+    /// ([`super::cognito_prefix_domain_labels`]) and the fully-qualified name itself for a
+    /// custom domain — or `None` for a pool that holds no domain and hosts no such server.
+    ///
+    /// The pool's own published host without the zone it sits in
+    /// ([`UserPool::hosted_ui_domain_name`], whose CUSTOM domain leads for the same reason it
+    /// does there), so the labels this emulator writes in front of a zone of its own
+    /// ([`super::hosted_ui_served_authority`]) are the very labels Amazon Cognito's own form
+    /// writes in front of [`super::HOSTED_UI_DNS_ZONE`].
+    pub fn hosted_ui_domain_labels(&self) -> Option<String> {
+        let name = self.hosted_ui_domain_name()?;
+        let zone = format!(".{}", super::HOSTED_UI_DNS_ZONE);
+        Some(match name.strip_suffix(&zone) {
+            Some(labels) => labels.to_string(),
+            None => name,
+        })
     }
 
     /// This pool's OpenID Connect discovery document, as served at

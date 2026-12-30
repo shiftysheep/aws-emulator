@@ -657,7 +657,12 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         1_620_236_550_997,
         &[]
     ),
-    yaml_runbook!("AWS-ArchiveEBSVolumeSnapshots", EBS_VOLUME),
+    yaml_runbook!(
+        "AWS-ArchiveEBSVolumeSnapshots",
+        EBS_VOLUME,
+        1_678_809_869_689,
+        &[]
+    ),
     runbook!("AWS-ArchiveS3BucketToIntelligentTiering", S3_BUCKET),
     runbook!("AWS-AttachEBSVolume", EBS_VOLUME),
     runbook!("AWS-AttachExcludeConditionToS3DenyPolicies"),
@@ -801,7 +806,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
     command!(
         "AWS-ApplyPatchBaseline",
         EC2_INSTANCE,
-        CATALOGUE_PUBLISHED_MILLIS,
+        1_528_505_278_429,
         "1.2"
     ),
     command!("AWS-ConfigureDocker"),
@@ -1901,22 +1906,22 @@ const CONFIGURATION_MANAGEMENT: &str = "ConfigurationManagement";
 ///
 /// `Category`/`CategoryEnum` are the catalogue's own metadata, the way the publication date
 /// and the target type are: Amazon classifies the documents it publishes and this service's
-/// model carries no rule that derives a classification from a body. What is here is what
-/// the recorded catalogue pins — `InstanceManagement` for the Auto Scaling standby
-/// runbooks, `ConfigurationManagement` for the configuration-management command documents —
-/// together with the entries of those same two families, whose use is the one their
-/// family's category names. An entry NOT listed here carries no category, which is what a
-/// read reports for a document Systems Manager has not classified.
+/// model carries no rule that derives a classification from a body. So the classification is
+/// carried PER DOCUMENT here, not per family: two entries of one family differ wherever
+/// Amazon classified them differently, which is why the lifecycle runbooks below do not all
+/// carry the same pair. What is here is what the recorded catalogue reports for each entry,
+/// and for an entry whose classification it does not report, the one its family's use names
+/// (the comment above each group says which). An entry NOT listed here carries no category,
+/// which is what a read reports for a document Systems Manager has not classified.
 const PUBLISHED_DOCUMENT_CATEGORIES: &[(&str, &[&str])] = &[
     // The Auto Scaling standby runbooks, whose categories the recorded catalogue pins.
     ("AWS-ASGEnterStandby", &[INSTANCE_MANAGEMENT]),
     ("AWS-ASGExitStandby", &[INSTANCE_MANAGEMENT]),
-    // The EC2 lifecycle runbooks: each manages one instance, and each moves what that
-    // instance costs by stopping, starting, resizing or terminating it.
-    (
-        "AWS-StartEC2Instance",
-        &[INSTANCE_MANAGEMENT, COST_MANAGEMENT],
-    ),
+    // The EC2 lifecycle runbooks: each manages one instance, and the catalogue classifies
+    // the two that PAUSE or right-size the capacity that instance is billed for under what
+    // it costs as well — per document, so the ones that start or end the instance's life
+    // carry the node-management classification alone.
+    ("AWS-StartEC2Instance", &[INSTANCE_MANAGEMENT]),
     (
         "AWS-StopEC2Instance",
         &[INSTANCE_MANAGEMENT, COST_MANAGEMENT],
@@ -1925,16 +1930,33 @@ const PUBLISHED_DOCUMENT_CATEGORIES: &[(&str, &[&str])] = &[
         "AWS-ResizeInstance",
         &[INSTANCE_MANAGEMENT, COST_MANAGEMENT],
     ),
-    (
-        "AWS-TerminateEC2Instance",
-        &[INSTANCE_MANAGEMENT, COST_MANAGEMENT],
-    ),
+    ("AWS-TerminateEC2Instance", &[INSTANCE_MANAGEMENT]),
     // Restarting an instance manages it without changing what it costs.
     ("AWS-RestartEC2Instance", &[INSTANCE_MANAGEMENT]),
     // The runbooks that act on a managed node's Amazon EBS volumes, whose categories the
     // recorded catalogue pins: managing the volumes a node runs on manages that node.
     ("AWS-ArchiveEBSVolumeSnapshots", &[INSTANCE_MANAGEMENT]),
     ("AWS-AttachEBSVolume", &[INSTANCE_MANAGEMENT]),
+    // The runbooks that act on the IMAGES and SNAPSHOTS a managed node is captured in —
+    // taking an image or a snapshot of one, deleting a snapshot of one, or refreshing a
+    // Linux image from the node it launches — which manage that node the same way the two
+    // volume runbooks above do.
+    ("AWS-CreateImage", &[INSTANCE_MANAGEMENT]),
+    ("AWS-CreateSnapshot", &[INSTANCE_MANAGEMENT]),
+    ("AWS-DeleteSnapshot", &[INSTANCE_MANAGEMENT]),
+    ("AWS-UpdateLinuxAmi", &[INSTANCE_MANAGEMENT]),
+    // The command documents that act ON a managed node — installing an application, a
+    // PowerShell module or a Distributor package on it, configuring its CloudWatch agent,
+    // joining it to a directory domain, running a script fetched onto it, or refreshing the
+    // associations applied to it. Each one does its work on the node itself, which is the
+    // use the classification above names.
+    ("AWS-ConfigureAWSPackage", &[INSTANCE_MANAGEMENT]),
+    ("AWS-ConfigureCloudWatch", &[INSTANCE_MANAGEMENT]),
+    ("AWS-InstallApplication", &[INSTANCE_MANAGEMENT]),
+    ("AWS-InstallPowerShellModule", &[INSTANCE_MANAGEMENT]),
+    ("AWS-JoinDirectoryServiceDomain", &[INSTANCE_MANAGEMENT]),
+    ("AWS-RefreshAssociation", &[INSTANCE_MANAGEMENT]),
+    ("AWS-RunRemoteScript", &[INSTANCE_MANAGEMENT]),
     // The HYBRID runbooks of the Google Cloud family, which the recorded catalogue publishes
     // under a classification where it publishes the Microsoft Azure family under none: each
     // one brings a node another provider runs under Systems Manager management — installing
@@ -1977,10 +1999,9 @@ const PUBLISHED_DOCUMENT_CATEGORIES: &[(&str, &[&str])] = &[
     ("AWS-InstallWindowsUpdates", &[PATCH_MANAGEMENT]),
     ("AWS-InstallMissingWindowsUpdates", &[PATCH_MANAGEMENT]),
     ("AWS-ConfigureWindowsUpdate", &[PATCH_MANAGEMENT]),
-    (
-        "AWS-PatchInstanceWithRollback",
-        &[PATCH_MANAGEMENT, INSTANCE_MANAGEMENT],
-    ),
+    // `AWS-PatchInstanceWithRollback` patches a node the same way, so it carries the patch
+    // family's classification rather than the instance-lifecycle one.
+    ("AWS-PatchInstanceWithRollback", &[PATCH_MANAGEMENT]),
 ];
 
 /// The platforms Systems Manager publishes a catalogue document for, for every entry whose

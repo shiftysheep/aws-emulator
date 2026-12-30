@@ -10,7 +10,7 @@
 //! [`super::metric_requests`], shared with the endpoints beside it; the contacts every report is
 //! counted off stay in [`super::historical_metrics`], which is where the v1 report reads them.
 //!
-//! Six rules make it up:
+//! Seven rules make it up:
 //!
 //! * THE VOCABULARY ([`FILTER_KEYS`], [`AUTHORIZING_FILTER_KEYS`], [`GROUPING_KEYS`],
 //!   [`METRIC_NAMES`]). Each of the four is the set this operation's own input member publishes,
@@ -23,6 +23,9 @@
 //! * THE WINDOW ([`metric_window`]). The end follows the start and is no later than the call, the
 //!   range is no longer than the interval period asked for admits, and the start reaches back no
 //!   further than the history this endpoint keeps.
+//! * THE INSTANTS ([`ReportTimes`]). A request names either the window or the instants to report
+//!   the value AT, never both, and each instant is no later than the call, reaches back no further
+//!   than [`SNAPSHOT_REACH`] and is counted once.
 //! * THE INTERVALS ([`ReportInterval`]). The results of a window are cut into one row per interval
 //!   period the request asked for, stepping from the start of the window, and into the one row of
 //!   the whole window for the period this endpoint applies by default.
@@ -32,15 +35,16 @@
 //!   resources that saw no contact reports an empty result list rather than a row of zeroes per
 //!   resource.
 //! * THE VALUES ([`Basis`]). What this service records about a contact is that it arrived and
-//!   that it was disconnected, so the metrics counting arrivals, disconnections and their waiting
-//!   time carry those counts; every metric that measures what an AGENT did with a contact has no
-//!   record to count and is zero, and a ratio whose denominator is zero carries no value at all,
-//!   which is what this operation documents for a calculation it cannot perform.
+//!   that it was disconnected, so the metrics counting arrivals, disconnections, their waiting
+//!   time and the contacts observed in a queue at one instant carry those counts; every metric
+//!   that measures what an AGENT did with a contact has no record to count and is zero, and a
+//!   ratio whose denominator is zero carries no value at all, which is what this operation
+//!   documents for a calculation it cannot perform.
 //!
 //! Every value is derived from what is already stored, so answering this report changes nothing a
 //! later caller sees.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
@@ -268,6 +272,7 @@ pub const METRIC_NAMES: &[&str] = &[
     "AVG_BOT_CONVERSATION_TURNS",
     "AVG_CASE_RELATED_CONTACTS",
     "AVG_CASE_RESOLUTION_TIME",
+    "AVG_CONNECTED_TO_AGENT_TIME_OBSERVED",
     "AVG_CONTACT_DURATION",
     "AVG_CONTACT_FIRST_RESPONSE_TIME_AGENT",
     "AVG_CONVERSATION_CLOSE_TIME",
@@ -325,6 +330,8 @@ pub const METRIC_NAMES: &[&str] = &[
     "AVG_MESSAGES_BOT",
     "AVG_MESSAGES_CUSTOMER",
     "AVG_NON_TALK_TIME",
+    "AVG_PAUSE_TIME_OBSERVED",
+    "AVG_QUEUE_TIME_OBSERVED",
     "AVG_QUEUE_ANSWER_TIME",
     "AVG_QUEUE_ANSWER_TIME_CUSTOMER_FIRST_CALLBACK",
     "AVG_RESPONSE_TIME_AGENT",
@@ -346,9 +353,14 @@ pub const METRIC_NAMES: &[&str] = &[
     "CAMPAIGN_SEND_EXCLUSIONS",
     "CASES_CREATED",
     "CONTACTS_CREATED",
+    "CONTACTS_CONNECTED_TO_AGENT_OBSERVED",
+    "CONTACTS_DEFERRED_SERVICE_LEVEL_OBSERVED",
     "CONTACTS_HANDLED",
     "CONTACTS_HANDLED_BY_CONNECTED_TO_AGENT",
+    "CONTACTS_INITIATED_OBSERVED",
+    "CONTACTS_IN_QUEUE_OBSERVED",
     "CONTACTS_HOLD_ABANDONS",
+    "CONTACTS_ON_PAUSE_OBSERVED",
     "CONTACTS_ON_HOLD_AGENT_DISCONNECT",
     "CONTACTS_ON_HOLD_CUSTOMER_DISCONNECT",
     "CONTACTS_PUT_ON_HOLD",
@@ -451,6 +463,36 @@ pub const INTERVAL_PARAMETER: &str = "Interval";
 pub const START_TIME_PARAMETER: &str = "StartTime";
 /// See [`FILTER_VALUES_PARAMETER`].
 pub const END_TIME_PARAMETER: &str = "EndTime";
+/// See [`FILTER_VALUES_PARAMETER`].
+pub const SNAPSHOT_TIMES_PARAMETER: &str = "SnapshotTimes";
+
+/// The result type a result covering a time RANGE carries
+/// (`smithy_query(query="shape",shape="MetricResultType")` -> `INTERVAL` | `SNAPSHOT`):
+/// "`INTERVAL` means that the result covers the time range from `StartTime` to `EndTime`"
+/// (`MetricResultV2$MetricResultType`).
+pub const INTERVAL_RESULT_TYPE: &str = "INTERVAL";
+
+/// The result type a result reported AT ONE INSTANT carries: "`SNAPSHOT` means that the result is
+/// the value at one timestamp from `SnapshotTimes`" (`MetricResultV2$MetricResultType`).
+pub const SNAPSHOT_RESULT_TYPE: &str = "SNAPSHOT";
+
+/// The metrics a snapshot request may ask for, as the member that admits them spells them: "The
+/// following metrics support `SnapshotTimes`: `CONTACTS_IN_QUEUE_OBSERVED`,
+/// `CONTACTS_CONNECTED_TO_AGENT_OBSERVED`, and `CONTACTS_ON_PAUSE_OBSERVED`. A request that
+/// includes any other metric returns an error." (`GetMetricDataV2Request$SnapshotTimes`).
+///
+/// Every one of them is in the catalog the report's own `Metrics` member publishes
+/// ([`METRIC_NAMES`]); this is the narrower set the SNAPSHOT form of the request admits.
+pub const SNAPSHOT_METRIC_NAMES: &[&str] = &[
+    "CONTACTS_IN_QUEUE_OBSERVED",
+    "CONTACTS_CONNECTED_TO_AGENT_OBSERVED",
+    "CONTACTS_ON_PAUSE_OBSERVED",
+];
+
+/// How far back an instant a snapshot request names may reach: "A timestamp cannot be in the
+/// future, and the earliest timestamp must be within the last 30 days"
+/// (`GetMetricDataV2Request$SnapshotTimes`).
+pub const SNAPSHOT_REACH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// The resource type an instance's own ARN names it by (`crate::state::instance_arn` ->
 /// `arn:aws:connect:<region>:<account>:instance/<id>`), which is the resource a v2 metric request
@@ -637,6 +679,29 @@ pub fn metrics_refusal(metrics: &[MetricV2]) -> Option<MetricRequestRefusal> {
     })
 }
 
+/// How this endpoint judges the metric list of a request asking for values at INSTANTS, or `None`
+/// for a list it reports at one: every entry has to name one of the metrics that support snapshots
+/// ([`SNAPSHOT_METRIC_NAMES`]), since "a request that includes any other metric returns an error".
+///
+/// Refused as the parameter it is by naming that member (`super::invalid_parameter`), so neither
+/// the metric the request named nor the supported set is quoted back. An entry that references a
+/// metric by identifier names none of the supported metrics, so it is refused by the same rule.
+///
+/// The catalog every metric list is read against, and the limits on its length, are judged before
+/// this by [`metrics_refusal`], which both forms of the request share.
+#[must_use]
+pub fn snapshot_metrics_refusal(metrics: &[MetricV2]) -> Option<InvalidParameterException> {
+    metrics
+        .iter()
+        .any(|metric| {
+            metric
+                .name
+                .as_deref()
+                .is_none_or(|name| !SNAPSHOT_METRIC_NAMES.contains(&name))
+        })
+        .then(|| super::invalid_parameter(METRICS_PARAMETER))
+}
+
 /// The interval period this endpoint aggregates a window by when the request asks for none: "By
 /// default Connect Customer aggregates results based on the `TOTAL` interval period."
 pub const DEFAULT_INTERVAL_PERIOD: &str = "TOTAL";
@@ -779,12 +844,9 @@ pub fn metric_window(
     interval: ReportInterval,
     now: SystemTime,
 ) -> Result<MetricWindow, InvalidParameterException> {
-    let at = |value: &::aws_smithy_types::DateTime| -> Option<SystemTime> {
-        let seconds = u64::try_from(value.secs()).ok()?;
-        SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
-    };
-    let start_at = at(start).ok_or_else(|| super::invalid_parameter(START_TIME_PARAMETER))?;
-    let end_at = at(end).ok_or_else(|| super::invalid_parameter(END_TIME_PARAMETER))?;
+    let start_at =
+        instant_of(start).ok_or_else(|| super::invalid_parameter(START_TIME_PARAMETER))?;
+    let end_at = instant_of(end).ok_or_else(|| super::invalid_parameter(END_TIME_PARAMETER))?;
     if end_at <= start_at {
         return Err(super::invalid_parameter(START_TIME_PARAMETER));
     }
@@ -806,13 +868,142 @@ pub fn metric_window(
     })
 }
 
+/// The instant a modelled timestamp names, or `None` for one the clock cannot represent — every
+/// instant here comes off the request, so the arithmetic is checked rather than reasoned about.
+#[must_use]
+fn instant_of(value: &::aws_smithy_types::DateTime) -> Option<SystemTime> {
+    let seconds = u64::try_from(value.secs()).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
+}
+
+/// What a v2 metric request asks its report to COVER — the two forms its own time members publish:
+///
+/// * the WINDOW its bounds name, cut into the intervals the period it asks for admits; or
+/// * the INSTANTS a snapshot request names, each reported as the value at that one timestamp
+///   ("Specify `SnapshotTimes` instead of `StartTime`, `EndTime`, and `Interval`",
+///   `GetMetricDataV2Request$SnapshotTimes`).
+///
+/// Which form a request takes is what every later rule of the report reads: the result type each
+/// result carries ([`INTERVAL_RESULT_TYPE`], [`SNAPSHOT_RESULT_TYPE`]), the metrics it may ask for
+/// ([`snapshot_metrics_refusal`]) and the rows it is cut into
+/// ([`InstanceRecord::metric_v2_page`]).
+#[derive(Debug, Clone)]
+pub enum ReportTimes {
+    /// The window to report over, with the period its results are aggregated by.
+    Intervals {
+        window: MetricWindow,
+        interval: ReportInterval,
+    },
+    /// The instants to report the value at, in ascending order and each counted once.
+    Snapshots(Vec<SystemTime>),
+}
+
+impl ReportTimes {
+    /// What a request's own time members ask the report to cover, or the refusal of a request this
+    /// endpoint cannot report for.
+    ///
+    /// The rules are the ones those members publish, each refused under the modelled 400 its own
+    /// class is ([`MetricRequestRefusal`]):
+    ///
+    /// * a request naming instants names nothing else about time — "Specify `SnapshotTimes`
+    ///   instead of `StartTime`, `EndTime`, and `Interval`", of which the interval repeats it as a
+    ///   rule of its own ("You cannot specify `Interval` with `SnapshotTimes`") — so each of the
+    ///   three is refused by naming that member;
+    /// * the instants themselves are held to [`snapshot_instants`];
+    /// * a request naming no instant has to name the window instead, since both of its bounds are
+    ///   "required unless you specify `SnapshotTimes`", so a missing one is refused by naming the
+    ///   member that arrived with nothing to report over
+    ///   (`super::missing_required_parameter`); and
+    /// * that window is held to the rules its own members publish ([`metric_window`]), aggregated
+    ///   by the period the request asks for ([`ReportInterval::asked_for`]).
+    pub fn asked_for(
+        snapshot_times: Option<&[::aws_smithy_types::DateTime]>,
+        start: Option<&::aws_smithy_types::DateTime>,
+        end: Option<&::aws_smithy_types::DateTime>,
+        interval: Option<&IntervalDetails>,
+        now: SystemTime,
+    ) -> Result<Self, MetricRequestRefusal> {
+        let parameter = |member: &str| {
+            MetricRequestRefusal::Parameter(super::invalid_parameter(member))
+        };
+        if let Some(times) = snapshot_times {
+            for (member, named) in [
+                (INTERVAL_PARAMETER, interval.is_some()),
+                (START_TIME_PARAMETER, start.is_some()),
+                (END_TIME_PARAMETER, end.is_some()),
+            ] {
+                if named {
+                    return Err(parameter(member));
+                }
+            }
+            return snapshot_instants(times, now)
+                .map(Self::Snapshots)
+                .map_err(MetricRequestRefusal::Parameter);
+        }
+        let interval = ReportInterval::asked_for(interval)
+            .ok_or_else(|| parameter(INTERVAL_PARAMETER))?;
+        let (Some(start), Some(end)) = (start, end) else {
+            let missing = if start.is_none() {
+                START_TIME_PARAMETER
+            } else {
+                END_TIME_PARAMETER
+            };
+            return Err(MetricRequestRefusal::Request(
+                super::missing_required_parameter(missing),
+            ));
+        };
+        metric_window(start, end, interval, now)
+            .map(|window| Self::Intervals { window, interval })
+            .map_err(MetricRequestRefusal::Parameter)
+    }
+
+    /// The result type every result of this report carries
+    /// (`MetricResultV2$MetricResultType`).
+    #[must_use]
+    pub fn result_type(&self) -> &'static str {
+        match self {
+            Self::Intervals { .. } => INTERVAL_RESULT_TYPE,
+            Self::Snapshots(_) => SNAPSHOT_RESULT_TYPE,
+        }
+    }
+}
+
+/// The instants a snapshot request asks about, in ascending order and each counted once, or the
+/// refusal of a list this endpoint cannot report at.
+///
+/// The rules the member publishes, each refused by naming it (`super::invalid_parameter`): "A
+/// timestamp cannot be in the future, and the earliest timestamp must be within the last 30 days"
+/// ([`SNAPSHOT_REACH`]), and "duplicate timestamps are removed". How MANY instants one request may
+/// name is that member's own `@length`, which the request boundary walks.
+fn snapshot_instants(
+    times: &[::aws_smithy_types::DateTime],
+    now: SystemTime,
+) -> Result<Vec<SystemTime>, InvalidParameterException> {
+    let mut instants: BTreeSet<SystemTime> = BTreeSet::new();
+    for time in times {
+        let at =
+            instant_of(time).ok_or_else(|| super::invalid_parameter(SNAPSHOT_TIMES_PARAMETER))?;
+        if at > now {
+            return Err(super::invalid_parameter(SNAPSHOT_TIMES_PARAMETER));
+        }
+        if at
+            .checked_add(SNAPSHOT_REACH)
+            .is_none_or(|horizon| horizon < now)
+        {
+            return Err(super::invalid_parameter(SNAPSHOT_TIMES_PARAMETER));
+        }
+        instants.insert(at);
+    }
+    Ok(instants.into_iter().collect())
+}
+
 /// The page size this endpoint reports when the caller sends no `MaxResults`: the modelled maximum
 /// of its page-size member (`MaxResult100`, range 1..100), as the metric endpoints beside it
 /// explain for their own (`super::GET_METRIC_DATA_DEFAULT_PAGE_SIZE`).
 pub const DEFAULT_PAGE_SIZE: usize = 100;
 
-/// What one v2 metric request asks the report for, once its window and interval have been read:
-/// the scope it narrows to, the dimensions it aggregates by, the metrics it wants, the page it is
+/// What one v2 metric request asks the report for, once the time it covers has been read: the
+/// scope it narrows to, the dimensions it aggregates by, the metrics it wants, the page it is
 /// resuming and the instant it is answered at.
 ///
 /// One value, because every member of it shapes the same report and the token a page hands back
@@ -822,8 +1013,9 @@ pub struct MetricReportRequest<'request> {
     pub filters: &'request [FilterV2],
     pub groupings: &'request [String],
     pub metrics: &'request [MetricV2],
-    pub window: MetricWindow,
-    pub interval: ReportInterval,
+    /// The window and its period, or the instants a snapshot request named
+    /// ([`ReportTimes::asked_for`]).
+    pub times: &'request ReportTimes,
     /// The position a `NextToken` named, or `None` for the first page.
     pub cursor: Option<&'request str>,
     pub max_results: Option<i32>,
@@ -845,12 +1037,20 @@ fn epoch_seconds(at: SystemTime) -> u64 {
 /// it.
 #[must_use]
 pub fn request_digest(resource_arn: &str, request: &MetricReportRequest<'_>) -> String {
-    let mut canonical = format!(
-        "resource={resource_arn}\nstart={}\nend={}\ninterval={}\n",
-        epoch_seconds(request.window.start),
-        epoch_seconds(request.window.end),
-        request.interval.period()
-    );
+    let mut canonical = format!("resource={resource_arn}\n");
+    match request.times {
+        ReportTimes::Intervals { window, interval } => canonical.push_str(&format!(
+            "start={}\nend={}\ninterval={}\n",
+            epoch_seconds(window.start),
+            epoch_seconds(window.end),
+            interval.period()
+        )),
+        ReportTimes::Snapshots(instants) => {
+            for at in instants {
+                canonical.push_str(&format!("snapshot={}\n", epoch_seconds(*at)));
+            }
+        }
+    }
     for filter in request.filters {
         canonical.push_str("filter=");
         canonical.push_str(filter.filter_key.as_deref().unwrap_or_default());
@@ -882,7 +1082,8 @@ pub fn request_digest(resource_arn: &str, request: &MetricReportRequest<'_>) -> 
 }
 
 /// What the contacts of ONE result account for inside its interval: how many arrived, how many were
-/// disconnected, and how long those waited.
+/// disconnected, how long those waited, and how many of them are still waiting at the instant the
+/// result ends.
 ///
 /// Counted once per result and then read by every metric of it, so a request naming many metrics
 /// costs no second pass over the contacts.
@@ -892,6 +1093,7 @@ struct Counted {
     disconnected: f64,
     average_wait: f64,
     longest_wait: f64,
+    in_queue: f64,
 }
 
 impl Counted {
@@ -901,6 +1103,7 @@ impl Counted {
         let mut disconnected = 0u32;
         let mut waited = 0.0f64;
         let mut longest = 0.0f64;
+        let mut in_queue = 0u32;
         for contact in contacts {
             if contact.arrived_in(window) {
                 arrived += 1;
@@ -909,6 +1112,13 @@ impl Counted {
                 disconnected += 1;
                 waited += contact.waited();
                 longest = longest.max(contact.waited());
+            }
+            // What an OBSERVED metric reports is a value at ONE instant rather than over a range,
+            // and the instant a result is observed at is the one it ends at — which for a result
+            // of a snapshot request is the timestamp it was asked for, both of whose bounds equal
+            // it.
+            if contact.waiting_at(window.end) {
+                in_queue += 1;
             }
         }
         Self {
@@ -920,6 +1130,7 @@ impl Counted {
                 waited / f64::from(disconnected)
             },
             longest_wait: longest,
+            in_queue: f64::from(in_queue),
         }
     }
 }
@@ -950,9 +1161,17 @@ enum Basis {
     /// value is null: The calculation cannot be performed due to divide by zero or insufficient
     /// data").
     AbandonmentRate,
+    /// The contacts still waiting in a queue at the instant the result is observed at:
+    /// `CONTACTS_IN_QUEUE_OBSERVED`, one of the metrics a snapshot request may ask for
+    /// ([`SNAPSHOT_METRIC_NAMES`]) and the one of them this service holds a record for. It is read
+    /// off the same two stored instants every metric here is counted off, exactly as the real-time
+    /// endpoint reads its own count of them (`super::current_metrics`).
+    ContactsInQueue,
     /// Every other metric of the catalog: it measures what an AGENT, a bot, an AI agent, a campaign
     /// or an evaluation did with a contact, or a ratio over those, and no operation of this service
-    /// records one, so no record accounts for it.
+    /// records one, so no record accounts for it. The other two metrics a snapshot request may ask
+    /// for are of that kind — nothing here hands a contact to an agent
+    /// (`CONTACTS_CONNECTED_TO_AGENT_OBSERVED`) or pauses one (`CONTACTS_ON_PAUSE_OBSERVED`).
     Unrecorded,
 }
 
@@ -967,6 +1186,7 @@ impl Basis {
             "AVG_ABANDON_TIME" => Self::AverageWait,
             "MAX_QUEUED_TIME" => Self::LongestWait,
             "ABANDONMENT_RATE" => Self::AbandonmentRate,
+            "CONTACTS_IN_QUEUE_OBSERVED" => Self::ContactsInQueue,
             _ => Self::Unrecorded,
         }
     }
@@ -981,6 +1201,7 @@ impl Basis {
             Self::LongestWait => Some(counted.longest_wait),
             Self::AbandonmentRate => (counted.arrived > 0.0)
                 .then(|| counted.disconnected / counted.arrived * 100.0),
+            Self::ContactsInQueue => Some(counted.in_queue),
             Self::Unrecorded => Some(0.0),
         }
     }
@@ -1042,15 +1263,19 @@ struct CountedResult {
     counted: Counted,
 }
 
-/// One page of a v2 metric report: what each result of the page accounts for, the interval period
-/// the report was cut by, and the key the page was cut after while results remain beyond it.
+/// One page of a v2 metric report: what each result of the page accounts for, the type and the
+/// interval period the report was cut by, and the key the page was cut after while results remain
+/// beyond it.
 ///
 /// The page is cut under the store's guard and COUNTED after it is released
 /// ([`MetricReportPage::results`]), so one caller's report never holds the shared store while its
 /// metrics are reported, and the work is bounded by the page size rather than by the whole report.
 #[derive(Debug)]
 pub struct MetricReportPage {
-    period: &'static str,
+    result_type: &'static str,
+    /// The period the results were aggregated by, which a report of INSTANTS has none of: a
+    /// snapshot request names no interval at all (`ReportTimes::asked_for`).
+    period: Option<&'static str>,
     results: Vec<CountedResult>,
     cut_after: Option<String>,
 }
@@ -1064,15 +1289,19 @@ impl MetricReportPage {
 
     /// The modelled results of this page: one `MetricDataV2` per requested metric inside each,
     /// carrying the metric exactly as the request named it and the value that result's contacts
-    /// account for, under the interval that result reports.
+    /// account for, under the interval that result reports and the type that interval is
+    /// (`MetricResultV2$MetricResultType`). For a result of a snapshot request both of that
+    /// interval's bounds are the timestamp it was asked for: "For a result with a
+    /// `MetricResultType` of `SNAPSHOT`, `StartTime` and `EndTime` both equal the snapshot time."
     #[must_use]
     pub fn results(&self, metrics: &[MetricV2]) -> Vec<MetricResultV2> {
         self.results
             .iter()
             .map(|result| MetricResultV2 {
+                metric_result_type: Some(self.result_type.to_string()),
                 dimensions: result.dimensions.dimensions(),
                 metric_interval: Some(MetricInterval {
-                    interval: Some(self.period.to_string()),
+                    interval: self.period.map(ToString::to_string),
                     start_time: Some(::aws_smithy_types::DateTime::from_secs(
                         i64::try_from(epoch_seconds(result.interval.start)).unwrap_or_default(),
                     )),
@@ -1103,16 +1332,42 @@ impl InstanceRecord {
     /// accounts for is counted here, once per result; the metrics themselves are reported from it
     /// by [`MetricReportPage::results`], which needs no access to the store.
     ///
+    /// The report is cut into one row per INTERVAL of the window the request asks about, or into
+    /// one row per INSTANT a snapshot request named ([`ReportTimes`]). A row of a window accounts
+    /// for the contacts that arrived or were disconnected inside it; a row of an instant accounts
+    /// for the contacts that are waiting in a queue AT it, which is what a value "at one timestamp"
+    /// is counted off.
+    ///
     /// Reporting only: every result is derived from what is already stored and from the clock, so
     /// answering this changes nothing a later caller sees.
     #[must_use]
     pub fn metric_v2_page(&self, request: &MetricReportRequest<'_>) -> MetricReportPage {
         let contacts = self.contacts_in_filters(request.filters);
+        let (period, intervals) = match request.times {
+            ReportTimes::Intervals { window, interval } => {
+                (Some(interval.period()), interval.intervals(*window))
+            }
+            ReportTimes::Snapshots(instants) => (
+                None,
+                instants
+                    .iter()
+                    .map(|at| MetricWindow {
+                        start: *at,
+                        end: *at,
+                    })
+                    .collect(),
+            ),
+        };
+        let at_instants = matches!(request.times, ReportTimes::Snapshots(_));
         let mut rows: Vec<(String, CountedResult)> = Vec::new();
-        for interval in request.interval.intervals(request.window) {
+        for interval in intervals {
             let mut grouped: BTreeMap<String, (DimensionRow, Vec<&ContactFacts>)> = BTreeMap::new();
             let counted = contacts.iter().filter(|contact| {
-                contact.arrived_in(interval) || contact.disconnected_in(interval, request.now)
+                if at_instants {
+                    contact.waiting_at(interval.end)
+                } else {
+                    contact.arrived_in(interval) || contact.disconnected_in(interval, request.now)
+                }
             });
             for contact in counted {
                 let Some(dimensions) = DimensionRow::of(contact, request.groupings) else {
@@ -1144,7 +1399,8 @@ impl InstanceRecord {
             DEFAULT_PAGE_SIZE,
         );
         MetricReportPage {
-            period: request.interval.period(),
+            result_type: request.times.result_type(),
+            period,
             results: page,
             cut_after: cut_after.as_deref().and_then(super::decode_page_token),
         }
@@ -1383,6 +1639,7 @@ mod tests {
             disconnected: 2.0,
             average_wait: 30.0,
             longest_wait: 50.0,
+            in_queue: 1.0,
         };
 
         // (case, metric name, the value its basis reports)
@@ -1398,6 +1655,21 @@ mod tests {
             ("how long those waited", "AVG_ABANDON_TIME", Some(30.0)),
             ("the longest of those waits", "MAX_QUEUED_TIME", Some(50.0)),
             ("the share abandoned", "ABANDONMENT_RATE", Some(50.0)),
+            (
+                "the contacts in queue at the instant observed",
+                "CONTACTS_IN_QUEUE_OBSERVED",
+                Some(1.0),
+            ),
+            (
+                "a contact observed with an agent",
+                "CONTACTS_CONNECTED_TO_AGENT_OBSERVED",
+                Some(0.0),
+            ),
+            (
+                "a contact observed on pause",
+                "CONTACTS_ON_PAUSE_OBSERVED",
+                Some(0.0),
+            ),
             ("a contact an agent handled", "CONTACTS_HANDLED", Some(0.0)),
             ("an AI agent's invocations", "AI_AGENT_INVOCATIONS", Some(0.0)),
             ("the messages of a chat", "AVG_MESSAGES", Some(0.0)),

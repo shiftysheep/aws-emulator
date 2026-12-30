@@ -6,23 +6,28 @@
 //! is what a client — and a key owner auditing the key with `kms:ListGrants` — sees.
 //!
 //! The RULE, asserted over a table rather than over one request: creating a Bedrock resource
-//! with a customer managed key TAKES the KMS grant this service needs to encrypt that resource
-//! under it, on the caller's behalf and before the resource exists, so
+//! with a customer managed key is admitted only where AWS KMS admits the use that resource makes
+//! of the key, decided before the resource exists, so
 //!
-//! * a key AWS KMS will not let it take that grant on is a key no resource is created under —
-//!   whether the key's own lifecycle state admits no use, or the authorities in force do not
-//!   reach it for this caller — and the create answers the class that answer falls in;
-//! * a key that DOES admit it carries the grant afterwards, confined to the one resource it was
-//!   taken for;
-//! * re-keying the resource MOVES the grant (the new key gains it, the old loses it) and
-//!   deleting the resource retires it, because an authorization outlives nothing it was taken
+//! * a GUARDRAIL, whose contents this service encrypts under a grant it takes for itself, is
+//!   created only where AWS KMS lets it take that grant — whether the key's own lifecycle state
+//!   admits no use, or the authorities in force do not reach it for this caller — and the create
+//!   answers the class that answer falls in;
+//! * an AUTOMATED REASONING POLICY, which this service encrypts with the CALLER's own
+//!   permissions, is created only where those permissions reach the key for the operations
+//!   envelope encryption is made of, and takes no grant at all;
+//! * a key that DOES admit it carries the guardrail's grant afterwards, confined to the one
+//!   resource it was taken for — and, beside it, the unconstrained grant this service holds for
+//!   the key operations it performs itself, which no encryption-context constraint could govern;
+//! * re-keying the resource MOVES the grants (the new key gains them, the old loses them) and
+//!   deleting the resource retires them, because an authorization outlives nothing it was taken
 //!   for.
 //!
 //! The rows differ along what the rule generalises over: the RESOURCE family taking a key (a
 //! guardrail, an Automated Reasoning policy), the SPELLING the key is named by (a key ARN, a
-//! bare key id, an alias name), the reason a key cannot carry the grant (its state, the key's
-//! own policy, the caller's permissions) and the call that gives the grant back (an update onto
-//! another key, a delete).
+//! bare key id, an alias name), the reason a key cannot be used (its state, the key's own policy,
+//! the caller's permissions, which permission is missing) and the call that gives the grant back
+//! (an update onto another key, a delete).
 //!
 //! The session, the role and the policy documents are the harness
 //! `crate::custom_model_authorization` owns, reused rather than copied.
@@ -41,11 +46,22 @@ pub(crate) const KMS_SIGNING_NAME: &str = "kms";
 const GUARDRAIL_CONTEXT_KEY: &str =
     service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::kms_grant::GUARDRAIL_ENCRYPTION_CONTEXT_KEY;
 
-/// The sentence Amazon Bedrock refuses a create whose key the caller's permissions do not reach
-/// with: the FIXED text of its error class, spelled here so this suite pins the wording a client
-/// sees rather than reading it off the service.
+/// The sentence Amazon Bedrock refuses a GUARDRAIL create whose key the caller's permissions do
+/// not reach with: the FIXED text of its error class, spelled here so this suite pins the wording
+/// a client sees rather than reading it off the service.
 pub(crate) const INSUFFICIENT_KMS_PERMISSIONS: &str =
     "You don't have sufficient permissions for this KMS key.";
+
+/// The sentence Amazon Bedrock refuses an AUTOMATED REASONING POLICY create whose key the
+/// caller's permissions do not reach with — that operation's own fixed sentence for the same
+/// class, spelled here for the same reason.
+pub(crate) const NO_KMS_KEY_PERMISSION: &str = "The role you provided doesn't have permissions \
+     to access the KMS key you provided. Check your permissions and try again.";
+
+/// The sentence Amazon Bedrock refuses a request whose key is in a state it cannot use with:
+/// fixed text naming neither the key nor the state, spelled here for the same reason.
+pub(crate) const INCOMPATIBLE_KMS_KEY_STATE: &str = "The state of the KMS key you provided isn't \
+     compatible with the operation. Check the state and try again.";
 
 /// A key AWS KMS minted: the key id it issued and the key ARN it reports for it.
 pub(crate) struct Key {
@@ -114,6 +130,16 @@ async fn guardrail_grant(
             .and_then(Value::as_str)
             == Some(guardrail_id)
     })
+}
+
+/// The grants on `key_id` that carry NO constraints at all — the ones a key owner reads as
+/// authorization the service holds for its own use of the key rather than for one resource's.
+async fn unconstrained_grants(emu: &Emulator, case: &str, key_id: &str) -> Vec<Value> {
+    grants_on(emu, case, key_id)
+        .await
+        .into_iter()
+        .filter(|grant| grant.get("Constraints").is_none())
+        .collect()
 }
 
 /// One guardrail create naming `kms_key_id`, under the name `name`.
@@ -257,6 +283,38 @@ async fn a_customer_managed_key_carries_the_grant_its_guardrail_needs() {
              {grant:?}"
         );
 
+        // And BESIDE it, the authorization this service holds on the key for the key operations
+        // it performs itself: an encryption-context constraint governs only the operations that
+        // carry an encryption context, so reading the key and retiring a grant are held in a
+        // grant with NO constraints at all. A key owner auditing the key therefore reads
+        // strictly more grants than the subset carrying constraints.
+        let held = grants_on(&emu, case, &first.arn).await;
+        let unconstrained = unconstrained_grants(&emu, case, &first.arn).await;
+        assert_eq!(
+            unconstrained.len(),
+            1,
+            "case {case:?}: the key carries one unconstrained grant for the service itself, got \
+             {held:?}"
+        );
+        let service_grant = &unconstrained[0];
+        assert_eq!(
+            service_grant.get("GranteePrincipal").and_then(Value::as_str),
+            Some(format!("bedrock.{REGION}.amazonaws.com").as_str()),
+            "case {case:?}: the unconstrained grant is the service's own, got {service_grant:?}"
+        );
+        let mut service_operations: Vec<&str> = service_grant
+            .get("Operations")
+            .and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        service_operations.sort_unstable();
+        assert_eq!(
+            service_operations,
+            vec!["DescribeKey", "RetireGrant"],
+            "case {case:?}: the unconstrained grant permits the key operations this service \
+             performs itself, got {service_grant:?}"
+        );
+
         // Pointing the guardrail at ANOTHER key moves the grant: the new key gains it and the
         // old one loses it.
         let updated = emu
@@ -277,6 +335,20 @@ async fn a_customer_managed_key_carries_the_grant_its_guardrail_needs() {
             "case {case:?}: the old key must lose the grant, got {:?}",
             grants_on(&emu, case, &first.arn).await
         );
+        // Both halves move together: the key the guardrail no longer uses carries no
+        // authorization of this service's at all.
+        let left_behind = grants_on(&emu, case, &first.arn).await;
+        assert!(
+            left_behind.is_empty(),
+            "case {case:?}: the old key must lose every grant the guardrail held, got \
+             {left_behind:?}"
+        );
+        assert_eq!(
+            unconstrained_grants(&emu, case, &second.arn).await.len(),
+            1,
+            "case {case:?}: the new key gains the service's own grant too, got {:?}",
+            grants_on(&emu, case, &second.arn).await
+        );
 
         // And deleting the guardrail retires what is left.
         let deleted = emu.delete(&id, None).await;
@@ -289,6 +361,12 @@ async fn a_customer_managed_key_carries_the_grant_its_guardrail_needs() {
             guardrail_grant(&emu, case, &second.arn, &id).await.is_none(),
             "case {case:?}: a guardrail that is gone leaves no grant, got {:?}",
             grants_on(&emu, case, &second.arn).await
+        );
+        let left_behind = grants_on(&emu, case, &second.arn).await;
+        assert!(
+            left_behind.is_empty(),
+            "case {case:?}: a guardrail that is gone leaves neither of its grants, got \
+             {left_behind:?}"
         );
     }
 
@@ -312,32 +390,27 @@ async fn a_customer_managed_key_carries_the_grant_its_guardrail_needs() {
 // 2. A key that cannot carry the grant creates nothing.
 // ---------------------------------------------------------------------------------------
 
-/// RULE: a create naming a key whose own lifecycle state admits no cryptographic use is refused
-/// with the modelled `ValidationException` carrying what AWS KMS said about the key, and nothing
-/// is created.
+/// RULE: a request naming a key whose own lifecycle state admits no cryptographic use is refused
+/// with the modelled `ValidationException` carrying THIS service's fixed sentence for a key whose
+/// state it cannot use — which names neither the key nor the state — and nothing is written.
 ///
-/// The rows differ along the RESOURCE family taking the key and along the state the key is in —
-/// the two a key owner puts a key into.
+/// The rows differ along the RESOURCE family taking the key (a guardrail, an Automated Reasoning
+/// policy), along the CALL that takes it (a create, an update that re-keys a guardrail) and along
+/// the state the key is in — the two a key owner puts a key into.
 #[tokio::test]
 async fn a_key_whose_state_admits_no_use_creates_nothing() {
     let emu = emulator_with_kms_and_iam();
 
-    // (case, the KMS call that puts the key in that state, the prose KMS words the state as)
-    let states: Vec<(&str, &str, Value, &str)> = vec![
+    // (case, the KMS call that puts the key in that state, the extra members it carries)
+    let states: Vec<(&str, &str, Value)> = vec![
         (
             "a key whose deletion is scheduled",
             "ScheduleKeyDeletion",
             json!({ "PendingWindowInDays": 7 }),
-            "pending deletion",
         ),
-        (
-            "a disabled key",
-            "DisableKey",
-            json!({}),
-            "disabled",
-        ),
+        ("a disabled key", "DisableKey", json!({})),
     ];
-    for (index, (case, operation, extra, prose)) in states.iter().enumerate() {
+    for (index, (case, operation, extra)) in states.iter().enumerate() {
         let key = create_key(&emu, case).await;
         let mut body = extra.clone();
         body["KeyId"] = json!(key.id.clone());
@@ -352,7 +425,7 @@ async fn a_key_whose_state_admits_no_use_creates_nothing() {
             &format!("{case}, a guardrail"),
             400,
             "ValidationException",
-            &format!("{} is {prose}.", key.arn),
+            INCOMPATIBLE_KMS_KEY_STATE,
         );
         let listed = emu.list("maxResults=100").await;
         assert!(
@@ -374,12 +447,44 @@ async fn a_key_whose_state_admits_no_use_creates_nothing() {
             &format!("{case}, an automated reasoning policy"),
             400,
             "ValidationException",
-            &format!("{} is {prose}.", key.arn),
+            INCOMPATIBLE_KMS_KEY_STATE,
         );
         let held = policy_count(&emu, case).await;
         assert_eq!(
             held, 0,
             "case {case:?}: a refused create leaves no policy, got {held} of them"
+        );
+
+        // The same sentence answers an UPDATE that would point a guardrail at such a key, and
+        // the guardrail keeps the key it stood on.
+        let usable = create_key(&emu, case).await;
+        let moving = format!("state-update-{index}");
+        let created = emu
+            .create(guardrail_body(&moving, Some(&usable.arn)))
+            .await;
+        assert_eq!(
+            created.status, 202,
+            "case {case:?}: a guardrail on a usable key must be created, got {} {:?}",
+            created.status, created.body
+        );
+        let moving_id = created.text("guardrailId");
+        let refused = emu
+            .update(&moving_id, guardrail_body(&moving, Some(&key.arn)))
+            .await;
+        assert_refused(
+            &refused,
+            &format!("{case}, a guardrail update"),
+            400,
+            "ValidationException",
+            INCOMPATIBLE_KMS_KEY_STATE,
+        );
+        let read = emu.get(&moving_id, None).await;
+        assert_eq!(
+            read.get("kmsKeyArn"),
+            json!(usable.arn),
+            "case {case:?}: a refused update leaves the guardrail on the key it stood on, got \
+             {:?}",
+            read.body
         );
     }
 }
@@ -447,39 +552,61 @@ async fn a_key_denying_the_grant_through_this_service_creates_nothing() {
     );
 }
 
-/// RULE: a create naming a key the CALLING principal holds no KMS permission on is refused with
-/// the modelled `AccessDeniedException` and nothing is created — and the identical request is
-/// served once that principal is granted the permission the create needs.
+/// RULE: a create naming a key the CALLING principal may not use is refused with the modelled
+/// `AccessDeniedException` and nothing is created — and the identical request is served once that
+/// principal is granted the KMS permissions encrypting the resource under the key makes need:
+/// reading the key, asking it for a data key and decrypting that data key. The authorization this
+/// service takes FOR ITSELF is not among them.
 ///
 /// Driven for an assumed-role session, because the account's own published credential holds no
-/// identity-based policies at all: the two rows differ along exactly that grant.
+/// identity-based policies at all: the rows differ along exactly the KMS statement in force on the
+/// session — none at all, the grant action alone, part of the cryptographic use, and the whole of
+/// it.
 #[tokio::test]
 async fn a_caller_without_permission_on_the_key_creates_nothing() {
     let emu = emulator_with_kms_and_iam();
     given_session(&emu.engine);
     let key = create_key(&emu, "a key the caller may not use").await;
 
-    // Everything this service's own gate asks for, and nothing of KMS's.
-    let bedrock_only = json!({
-        "Version": "2012-10-17",
-        "Statement": [{ "Effect": "Allow", "Action": "bedrock:*", "Resource": "*" }]
-    });
-    // The same, plus the one KMS action taking a grant on the key needs.
-    let with_kms = json!({
-        "Version": "2012-10-17",
-        "Statement": [
-            { "Effect": "Allow", "Action": "bedrock:*", "Resource": "*" },
-            { "Effect": "Allow", "Action": "kms:CreateGrant", "Resource": "*" },
-        ]
-    });
+    /// Everything this service's own gate asks for, with the KMS actions `kms` adds to it.
+    fn policy(kms: &[&str]) -> Value {
+        let mut statements = vec![json!({
+            "Effect": "Allow",
+            "Action": "bedrock:*",
+            "Resource": "*",
+        })];
+        if !kms.is_empty() {
+            statements.push(json!({
+                "Effect": "Allow",
+                "Action": kms.iter().map(|action| format!("kms:{action}")).collect::<Vec<_>>(),
+                "Resource": "*",
+            }));
+        }
+        json!({ "Version": "2012-10-17", "Statement": statements })
+    }
 
-    // (case, the document in force on the calling session, whether the create is served)
-    let rows: Vec<(&str, Value, bool)> = vec![
-        ("no KMS permission at all", bedrock_only, false),
-        ("the grant permission the create needs", with_kms, true),
+    // (case, the KMS actions the calling session holds on the key, whether the create is served)
+    let rows: Vec<(&str, Vec<&str>, bool)> = vec![
+        ("no KMS permission at all", vec![], false),
+        (
+            "the grant action this service takes for itself, and none of the use",
+            vec!["CreateGrant"],
+            false,
+        ),
+        ("part of the cryptographic use only", vec!["DescribeKey"], false),
+        (
+            "the data-key operations without the read",
+            vec!["GenerateDataKey", "Decrypt"],
+            false,
+        ),
+        (
+            "the whole of the use encrypting under the key makes",
+            vec!["DescribeKey", "GenerateDataKey", "Decrypt"],
+            true,
+        ),
     ];
-    for (index, (case, document, served)) in rows.iter().enumerate() {
-        given_role_policy(&emu.engine, Some(document));
+    for (index, (case, kms, served)) in rows.iter().enumerate() {
+        given_role_policy(&emu.engine, Some(&policy(kms)));
         let name = format!("caller-{index}");
         let answered = emu
             .call_as(
@@ -495,6 +622,14 @@ async fn a_caller_without_permission_on_the_key_creates_nothing() {
                 "case {case:?}: the identical request must be served, got {} {:?}",
                 answered.status, answered.body
             );
+            // A policy's key is used with the CALLER's permissions, so this service holds no
+            // authorization of its own on it: the key carries no grant for the policy either
+            // way, which is what a key owner auditing it reads.
+            let held = grants_on(&emu, case, &key.arn).await;
+            assert!(
+                held.is_empty(),
+                "case {case:?}: a served create takes no grant on the key, got {held:?}"
+            );
             continue;
         }
         assert_refused(
@@ -502,7 +637,7 @@ async fn a_caller_without_permission_on_the_key_creates_nothing() {
             case,
             403,
             "AccessDeniedException",
-            INSUFFICIENT_KMS_PERMISSIONS,
+            NO_KMS_KEY_PERMISSION,
         );
         let held = grants_on(&emu, case, &key.arn).await;
         assert!(

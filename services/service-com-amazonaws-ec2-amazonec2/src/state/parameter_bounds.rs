@@ -559,6 +559,49 @@ pub enum PageSizeWording {
         /// `than` where the sentence excludes the bound, `than or equal to` where it admits it.
         clause: &'static str,
     },
+    /// [`PageSizeWording::ValueForParameter`]'s sentence with the value written in UNSPACED
+    /// parentheses and the comparison worded `less` rather than `smaller` — `Value (<value>) for
+    /// parameter <parameter> is invalid. Expecting a value greater <clause> <bound>.` The spacing
+    /// and the comparison word are facts of the surface recorded by its caller, exactly as the
+    /// clause is ([`PageSizeWording::ValueForParameterLess`] is the spaced form of the same
+    /// comparison), so every form comes out of the one template
+    /// ([`value_for_parameter_message`]) rather than sentences that could drift apart.
+    ValueForParameterUnspaced {
+        /// How this surface spells the member.
+        parameter: &'static str,
+        /// `than` where the sentence excludes the bound, `than or equal to` where it admits it.
+        clause: &'static str,
+    },
+    /// `Value (<value>) for parameter <parameter> is invalid. Parameter must be less than or
+    /// equal to <bound>.` — the sentence that names the value and the member and then states the
+    /// bound as a rule the PARAMETER is held to, admitting the bound itself, with the comparison
+    /// worded `less`/`greater` ([`PageSizeBound::lesser_comparison`]).
+    ValueThenParameterAgainstBound {
+        /// How this surface spells the member.
+        parameter: &'static str,
+    },
+    /// `The value <value> for the <parameter> parameter must be between <minimum> and <maximum>.
+    /// Change the value and try again.` — the sentence that states the value the request asked
+    /// for, the whole window of page sizes the read serves and what the caller is to do about it.
+    ValueWithinWindowToRetry {
+        /// How this surface spells the member.
+        parameter: &'static str,
+        /// The `(minimum, maximum)` of the member's own `@range`, which the sentence states in
+        /// full where the constraint walk reports only the bound that was missed.
+        published: (i32, i32),
+    },
+    /// One sentence BELOW the smallest page a surface serves and another ABOVE the largest.
+    ///
+    /// The two bounds of one range are two refusals, and a surface whose caller recorded a
+    /// different sentence for each states each one — where
+    /// [`PageSizeWording::recorded_below_smallest_only`] and its ceiling counterpart cover the
+    /// surfaces recorded on ONE bound, which keep the service's default sentence on the other.
+    PerBound {
+        /// The sentence a page size below the smallest page the surface serves is refused with.
+        below_smallest: &'static PageSizeWording,
+        /// The sentence a page size above the largest page it serves is refused with.
+        above_largest: &'static PageSizeWording,
+    },
     /// `The requested max results (<value>) is larger than limit (<bound>).` — the sentence
     /// that states the limit the request overshot rather than the member that carried it.
     AgainstLimit,
@@ -800,16 +843,39 @@ impl PageSizeWording {
             PageSizeBound::Smallest => self.recorded_above_largest_only(),
         };
         if recorded_on_other_bound_only {
-            return Self::ValueForParameter {
-                parameter: DEFAULT_PAGE_SIZE_WORDING.0,
-                clause: DEFAULT_PAGE_SIZE_WORDING.1,
-            }
-            .message(value, bound, outside);
+            return DEFAULT_PAGE_SIZE_SENTENCE.message(value, bound, outside);
         }
         match self {
             Self::ValueForParameter { parameter, clause } => {
                 page_size_message(parameter, clause, value, bound, outside)
             }
+            Self::ValueForParameterUnspaced { parameter, clause } => value_for_parameter_message(
+                parameter,
+                ValueSpacing::Unspaced,
+                outside.lesser_comparison(),
+                clause,
+                value,
+                bound,
+            ),
+            Self::ValueThenParameterAgainstBound { parameter } => format!(
+                "Value ({value}) for parameter {parameter} is invalid. Parameter must be \
+                 {comparison} than or equal to {bound}.",
+                comparison = outside.lesser_comparison(),
+            ),
+            Self::ValueWithinWindowToRetry {
+                parameter,
+                published: (minimum, maximum),
+            } => format!(
+                "The value {value} for the {parameter} parameter must be between {minimum} and \
+                 {maximum}. Change the value and try again."
+            ),
+            Self::PerBound {
+                below_smallest,
+                above_largest,
+            } => match outside {
+                PageSizeBound::Smallest => below_smallest.message(value, bound, outside),
+                PageSizeBound::Largest => above_largest.message(value, bound, outside),
+            },
             Self::AgainstLimit => format!(
                 "The requested max results ({value}) is {relation} than limit ({bound}).",
                 relation = outside.relation(),
@@ -859,10 +925,7 @@ impl PageSizeWording {
             ),
             Self::ValueForParameterLess { parameter } => page_size_message_compared(
                 parameter,
-                match outside {
-                    PageSizeBound::Smallest => "greater",
-                    PageSizeBound::Largest => "less",
-                },
+                outside.lesser_comparison(),
                 DEFAULT_PAGE_SIZE_WORDING.1,
                 value,
                 bound,
@@ -1358,8 +1421,17 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
         input_shape: "DescribeFastSnapshotRestoresRequest",
         below_smallest_code: INVALID_MAX_RESULTS,
         above_largest_code: INVALID_MAX_RESULTS,
-        wording: PageSizeWording::ParameterMustBePositive {
-            parameter: "MaxResults",
+        wording: PageSizeWording::PerBound {
+            below_smallest: &PageSizeWording::ParameterMustBePositive {
+                parameter: "MaxResults",
+            },
+            // Past its CEILING the same read names the value and the member and then states the
+            // bound as a rule the parameter is held to, admitting the bound itself
+            // (`DescribeFastSnapshotRestoresMaxResults`, `@range` 0..200, so the ceiling it
+            // states is its own).
+            above_largest: &PageSizeWording::ValueThenParameterAgainstBound {
+                parameter: "MaxResults",
+            },
         },
     },
     // The IPv6 address POOL read states the whole window of page sizes it serves, with the floor
@@ -1575,7 +1647,46 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             published: STORE_IMAGE_TASK_PAGE_SIZE_RANGE,
         },
     },
+    // The EGRESS-ONLY internet gateway read is refused by the core parameter validator, which
+    // names the member in the lowerCamel the wire spells it, writes the value in UNSPACED
+    // parentheses and states the bound EXCLUSIVELY on either end ("greater than 5" for the floor,
+    // "less than 255" for the ceiling), under the code EC2 answers for a parameter carrying a value
+    // it cannot use. Each bound is read off the member's own `@range`
+    // (`DescribeEgressOnlyInternetGatewaysMaxResults`, 5..255) rather than written here.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeEgressOnlyInternetGatewaysRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameterUnspaced {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+            clause: "than",
+        },
+    },
+    // The INSTANCE CREDIT SPECIFICATION read answers EC2's generic invalid-request code, in the
+    // sentence that states the value the request asked for, the whole window of page sizes it
+    // serves ([`INSTANCE_CREDIT_SPECIFICATION_PAGE_SIZE_RANGE`]) and what the caller is to do about
+    // it. The sentence states BOTH bounds, so it is this read's answer whichever end the value fell
+    // outside.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeInstanceCreditSpecificationsRequest",
+        below_smallest_code: INVALID_REQUEST,
+        above_largest_code: INVALID_REQUEST,
+        wording: PageSizeWording::ValueWithinWindowToRetry {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+            published: INSTANCE_CREDIT_SPECIFICATION_PAGE_SIZE_RANGE,
+        },
+    },
 ];
+
+/// The `(minimum, maximum)` page size the INSTANCE CREDIT SPECIFICATION read publishes: the
+/// `@range` of `DescribeInstanceCreditSpecificationsMaxResults`, the shape its `MaxResults`
+/// targets (`smithy_query(query="operation",operation="DescribeInstanceCreditSpecifications")`),
+/// which is also the window its own refusal states.
+///
+/// Named beside the wording that STATES it, because that sentence carries the whole window while
+/// the constraint walk reports only the bound a value missed — so the bound enforced and the
+/// bounds stated cannot drift apart.
+pub const INSTANCE_CREDIT_SPECIFICATION_PAGE_SIZE_RANGE: (i32, i32) = (5, 1000);
 
 /// The `(minimum, maximum)` page size the EC2 Instance Connect endpoint read publishes: the
 /// `@range` of `InstanceConnectEndpointMaxResults`, the shape its `MaxResults` targets
@@ -1904,6 +2015,15 @@ fn page_size_outside_enforced_bound<E>(
 /// value a request may still ask for, which is what a `@range` bound means.
 pub const DEFAULT_PAGE_SIZE_WORDING: (&str, &str) = ("maxResults", "than or equal to");
 
+/// That same pair as the SENTENCE it words, which is what a paged operation whose own wording is
+/// not recorded answers and what a surface recorded on ONE bound answers on the other
+/// ([`PageSizeWording::recorded_below_smallest_only`]). The one definition of it, so the default
+/// cannot be spelled two ways.
+pub const DEFAULT_PAGE_SIZE_SENTENCE: PageSizeWording = PageSizeWording::ValueForParameter {
+    parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+    clause: DEFAULT_PAGE_SIZE_WORDING.1,
+};
+
 /// Which bound of the page-size range an operation publishes a value fell outside.
 ///
 /// EC2 words both in one sentence and varies one word between them, so the two are one value
@@ -1923,6 +2043,18 @@ impl PageSizeBound {
         match self {
             Self::Smallest => "greater",
             Self::Largest => "smaller",
+        }
+    }
+
+    /// The same comparison worded `less` rather than `smaller`, for the surfaces recorded
+    /// wording it that way ([`PageSizeWording::ValueForParameterLess`],
+    /// [`PageSizeWording::ValueThenParameterAgainstBound`]): EC2's validators say both for one
+    /// comparison, and which word a surface uses is a fact of that surface recorded by its
+    /// caller.
+    fn lesser_comparison(self) -> &'static str {
+        match self {
+            Self::Smallest => "greater",
+            Self::Largest => "less",
         }
     }
 
@@ -1965,13 +2097,9 @@ fn recorded_page_size_refusal(input_shape: Option<&str>) -> Option<&'static Reco
 /// operation's own recorded wording, or the one every paged operation whose wording is not
 /// recorded answers ([`DEFAULT_PAGE_SIZE_WORDING`]).
 pub fn page_size_wording(input_shape: Option<&str>) -> PageSizeWording {
-    recorded_page_size_refusal(input_shape).map_or(
-        PageSizeWording::ValueForParameter {
-            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
-            clause: DEFAULT_PAGE_SIZE_WORDING.1,
-        },
-        |recorded| recorded.wording,
-    )
+    recorded_page_size_refusal(input_shape).map_or(DEFAULT_PAGE_SIZE_SENTENCE, |recorded| {
+        recorded.wording
+    })
 }
 
 
@@ -2021,9 +2149,57 @@ fn page_size_message_compared(
     value: &str,
     bound: &str,
 ) -> String {
+    value_for_parameter_message(
+        parameter,
+        ValueSpacing::Spaced,
+        comparison,
+        clause,
+        value,
+        bound,
+    )
+}
+
+/// How a page-size sentence sets the value off from the words around it.
+///
+/// EC2's validators write one space inside each parenthesis on some surfaces and none on others,
+/// which is a fact of the surface recorded by its caller rather than of the value — so both forms
+/// are the one template with this told apart, and neither can drift from the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValueSpacing {
+    /// `( <value> )`.
+    Spaced,
+    /// `(<value>)`.
+    Unspaced,
+}
+
+impl ValueSpacing {
+    /// `value` in the parentheses this spacing writes.
+    fn around(self, value: &str) -> String {
+        match self {
+            Self::Spaced => format!("( {value} )"),
+            Self::Unspaced => format!("({value})"),
+        }
+    }
+}
+
+/// The sentence EC2's core parameter validator words for a value a member cannot carry, built
+/// from its parts: the value set off as this surface sets it off, the member as this surface
+/// spells it, the comparison word and the clause that admits or excludes the bound.
+///
+/// The ONE place that sentence is formatted, so the surfaces that differ in the spacing, the
+/// comparison or the clause cannot drift apart in anything else.
+fn value_for_parameter_message(
+    parameter: &str,
+    spacing: ValueSpacing,
+    comparison: &str,
+    clause: &str,
+    value: &str,
+    bound: &str,
+) -> String {
     format!(
-        "Value ( {value} ) for parameter {parameter} is invalid. Expecting a value {comparison} \
-         {clause} {bound}."
+        "Value {value} for parameter {parameter} is invalid. Expecting a value {comparison} \
+         {clause} {bound}.",
+        value = spacing.around(value),
     )
 }
 
@@ -2316,6 +2492,17 @@ pub const RECORDED_LIST_COUNT_REFUSALS: &[RecordedListCountRefusal] = &[
         input_shape: "AssociateNetworkingFlexCostAllocationPolicyRequest",
         member_path: "networkResourceScope.resourceIds",
         wording: ListCountWording::ListSize,
+    },
+    // The READ of the same feature's associations names its ids under the same member as the
+    // disassociate above (`FcaPolicyAssociationIds`, `@length` 1..1000 here against the
+    // disassociate's 1..100), so it states that bound in the sentence recorded for that MEMBER —
+    // the wording belonging to the member rather than to the violation class: the limit it names is
+    // the maximum this operation's own list publishes, read off the violation rather than written
+    // here.
+    RecordedListCountRefusal {
+        input_shape: "DescribeNetworkingFlexCostAllocationPolicyAssociationsRequest",
+        member_path: "fcaPolicyAssociationIds",
+        wording: ListCountWording::MaxLimit,
     },
 ];
 

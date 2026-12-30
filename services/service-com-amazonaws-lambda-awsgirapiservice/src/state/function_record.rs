@@ -815,16 +815,29 @@ impl FunctionRecord {
     /// Start a durable execution named `name` against `version` at `now`, carrying
     /// `payload` as its input, and report what became of the start.
     ///
-    /// `Invoke$DurableExecutionName` states the whole rule: "If you invoke a durable
-    /// function using a name that already exists with the same payload, Lambda returns the
-    /// existing execution instead of creating a duplicate. If the payload differs, Lambda
-    /// returns a DurableExecutionAlreadyStartedException error." So a name this function
-    /// already holds never starts a second execution and never replaces the one held —
-    /// [`DurableExecutionStart::AlreadyStarted`] answers the stored execution's ARN for the
-    /// repeat that carries the same payload, and
+    /// `Invoke$DurableExecutionName` is "a unique name for the durable execution […] each
+    /// durable execution name must be unique within the function", and documents what a repeat
+    /// answers: "if you invoke a durable function using a name that already exists with the
+    /// same payload, Lambda returns the existing execution instead of creating a duplicate."
+    /// So a name this function already holds never starts a second execution and never
+    /// replaces the one held: the repeat is answered that execution's own ARN
+    /// ([`DurableExecutionStart::AlreadyStarted`]), whatever payload it carries — a second
+    /// payload describes nothing, because the execution it names is already running on the
+    /// input it was started with.
+    ///
+    /// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+    /// `lambda.invoke-with-a-paused-execution-name-returns-it-and-starts-none` and
+    /// `lambda.invoke-with-paused-execution-name-returns-existing-execution`, where an
+    /// invocation naming an execution the function already holds is answered that execution's
+    /// `DurableExecutionArn` and starts none, rather than the
+    /// `DurableExecutionAlreadyStartedException` the member's own sentence describes for a
+    /// payload that differs.
+    ///
     /// [`DurableExecutionStart::NameAlreadyStarted`] is the state the modelled
-    /// `DurableExecutionAlreadyStartedException` describes ("Each durable execution name
-    /// must be unique within the function") for the one that does not. A function already
+    /// `DurableExecutionAlreadyStartedException` describes — the name is taken within the
+    /// function and the execution holding it is not this caller's to be answered, which is a
+    /// name another TENANT holds
+    /// ([`FunctionRecord::start_durable_execution_for_tenant`]). A function already
     /// holding [`MAX_DURABLE_EXECUTIONS`] of them answers
     /// [`DurableExecutionStart::LimitExceeded`], the ceiling that keeps the map (and the
     /// per-read walk over it in [`FunctionRecord::materialize`]) bounded.
@@ -876,12 +889,12 @@ impl FunctionRecord {
             if held.tenant_id.as_deref() != tenant_id {
                 return DurableExecutionStart::NameAlreadyStarted(None);
             }
-            if held.input_payload == payload {
-                return DurableExecutionStart::AlreadyStarted(self.durable_execution_arn(held));
-            }
-            return DurableExecutionStart::NameAlreadyStarted(Some(
-                self.durable_execution_arn(held),
-            ));
+            // The name is the execution's identity within the function, so a start under a name
+            // this tenant already holds is answered the execution already started whatever
+            // payload it carries: the repeat "returns the existing execution instead of
+            // creating a duplicate", and a second payload neither starts another execution nor
+            // redefines the input of the one that is already running.
+            return DurableExecutionStart::AlreadyStarted(self.durable_execution_arn(held));
         }
         if self.durable_executions.len() >= MAX_DURABLE_EXECUTIONS {
             return DurableExecutionStart::LimitExceeded;
@@ -943,6 +956,11 @@ impl FunctionRecord {
             // And nobody has paused, resumed or deleted it, so the clock owes it none of
             // those moves (`crate::state::durable_pause`).
             lifecycle: crate::state::DurableLifecycle::default(),
+            // …so neither a pause nor a resume has been answered for it yet, and no repeat of
+            // either can be identified
+            // (`crate::state::DurableExecutionRecord::answered_pause`).
+            answered_pause: None,
+            answered_resume: None,
             // …so no outcome of its run is waiting for a resume either
             // (`crate::state::DurableExecutionRecord::paused_outcome`).
             paused_outcome: None,

@@ -8,13 +8,13 @@
 //! which materialises the stage transition the clock had already made due.
 //!
 //! The `DirectoryIds` member is a FILTER over those records, so every id it carries is
-//! resolved against the directories the account holds NOW: while the teardown a delete starts
-//! is still running the record is still held, so the stage it has reached (`Deleting`, then
+//! resolved against the ids this account WAS ISSUED: while the teardown a delete starts is
+//! still running the record is still held, so the stage it has reached (`Deleting`, then
 //! `Deleted`) is what a client polling its own `DeleteDirectory` reads the PROGRESS off, and
-//! once that chain has run out the account holds no directory under the id at all — which this
-//! read is REFUSED over, with the modelled not-found error, exactly as it is for an id no
-//! directory of this account was ever minted under. That refusal is the END of the teardown
-//! such a client's poll settles on.
+//! once that chain has run out the account holds no directory under the id, so the page this
+//! read serves reports nothing under it. That served, EMPTY page is the END of the teardown
+//! such a client's poll settles on. Only an id this account was never issued is refused, with
+//! the modelled not-found error naming it as the value the caller has to fix.
 //!
 //! ## Shape of an operation
 //!
@@ -235,32 +235,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(::std::time::SystemTime::now());
 
-        // A `DirectoryIds` filter narrows the result, and an id that names NO directory this
-        // account holds is reported rather than silently dropped from the page. The ids arrived
-        // as a FILTER over the directories, so the refusal reports the VALUES as invalid
-        // directory ids — every one of them the account holds no directory under, in the order
-        // the filter sent them — rather than stating that one directory does not exist: the
-        // two ds not-found families are worded differently.
+        // A `DirectoryIds` filter narrows the result, and a value this account was NEVER
+        // issued is reported rather than silently dropped from the page. The ids arrived as a
+        // FILTER over the directories, so the refusal reports the VALUES as invalid directory
+        // ids — every one of them, in the order the filter sent them — rather than stating that
+        // one directory does not exist: the two ds not-found families are worded differently.
         //
-        // An id whose directory has been DELETED is such a value too, and is refused with it:
-        // while a teardown runs the record is still held, so the stage it has reached
-        // (`Deleting`, then `Deleted`) is what a client polling its own `DeleteDirectory` reads
-        // the PROGRESS off; once that chain has run out the account holds no directory under
-        // the id, and this service keeps no memory of an id it once minted
-        // ([`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::holds_directory`]).
-        // The refusal is what ENDS a delete-and-wait client's poll: a page that merely omitted
-        // the id would be the same answer a page gives while the teardown is still running, so
-        // it would mark no end at all.
+        // An id whose directory has been DELETED is NOT such a value: it is one this account
+        // was issued, so the filter resolves it and the page reports what is there under it
+        // ([`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::resolves_directory_id`]).
+        // While the teardown runs that is the record itself, in the stage the chain has reached
+        // (`Deleting`, then `Deleted`), which is what a client polling its own `DeleteDirectory`
+        // reads the PROGRESS off; once the chain has run out it is nothing at all, and the
+        // served page reporting nothing is what ENDS that client's poll.
         if let Some(filtered_ids) = input.directory_ids.as_ref() {
             // Scanned in FILTER order (the caller's list), not in the order the lookup set
             // above holds them, so the nth name in the diagnostic answers the nth id the
-            // request sent that resolves to no directory. An id the request repeated is
+            // request sent that this account was never issued. An id the request repeated is
             // named once: the message states which ids the caller has to fix. The scan is
             // bounded by the guard the filter already passed above
             // ([`crate::state::MAX_DIRECTORY_IDS_PER_REQUEST`]), which dominates it.
             let mut unresolved: Vec<String> = Vec::new();
             for directory_id in filtered_ids {
-                if !store.holds_directory(directory_id) && !unresolved.contains(directory_id) {
+                if !store.resolves_directory_id(directory_id) && !unresolved.contains(directory_id)
+                {
                     unresolved.push(directory_id.clone());
                 }
             }

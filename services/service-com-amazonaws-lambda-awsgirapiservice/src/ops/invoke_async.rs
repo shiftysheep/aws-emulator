@@ -19,6 +19,12 @@
 //! admitted to the function, and is metered as one `Invocations` datapoint of the function
 //! and of the resource this call addressed (`crate::state::metrics`).
 //!
+//! A DURABLE function is not invoked through this entry point at all: it is the deprecated
+//! form of an asynchronous invocation ("for asynchronous function invocation, use Invoke")
+//! and carries nothing a durable invocation is made with, so such a request is refused with
+//! the modelled `ModeNotSupportedException` and queues nothing
+//! (`crate::state::durable_invoke_async_refusal`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -374,6 +380,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .config_of(&executed_version)
             .cloned()
             .unwrap_or_else(|| record.config.clone());
+        // A DURABLE function is not invoked through this deprecated entry point at all: the
+        // event it would queue starts an execution, and this operation carries nothing such an
+        // invocation is made with and answers no handle for one
+        // (`crate::state::durable_invoke_async_refusal`). Refused before the event is queued,
+        // so a refused invocation queues nothing, runs nothing and starts no execution.
+        if let Some(message) =
+            crate::state::durable_invoke_async_refusal(resolved_config.durable_config.as_ref())
+        {
+            return Err(InvokeAsyncErrorModeled::ModeNotSupportedException(
+                ModeNotSupportedException {
+                    r#type: None,
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         let function_name = record.config.name.clone();
         let metered =
             crate::state::InvokedTarget::new(&function_name, &version, &executed_version);

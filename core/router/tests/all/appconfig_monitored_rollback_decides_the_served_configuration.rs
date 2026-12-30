@@ -682,13 +682,13 @@ async fn refused_session(
     }
 }
 
-/// Bring the end of the declared bake window forward for every deployment the environment holds,
-/// by moving the instant each one started back by that window.
+/// Bring the end of the bake window forward for every deployment the environment holds, by
+/// moving the instant each one started back by that window.
 ///
-/// The bake keeps the minutes the caller declared — it is the window they asked AppConfig to
-/// monitor the deployment over — so the row about a deployment that must COMPLETE drives the
-/// clock that transition is owed by instead of waiting the declared minute out. The transition
-/// itself is still the service's: nothing here moves a state or writes an event.
+/// The window ends at an instant of its own (`appconfig_state::bake_duration`), so the row about
+/// a deployment that must COMPLETE drives the clock that transition is owed by rather than racing
+/// it. The transition itself is still the service's: nothing here moves a state or writes an
+/// event.
 fn bring_the_window_forward(
     engine: &Arc<engine::InMemoryEngine>,
     application: &str,

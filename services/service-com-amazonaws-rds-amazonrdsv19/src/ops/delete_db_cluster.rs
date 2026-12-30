@@ -384,6 +384,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A cluster that is still a MEMBER of a DB cluster group cannot go either: the group
+        // would be left reporting a member this store no longer holds, and a member leaves its
+        // group with `RemoveDBClusterFromDBClusterGroup` — after which "the DB cluster continues
+        // to run as a standalone DB cluster" — before it is deleted. The membership is the
+        // group's own record, read through the one reading of it this service has, and the
+        // refusal is the same modelled state fault a cluster that still holds DB instances
+        // earns.
+        if store
+            .db_cluster_group_of_member(&region, &cluster_arn)
+            .is_some()
+        {
+            return Err(DeleteDBClusterErrorModeled::InvalidDBClusterStateFault(
+                InvalidDBClusterStateFault {
+                    message: Some(
+                        crate::state::CLUSTER_STILL_IN_A_CLUSTER_GROUP_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
         // A global database whose PRIMARY this cluster is cannot lose it while it still has
         // secondaries: the secondary clusters are detached (`RemoveFromGlobalCluster`) or
         // deleted first, and until they are, the global cluster is in a state this delete

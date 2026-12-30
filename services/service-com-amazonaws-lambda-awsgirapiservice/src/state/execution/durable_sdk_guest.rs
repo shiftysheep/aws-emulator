@@ -66,7 +66,13 @@
 //! * `Duration` is the span type the model's own operations take, with the constructors a
 //!   handler writes (`from_millis`, `from_seconds`, `from_minutes`, `from_hours`,
 //!   `from_days`) and the readings it gives back.
-//! * `context.wait_for_callback(…)` waits for something OUTSIDE the execution to finish: the
+//! * A PAUSE of the execution holds the handler where it stands: "while an execution is
+//!   paused, Lambda doesn't invoke your function", and an invocation already in progress runs
+//!   "until the invocation reaches its next checkpoint, and then changes to `PAUSED`"
+//!   (`PauseDurableExecution`) — so every operation of the model waits, before it is recorded,
+//!   for the execution to be running again, and the resume is what lets the handler on. The
+//!   waiting is the HOST's, taken inside the reading the run asks over, so it is the
+//!   execution's wait rather than the invocation's.//! * `context.wait_for_callback(…)` waits for something OUTSIDE the execution to finish: the
 //!   durable context MINTS a callback id, hands it to the callable the handler gave so the
 //!   handler can send it wherever the external work is, and then waits for a client to signal
 //!   that id through `SendDurableExecutionCallbackSuccess`, `…Failure` or `…Heartbeat`. The
@@ -1113,6 +1119,9 @@ class DurableContext:
         `wait_for_callback(handle)`, so a handler may hand the id out and do other work of the
         execution before it waits.
         """
+        # Minting a callback is one more operation of this execution, so it is taken only
+        # while the execution is running, exactly as a checkpointed one is.
+        self._wait_while_paused()
         held = config if config is not None else options.get("callback_config")
         if timeout is None:
             timeout = _member(held, "timeout", "timeout_seconds", "timeoutSeconds")
@@ -1525,6 +1534,24 @@ class DurableContext:
             )
             return result
 
+    def _wait_while_paused(self):
+        """Wait here while this EXECUTION is paused, before reporting the checkpoint below.
+
+        "While an execution is paused, Lambda doesn't invoke your function", and an
+        invocation already in progress runs "until the invocation reaches its next
+        checkpoint" -- so the operations of a paused execution are not taken: this handler
+        waits here, and the resume is what lets it on. The waiting is the HOST's, which
+        suspends inside the reading, and a reading it did not wait inside is one this loop
+        waits after itself through the standard library's own sleep, so no number of readings
+        can spin.
+        """
+        while True:
+            answered = _json.loads(_host.durable_paused())
+            if not answered.get("paused"):
+                return
+            if not answered.get("waited"):
+                time.sleep(_CALLBACK_POLL_SECONDS)
+
     def _checkpoint(
         self,
         action,
@@ -1543,6 +1570,7 @@ class DurableContext:
     ):
         """Record one thing that happened to an operation of the execution this run belongs
         to."""
+        self._wait_while_paused()
         record = {
             "type": operation,
             "action": action,

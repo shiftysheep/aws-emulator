@@ -547,10 +547,10 @@ fn developer_session(
 
 #[test]
 fn a_developer_tokens_principal_tags_scope_every_read_its_role_document_writes_over_them() {
-    std::thread::Builder::new()
-        .name("cognito-developer-token-tenant-prefix".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "cognito-developer-token-tenant-prefix",
+        BOOT_STACK_SIZE,
+        || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -818,11 +818,6 @@ fn a_developer_tokens_principal_tags_scope_every_read_its_role_document_writes_o
                      {message:?}"
                 );
             }
-        })
-        .expect("spawn the cognito-developer-token-tenant-prefix thread")
-        .join()
-        .expect(
-            "a developer token's principal tags must scope every read its role document writes \
-             over them",
-        );
+        },
+    );
 }

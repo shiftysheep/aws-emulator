@@ -184,12 +184,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(DeleteSchedulingPolicyOutput {});
         };
         // A policy a job queue still names carries the same relationship sentence the two
-        // environment deletes answer ([`batch::SCHEDULING_POLICY_IN_USE`]).
-        if state
-            .job_queues
-            .values()
-            .any(|queue| queue.scheduling_policy_arn.as_deref() == Some(stored_arn.as_str()))
-        {
+        // environment deletes answer ([`batch::SCHEDULING_POLICY_IN_USE`]) — counting, as they
+        // do, only the queues that still associate it
+        // ([`batch::JobQueue::still_associates`]).
+        if state.queues_using_scheduling_policy(&stored_arn) {
             return Err(DeleteSchedulingPolicyErrorModeled::ClientException(
                 batch::client_exception(batch::SCHEDULING_POLICY_IN_USE),
             )

@@ -365,6 +365,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
         }
 
+        // A field the namespace being saved into does not OFFER is a judgement about the
+        // FEATURE the request asks for rather than about the document it would store: the
+        // challenge SDK injection map belongs to the global namespace alone — "the setting
+        // is not available for regional resources. To configure it, use the CloudFront
+        // scope" — so a regional save that supplies it asks for a feature that is not
+        // there, whichever resource type it keyed and whatever resource it addresses, and
+        // WAF answers that refusal ahead of resolving the resource
+        // (`crate::state::unavailable_field_refusal`).
+        if let Some(refusal) = crate::state::unavailable_field_refusal(
+            &input.scope,
+            input.association_config.as_ref(),
+        ) {
+            crate::state::audit(
+                "UpdateWebACL",
+                &input.scope,
+                &input.name,
+                &input.id,
+                &format!(
+                    "WAFInvalidOperationException: {}",
+                    refusal.message.clone().unwrap_or_default()
+                ),
+            );
+            return Err(UpdateWebACLErrorModeled::WAFInvalidOperationException(refusal).into());
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateWebACLErrorModeled::WAFInternalErrorException(
+                WAFInternalErrorException {
+                    message: Some("the wafv2 store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // The namespace this request addresses: a REGIONAL web ACL is resolved in the
+        // region of the endpoint the call reached, the global namespace at the one
+        // endpoint that serves it (`crate::state::namespace_region`).
+        let region = crate::service::requests::namespace_region(&input.scope, ctx.parts());
+
+        // The web ACL this update ADDRESSES is resolved before every precondition WAF
+        // takes on the DOCUMENT the save would store: an update aimed at a triple no web
+        // ACL of the namespace holds has no resource for those settings to be a
+        // configuration OF, so WAF answers the nonexistent-item refusal whatever else that
+        // document would have violated — a class the caller distinguishes from an illegal
+        // configuration, because one is waited out or re-created and the other is
+        // rewritten. What is judged ahead of it is what the REQUEST earns on its own: its
+        // shape, the namespace it names, the feature it asks for, the bound on how deep a
+        // rule tree may nest, and what the caller is allowed to do.
+        //
+        // Read in ONE short critical section and the guard dropped, so the preconditions
+        // below — which walk a caller's own rule list — are not run while every other
+        // caller waits for the store. The entry is resolved again under the write lock
+        // below, where its lock token and the rest of the save are judged.
+        if state
+            .lock()
+            .web_acl(&input.scope, &region, &input.name, &input.id)
+            .is_none()
+        {
+            crate::state::audit(
+                "UpdateWebACL",
+                &input.scope,
+                &input.name,
+                &input.id,
+                "WAFNonexistentItemException",
+            );
+            return Err(UpdateWebACLErrorModeled::WAFNonexistentItemException(
+                crate::state::nonexistent_item_exception(),
+            )
+            .into());
+        }
+
         // A regular expression a rule carries has to BE a regular expression, by the
         // same judgement the pattern-set path makes: an expression that does not parse
         // is refused here, so nothing is stored and the lock token does not rotate.
@@ -439,31 +510,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
-        // A setting the namespace being saved into does not OFFER is answered before the
-        // entries of the settings it does offer are judged: the challenge SDK injection map
-        // belongs to the global namespace alone — "the setting is not available for regional
-        // resources. To configure it, use the CloudFront scope" — so a regional save that
-        // supplies it asks for a field that does not exist there, whichever resource type it
-        // keyed, rather than carrying a bad scope value
-        // (`crate::state::unavailable_field_refusal`). Judged before anything is written, so
-        // the stored document and its lock token are left exactly as they were.
-        if let Some(refusal) = crate::state::unavailable_field_refusal(
-            &input.scope,
-            input.association_config.as_ref(),
-        ) {
-            crate::state::audit(
-                "UpdateWebACL",
-                &input.scope,
-                &input.name,
-                &input.id,
-                &format!(
-                    "WAFInvalidOperationException: {}",
-                    refusal.message.clone().unwrap_or_default()
-                ),
-            );
-            return Err(UpdateWebACLErrorModeled::WAFInvalidOperationException(refusal).into());
-        }
-
         // An `AssociationConfig` keys its settings by RESOURCE TYPE, and a web ACL is only
         // ever put in front of the types its own namespace covers: the same judgement the
         // create path makes, so an update cannot put an entry into a stored web ACL that a
@@ -508,14 +554,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateWebACLErrorModeled::WAFInvalidOperationException(refusal).into());
         }
 
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(UpdateWebACLErrorModeled::WAFInternalErrorException(
-                WAFInternalErrorException {
-                    message: Some("the wafv2 store is unavailable".to_string()),
-                },
-            )
-            .into());
-        };
+        // A data protection names the request component it protects, and the three field
+        // types that address ONE key of a component name WHICH key in `FieldKeys`: a
+        // protection of one of those types that names no key protects nothing at all — the
+        // same judgement the create path makes, so an update cannot put a configuration
+        // into a stored web ACL that a create would have refused, and nothing is stored
+        // and the lock token does not rotate (`crate::state::data_protection_refusal`).
+        if let Some(refusal) =
+            crate::state::data_protection_refusal(input.data_protection_config.as_ref())
+        {
+            crate::state::audit(
+                "UpdateWebACL",
+                &input.scope,
+                &input.name,
+                &input.id,
+                &format!(
+                    "WAFInvalidParameterException: {}",
+                    refusal.message.clone().unwrap_or_default()
+                ),
+            );
+            return Err(UpdateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
+        }
 
         // Every precondition the monetization settings put on the document being
         // written: the namespace the feature is available in, the rules that may take
@@ -567,11 +626,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut state = state.lock();
-        // The namespace this request addresses: a REGIONAL web ACL is resolved in the
-        // region of the endpoint the call reached, the global namespace at the one
-        // endpoint that serves it (`crate::state::namespace_region`).
-        let region = crate::service::requests::namespace_region(&input.scope, ctx.parts());
-
+        // The web ACL this update addresses, resolved again under the write lock: it was
+        // resolved once already, before the preconditions above
+        // ([`crate::state::nonexistent_item_exception`]), and may have been deleted in
+        // between, so the answer for a triple nothing holds is the same one either way.
         let Some(entry) = state.web_acl(&input.scope, &region, &input.name, &input.id) else {
             crate::state::audit(
                 "UpdateWebACL",

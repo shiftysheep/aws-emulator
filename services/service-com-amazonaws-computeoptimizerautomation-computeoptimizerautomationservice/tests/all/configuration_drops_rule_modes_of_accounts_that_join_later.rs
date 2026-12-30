@@ -175,7 +175,10 @@ fn target_id(target: &Value) -> String {
 
 /// Associate `account_id`, the call that sets its organization rule mode to
 /// `AnyAllowed` on the account itself.
-async fn associate(router: &MultiServiceRouter, account_id: &str, case: &str) {
+///
+/// `pub(crate)` so the sibling suite about WHEN a configuration's effects are
+/// applied drives the same precondition through this one call.
+pub(crate) async fn associate(router: &MultiServiceRouter, account_id: &str, case: &str) {
     let associated = call_ok(
         router,
         "AssociateAccounts",
@@ -191,7 +194,9 @@ async fn associate(router: &MultiServiceRouter, account_id: &str, case: &str) {
 }
 
 /// Remove the whole configuration stored on `target`.
-async fn delete(router: &MultiServiceRouter, target: &Value, case: &str) {
+///
+/// `pub(crate)` so the sibling suites delete through ONE spelling of the call.
+pub(crate) async fn delete(router: &MultiServiceRouter, target: &Value, case: &str) {
     call_ok(
         router,
         "DeleteOrganizationEnrollmentConfiguration",

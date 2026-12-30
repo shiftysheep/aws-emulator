@@ -109,12 +109,14 @@ parquet = { version = "60.2", default-features = false, features = [
 # `arrow-array` / `arrow-schema` / `arrow-ipc`: `GetQueryResultStream` answers "the raw binary
 # stream of query result data" in "Apache Arrow Inter-Process Communication (IPC) Stream
 # format", so those bytes are written by the Apache implementation of that format rather than
-# by a flatbuffers encoder written here. The same arrow-rs release family as the `parquet`
-# above, so one version of each arrow component is linked. Pure Rust, and no compression
-# feature is enabled: the stream is written uncompressed.
-arrow-array = { version = "60.2", default-features = false }
-arrow-schema = { version = "60.2", default-features = false }
-arrow-ipc = { version = "60.2", default-features = false }
+# by a flatbuffers encoder written here. They are pinned to the release family `orc-rust`
+# below is built on, so ONE version of each arrow component is linked into a binary holding
+# this crate rather than two of them; `parquet` above pulls none of its own, its `arrow`
+# feature being off. Pure Rust, and no compression feature is enabled:
+# the stream is written uncompressed.
+arrow-array = { version = "59.3", default-features = false }
+arrow-schema = { version = "59.3", default-features = false }
+arrow-ipc = { version = "59.3", default-features = false }
 # `orc-rust`: the objects under a table whose storage descriptor names the columnar ORC format
 # ARE ORC files, so the records a read decodes out of them are read by the implementation of
 # that format — the same one this workspace writes such objects with, in the Firehose crate's
@@ -135,10 +137,10 @@ arrow-ipc = { version = "60.2", default-features = false }
 # the bytes bounded above. Pinned at the release reviewed and built here.
 orc-rust = { version = "0.9", default-features = false }
 # `orc-arrow`: the in-memory columnar form that reader hands its rows over in, which is the
-# arrow-rs release family THAT crate is built on — a different one from the `arrow-array` /
-# `arrow-schema` / `arrow-ipc` above, which the result stream is written with, so it is taken
-# under a name of its own rather than unified with them.
-orc-arrow = { package = "arrow", version = "59", default-features = false }
+# arrow-rs release family THAT crate is built on — the same one the `arrow-array` /
+# `arrow-schema` / `arrow-ipc` above pin, so the umbrella crate is taken under a name of its
+# own only because its package name would otherwise collide with them.
+orc-arrow = { package = "arrow", version = "59.3", default-features = false }
 # `apache-avro`: a table of the ICEBERG open table format is read through its metadata, and
 # the manifest list and the manifests a snapshot names its data files in are Avro containers,
 # so they are read by the Apache implementation of that format — the same one this workspace

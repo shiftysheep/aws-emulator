@@ -6,10 +6,11 @@
 //! The rules under test:
 //!
 //! * an analysis is addressed by the PAIRING of its `AnalysisId` and the job it belongs to, and
-//!   the service answers ONE fixed sentence whenever that pairing resolves to nothing — naming
-//!   neither the analysis nor the job, so the refusal a client matches does not depend on what
-//!   was asked and the service discloses nothing about which job holds the analysis the caller
-//!   named;
+//!   every operation that addresses one refuses `EntityNotFoundException` whenever that pairing
+//!   resolves to nothing, whichever way it fails to resolve — in the sentence THAT operation
+//!   states for the miss: the two reads name the ANALYSIS as the missing subject and neither of
+//!   the two values asked for, so the refusal a client matches does not depend on the request,
+//!   while the call that RESUMES one analysis states which pairing it could not resolve;
 //! * a `StartJobUpgradeAnalysis` recording a consent against an analysis that is not awaiting
 //!   one is refused naming the ANALYSIS the request asked for and the STATUS that analysis is
 //!   really in, so a caller can tell which analysis was refused and what blocked it
@@ -40,12 +41,22 @@ use crate::job_auto_version_upgrade_analysis::{
 };
 use crate::wire::{call, error_code, error_message, ok};
 
-/// The WHOLE sentence the service states for a pairing that resolves to no analysis. Written out
-/// here rather than read from the crate's own constant, so this suite pins the wording.
-const NOT_FOUND: &str = "AnalysisId for job name is not found";
+/// The WHOLE sentence a READ of an analysis states for a pairing that resolves to none. Written
+/// out here rather than read from the crate's own constant, so this suite pins the wording.
+const READ_NOT_FOUND: &str = "Analysis Id for Job name is not found.";
+
+/// The WHOLE sentence a STOP states for the same miss — the read's sentence in the stop's own
+/// words, which is why neither operation may borrow the other's.
+const STOP_NOT_FOUND: &str = "AnalysisId for job name is not found";
 
 /// An `AnalysisId` of the published form (`^ja-[0-9a-f]{8}-…$`) that no job holds.
 const ABSENT_ANALYSIS: &str = "ja-11111111-2222-3333-4444-555555555555";
+
+/// The sentence a `StartJobUpgradeAnalysis` states for a pairing that resolves to no analysis:
+/// fixed text around the analysis and the job the request named.
+fn resume_not_found(analysis_id: &str, job_name: &str) -> String {
+    format!("Analysis {analysis_id} not found for job {job_name}.")
+}
 
 /// The `AnalysisId` the assessment of `name` reports.
 async fn analysis_of(router: &MultiServiceRouter, name: &str) -> String {
@@ -71,39 +82,49 @@ async fn read_status(router: &MultiServiceRouter, job: &str, analysis_id: &str) 
         .to_string()
 }
 
-/// Every operation that addresses an analysis answers the SAME fixed sentence when the pairing
-/// of the job and the analysis resolves to nothing, whichever way it fails to resolve.
+/// Every operation that addresses an analysis refuses the same way when the pairing of the job
+/// and the analysis resolves to nothing, whichever way it fails to resolve — each in the sentence
+/// that operation states for the miss.
 ///
 /// The rows differ along which operation addresses the analysis and along how the pairing fails:
 /// an id of the published form no job holds, an id another job holds, and a job this endpoint
 /// holds none of at all.
 #[tokio::test]
-async fn a_pairing_that_resolves_to_no_analysis_draws_one_fixed_sentence() {
+async fn a_pairing_that_resolves_to_no_analysis_is_refused_in_each_operations_own_words() {
     let (router, _engine) = emulator_with_engine();
     for name in ["pairing-holder", "pairing-other"] {
         given_job_switched_to_auto(&router, name, "4.0").await;
     }
     let held = analysis_of(&router, "pairing-holder").await;
 
-    // (case, the operation, the body it is called with)
-    let rows: Vec<(String, &str, Value)> = ["GetJobUpgradeAnalysis", "StopJobUpgradeAnalysis"]
+    // (case, the operation, the body it is called with, the sentence that operation states)
+    let rows: Vec<(String, &str, Value, String)> = ["GetJobUpgradeAnalysis", "StopJobUpgradeAnalysis"]
         .into_iter()
         .flat_map(|operation| {
+            let sentence = if operation == "GetJobUpgradeAnalysis" {
+                READ_NOT_FOUND
+            } else {
+                STOP_NOT_FOUND
+            }
+            .to_string();
             [
                 (
                     format!("{operation} for an id no job holds"),
                     operation,
                     json!({ "jobName": "pairing-holder", "analysisId": ABSENT_ANALYSIS }),
+                    sentence.clone(),
                 ),
                 (
                     format!("{operation} for an id another job holds"),
                     operation,
                     json!({ "jobName": "pairing-other", "analysisId": held }),
+                    sentence.clone(),
                 ),
                 (
                     format!("{operation} naming a job this endpoint has none of"),
                     operation,
                     json!({ "jobName": "pairing-absent", "analysisId": held }),
+                    sentence,
                 ),
             ]
         })
@@ -116,6 +137,7 @@ async fn a_pairing_that_resolves_to_no_analysis_draws_one_fixed_sentence() {
                     "analysisId": ABSENT_ANALYSIS,
                     "upgradeConsent": UPGRADE_CONSENT_APPROVE,
                 }),
+                resume_not_found(ABSENT_ANALYSIS, "pairing-holder"),
             ),
             (
                 "StartJobUpgradeAnalysis recording a consent for an id another job holds"
@@ -126,11 +148,23 @@ async fn a_pairing_that_resolves_to_no_analysis_draws_one_fixed_sentence() {
                     "analysisId": held,
                     "upgradeConsent": UPGRADE_CONSENT_DECLINE,
                 }),
+                resume_not_found(&held, "pairing-other"),
+            ),
+            (
+                "StartJobUpgradeAnalysis recording a consent for a job this endpoint has none of"
+                    .to_string(),
+                "StartJobUpgradeAnalysis",
+                json!({
+                    "jobName": "pairing-absent",
+                    "analysisId": held,
+                    "upgradeConsent": UPGRADE_CONSENT_APPROVE,
+                }),
+                resume_not_found(&held, "pairing-absent"),
             ),
         ])
         .collect();
 
-    for (case, operation, body) in rows {
+    for (case, operation, body, expected) in rows {
         let (status, answer) = call(&router, operation, &body).await;
         assert_eq!(
             status, 400,
@@ -142,19 +176,21 @@ async fn a_pairing_that_resolves_to_no_analysis_draws_one_fixed_sentence() {
         );
         let message = error_message(&answer);
         assert_eq!(
-            message, NOT_FOUND,
-            "case {case:?}: expected the sentence {NOT_FOUND:?}, got {message:?}"
+            message, expected,
+            "case {case:?}: expected the sentence {expected:?}, got {message:?}"
         );
-        // The sentence is entirely fixed text: it names neither the analysis asked about nor
-        // the job it was looked for under.
-        assert!(
-            !message.contains(&held) && !message.contains(ABSENT_ANALYSIS),
-            "case {case:?}: the refusal must name no analysis id, got {message:?}"
-        );
-        assert!(
-            !message.contains("pairing-"),
-            "case {case:?}: the refusal must name no job, got {message:?}"
-        );
+        // The two READS state entirely fixed text: neither names the analysis asked about nor
+        // the job it was looked for under, where the RESUME names both.
+        if operation != "StartJobUpgradeAnalysis" {
+            assert!(
+                !message.contains(&held) && !message.contains(ABSENT_ANALYSIS),
+                "case {case:?}: the refusal must name no analysis id, got {message:?}"
+            );
+            assert!(
+                !message.contains("pairing-"),
+                "case {case:?}: the refusal must name no job, got {message:?}"
+            );
+        }
     }
 
     // The analysis the holder does hold is untouched by every one of those refusals.

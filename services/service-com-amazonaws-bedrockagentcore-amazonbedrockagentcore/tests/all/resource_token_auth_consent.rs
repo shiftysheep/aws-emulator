@@ -37,18 +37,18 @@ const SESSION_REFUSED_MESSAGE: &str = "Invalid or expired session";
 
 /// What a request to one address of this plane answered: its status, the media type it was
 /// served as, whether it forbids type sniffing, and the document itself.
-struct Fetched {
-    status: u16,
+pub(crate) struct Fetched {
+    pub(crate) status: u16,
     media_type: String,
     nosniff: bool,
-    document: String,
+    pub(crate) document: String,
 }
 
 /// Send `method` to `url`, the way a caller handed the address does: the address carries no
 /// credential of its own — it is addressed by the pushed authorization request and by nothing
 /// else — so the request carries the caller's own, which is what the emulator's front door
 /// verifies before the surface runs.
-async fn fetch(router: &MultiServiceRouter, method: &str, url: &str) -> Fetched {
+pub(crate) async fn fetch(router: &MultiServiceRouter, method: &str, url: &str) -> Fetched {
     let request = http::Request::builder()
         .method(method)
         .uri(url)
@@ -133,7 +133,7 @@ async fn complete(
 }
 
 /// The address the consent page states the decision `label` is recorded at.
-fn decision_address(case: &str, page: &str, label: &str) -> String {
+pub(crate) fn decision_address(case: &str, page: &str, label: &str) -> String {
     let prefix = format!("{label}: POST ");
     page.lines()
         .find_map(|line| line.strip_prefix(prefix.as_str()))
@@ -174,7 +174,8 @@ async fn assert_refused(
 
 /// Hold one session of this plane directly, the way the initiation records one, so a case can
 /// drive a session state the clock would otherwise have to be waited out for. This is the test
-/// reaching into the store the handlers share, not an emulator behaviour.
+/// reaching into the store the handlers share, not an emulator behaviour. The flow it belongs
+/// to named no address to return to, so no completion code is issued for it.
 fn held_session(
     engine: &engine::InMemoryEngine,
     user: &str,
@@ -191,9 +192,11 @@ fn held_session(
             workload_name: WORKLOAD.to_string(),
             resource_credential_provider_name: PROVIDER.to_string(),
             user_id: user.to_string(),
+            resource_oauth2_return_url: None,
             issued_at,
             expires_at: issued_at + agentcore::state::RESOURCE_TOKEN_AUTH_SESSION_TTL,
             authorized_at: authorized.then_some(issued_at),
+            completion_code: None,
             confirmed_at: None,
             seq,
         },

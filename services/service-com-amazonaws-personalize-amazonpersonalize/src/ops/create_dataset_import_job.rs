@@ -13,6 +13,11 @@
 //! header, or one of this emulator's read bounds). Nothing is imported for a job that
 //! failed.
 //!
+//! The submission is refused before any of that when it names no IAM service role for the
+//! import to read under: the model leaves `roleArn` optional on this one operation, while
+//! the service requires it as its documentation states, so the refusal is this service's own
+//! `InvalidInputException` sentence rather than the boundary's constraint envelope.
+//!
 //! As on AWS the submission answers before the import is complete: "Importing takes
 //! time. You must wait until the status shows as ACTIVE before training a model using
 //! the dataset", so the record carries the instant the clock owes it its terminal status
@@ -211,6 +216,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = SystemTime::now();
 
+        // 0. The service role the import reads the caller's objects under: "To allow Amazon
+        //    Personalize to import the training data, you must specify an IAM service role
+        //    that has permission to read from the data source" (this operation's own
+        //    documentation). A submission naming no role cannot be carried out at all, so it
+        //    is refused before anything the request names is resolved. The model leaves
+        //    `roleArn` optional here — every other job operation of this service marks the
+        //    same member `@required`, and the boundary refuses an absent one there — so for
+        //    this one operation the requirement is the service's own sentence.
+        if input.role_arn.is_none() {
+            return Err(invalid_input(MISSING_ROLE_ARN_MESSAGE));
+        }
+
         // 1. What the REQUEST alone settles: the data location has to name storage this
         //    emulator can read at all. `dataLocation`'s modelled pattern admits `http`
         //    and `https` too, and a job pointed at one of those is a job that cannot be
@@ -374,6 +391,10 @@ fn taken(
     }
     None
 }
+
+/// What this service answers a submission that names no service role for the import: the
+/// whole sentence is the class's fixed text, naming nothing of the request.
+const MISSING_ROLE_ARN_MESSAGE: &str = "Please provide a valid Role ARN";
 
 /// This operation's modelled `InvalidInputException`, carrying `message`.
 fn invalid_input(message: impl Into<String>) -> CreateDatasetImportJobError {

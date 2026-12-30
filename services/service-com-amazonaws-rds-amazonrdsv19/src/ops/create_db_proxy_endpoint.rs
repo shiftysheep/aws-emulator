@@ -195,7 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::check_security_group_memberships("VpcSecurityGroupIds", &security_groups)
             .map_err(CreateDBProxyEndpointError::invalid_parameter_value)?;
         let tags = input.tags.unwrap_or_default();
-        crate::state::check_tags(&tags)
+        crate::state::check_created_tags(&tags, crate::state::tag_key_origin(ctx))
             .map_err(CreateDBProxyEndpointError::invalid_parameter_value)?;
         // "The VPC subnet IDs for the DB proxy endpoint that you create": a value that is not
         // a subnet id names no subnet, which is the modelled `InvalidSubnet` — the same

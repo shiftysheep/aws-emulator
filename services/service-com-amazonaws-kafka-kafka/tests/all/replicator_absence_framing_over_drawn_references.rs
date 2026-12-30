@@ -211,13 +211,18 @@ fn drawn_references() -> Vec<DrawnReference> {
 }
 
 /// Assert `reply` reported the absence the rule calls for: the status and class the model
-/// gives the shape, the service's one sentence as the WHOLE message, and `member` named in
-/// `invalidParameter` alone.
-fn assert_absent(reply: &Reply, case: &str, member: &str) {
+/// gives the shape, the service's one sentence behind this surface's own `Invalid parameter
+/// <member>: ` framing as the WHOLE message, and `member` named in `invalidParameter` too.
+fn assert_absent(reply: &Reply, case: &str, member: &str, framed: bool) {
+    let expected = if framed {
+        format!("{PARAMETER_FAULT_FRAMING} {member}: {ABSENT_SENTENCE}")
+    } else {
+        ABSENT_SENTENCE.to_string()
+    };
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
-        (404, "NotFoundException", ABSENT_SENTENCE),
-        "case {case}: expected 404 NotFoundException {ABSENT_SENTENCE:?}, got {} {}",
+        (404, "NotFoundException", expected.as_str()),
+        "case {case}: expected 404 NotFoundException {expected:?}, got {} {}",
         reply.status,
         reply.body
     );
@@ -228,13 +233,9 @@ fn assert_absent(reply: &Reply, case: &str, member: &str) {
         reply.body
     );
     assert!(
-        !reply.error_message().contains(PARAMETER_FAULT_FRAMING),
-        "case {case}: expected no {PARAMETER_FAULT_FRAMING:?} framing on an absence, got {:?}",
-        reply.error_message()
-    );
-    assert!(
-        !reply.error_message().contains(member),
-        "case {case}: expected the member to be named in the attribution alone, got {:?}",
+        reply.error_message().ends_with(ABSENT_SENTENCE),
+        "case {case}: expected the service's absence sentence behind the \
+         {PARAMETER_FAULT_FRAMING:?} framing, got {:?}",
         reply.error_message()
     );
 }
@@ -263,7 +264,7 @@ async fn a_drawn_replicator_reference_that_resolves_to_nothing_names_the_member_
             for (operation, method, uri) in reference.requests(&arn) {
                 let case = format!("{drawn_case} / {operation} at {endpoint}");
                 let reply = emulator.call_in(endpoint, method, &uri, None).await;
-                assert_absent(&reply, &case, REPLICATOR_ARN_MEMBER);
+                assert_absent(&reply, &case, REPLICATOR_ARN_MEMBER, true);
             }
             // The EDGE of the rule, on a reference of the same form: a cluster-keyed reader
             // resolves every MSK resource ARN as the cluster reference it was handed, and
@@ -279,7 +280,7 @@ async fn a_drawn_replicator_reference_that_resolves_to_nothing_names_the_member_
                     None,
                 )
                 .await;
-            assert_absent(&reply, &case, CLUSTER_ARN_MEMBER);
+            assert_absent(&reply, &case, CLUSTER_ARN_MEMBER, false);
         }
     }
 }

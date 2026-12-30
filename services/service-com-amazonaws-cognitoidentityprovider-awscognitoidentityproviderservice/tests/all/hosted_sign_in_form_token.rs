@@ -137,9 +137,24 @@ impl std::fmt::Debug for Answered {
     }
 }
 
-/// Send one request to a hosted endpoint of this emulator.
+/// Send one request to a hosted endpoint of this emulator, at the address this machine
+/// reaches it on ([`LOCAL_HOST`]).
 pub(crate) async fn send(
     router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Answered {
+    send_addressed(router, LOCAL_HOST, method, path, headers, body).await
+}
+
+/// Send one request to a hosted endpoint of this emulator ADDRESSED at `host` — the `Host` a
+/// browser carries, which is what tells a pool's hosted authorization server which domain the
+/// request is for.
+pub(crate) async fn send_addressed(
+    router: &MultiServiceRouter,
+    host: &str,
     method: &str,
     path: &str,
     headers: &[(&str, &str)],
@@ -148,7 +163,7 @@ pub(crate) async fn send(
     let mut request = http::Request::builder()
         .method(method)
         .uri(path)
-        .header("host", LOCAL_HOST);
+        .header("host", host);
     for (name, value) in headers {
         request = request.header(*name, *value);
     }

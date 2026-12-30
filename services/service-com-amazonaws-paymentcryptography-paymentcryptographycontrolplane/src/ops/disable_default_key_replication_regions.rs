@@ -174,6 +174,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides this call before anything of this service is read or written
+        // (`crate::service::authorization`). This action addresses the ACCOUNT's own setting
+        // rather than a resource, so the decision is taken over every resource.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::EVERY_RESOURCE,
+        )
+        .map_err(DisableDefaultKeyReplicationRegionsErrorModeled::AccessDeniedException)?;
         // Every modelled constraint on `ReplicationRegions` — the member being
         // present, and each entry matching the `Region` pattern — is refused by the
         // centralized walk before this body runs. A Region the account never enabled

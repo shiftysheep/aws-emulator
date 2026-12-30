@@ -162,17 +162,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        // A profile whose earlier deletion the clock has already made due is gone
-        // before this call looks for it.
-        store.expire_deleted_browser_profiles(now);
 
         // A request repeating a `clientToken` one of this operation's accepted
         // deletes already used is that delete again, so it is answered with
         // what the first call reported rather than accepting a second deletion:
         // "If this token matches a previous request, the service ignores the
         // request, but doesn't return an error." The record is consulted BEFORE
-        // the store, because the profile this delete takes away stops resolving
-        // once the span the clock owes its removal passes.
+        // the store, because the profile this delete takes away is exactly what no
+        // later lookup can find.
         if let Some(replayed) = store
             .accepted_deletes
             .browser_profiles
@@ -193,21 +190,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // The profile reports `DELETING` from this call on, and the record is
-        // removed when the span the clock owes passes, so a caller that deletes
-        // and then reads the profile sees `DELETING` and then the modelled 404
-        // rather than a resource that vanished mid-call.
-        //
-        // `DeleteBrowserProfile` is `@idempotent`, so a repeat while the deletion
-        // is still under way reports that same profile instead of re-arming the
-        // clock or moving the instant it was last updated.
-        if !record.is_deleting() {
-            record.status = crate::state::BROWSER_PROFILE_STATUS_DELETING.to_string();
-            record.removal_due_at = Some(now + crate::state::BROWSER_PROFILE_REMOVAL_DELAY);
-            record.updated_at = now;
-        }
+        // The deletion is carried out by this call and the profile reports `DELETED`,
+        // the terminal status of the enum: its data is gone, so the record goes with
+        // it and every later call addressing the profile — a read, or a delete that is
+        // not the replay answered above — is the modelled 404. What the accepted
+        // delete reported is kept against the token instead, which is what answers a
+        // replay once the profile itself is gone.
+        record.status = crate::state::BROWSER_PROFILE_STATUS_DELETED.to_string();
+        record.updated_at = now;
 
         let output = record.delete_output();
+        // The record goes, and with it the name index entry and the idempotency records
+        // of the CREATE that name a profile which no longer exists
+        // (`remove_browser_profile`), so the name is free for another create and no
+        // replay resurrects the removed profile.
+        store.remove_browser_profile(&input.profile_id);
         // What this accepted delete reported, kept against the token the
         // request carried, so a replay of it is answered with these very values
         // once the profile itself is gone.

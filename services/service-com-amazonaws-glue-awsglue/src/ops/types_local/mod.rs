@@ -31,8 +31,16 @@ pub mod recorded_catalog_shapes;
 #[path = "../types/recorded_data_quality_shapes.rs"]
 pub mod recorded_data_quality_shapes;
 
+/// The job upgrade ANALYSIS shapes whose member list the overlay model restates and extends:
+/// the answer a read of one analysis carries, and the configuration blocks it nests.
+#[path = "../types/recorded_job_upgrade_analysis_shapes.rs"]
+pub mod recorded_job_upgrade_analysis_shapes;
+
 #[allow(unused_imports)]
 pub use recorded_catalog_shapes::*;
 
 #[allow(unused_imports)]
 pub use recorded_data_quality_shapes::*;
+
+#[allow(unused_imports)]
+pub use recorded_job_upgrade_analysis_shapes::*;

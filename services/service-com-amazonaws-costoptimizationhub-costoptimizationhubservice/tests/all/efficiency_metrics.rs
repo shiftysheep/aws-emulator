@@ -59,6 +59,19 @@ const GROUPINGS: &[(&str, &str)] = &[
     ("ACCOUNTID", "accountId"),
 ];
 
+/// How many days a DAILY series covers, the present one included, which decides
+/// which whole months a daily period may cover: the earliest day a daily bound
+/// may name is `MAX_DAILY_DAYS - 1` days before today. Source: the operation's
+/// own published window, which its refusal states — "Daily granularity supports
+/// up to 90 days." — and which `efficiency_metrics_window_edge` pins at both of
+/// its edges.
+const MAX_DAILY_DAYS: i64 = 90;
+
+/// The earliest day a daily bound may name, as the window above places it.
+fn earliest_daily_day() -> i64 {
+    today() - (MAX_DAILY_DAYS - 1)
+}
+
 /// Money in whole cents, so two figures derived by different routes compare
 /// exactly rather than by float identity.
 fn cents(amount: f64) -> i64 {
@@ -327,11 +340,22 @@ async fn the_series_carries_one_point_per_interval_the_period_reaches() {
 async fn the_daily_points_of_a_month_add_up_to_its_monthly_point() {
     let router = enrolled_router().await;
 
-    // The whole months inside the window a daily series also reaches (90 days),
-    // each as the days that cover it exactly and the month that names it.
+    // The whole months inside the window a daily series also reaches, each as the
+    // days that cover it exactly and the month that names it. Which months those
+    // are is the CALENDAR's answer, not a fixed count: a daily bound may name no
+    // day earlier than [`earliest_daily_day`], and three long months put the first
+    // day of the month two back as much as 92 days behind today, so a month is
+    // asserted here only while the daily series covers every one of its days. The
+    // month one back always is — its first day is at most 62 days behind — so at
+    // least one month is always asserted, which `asserted` holds this table to.
+    let mut asserted = 0_u32;
     for months_back in [1_u32, 2] {
         let first = months_before(today(), months_back);
         let next = months_before(today(), months_back - 1);
+        if first < earliest_daily_day() {
+            continue;
+        }
+        asserted += 1;
         let name = format!("the whole of {}", month_text(first));
         let daily = groups(
             &ok(
@@ -423,6 +447,13 @@ async fn the_daily_points_of_a_month_add_up_to_its_monthly_point() {
             }
         }
     }
+
+    assert!(
+        asserted > 0,
+        "expected at least the month before this one to lie inside the window a daily series \
+         reaches, which starts at {}",
+        day_text(earliest_daily_day())
+    );
 }
 
 // ---------------------------------------------------------------------------

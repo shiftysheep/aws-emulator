@@ -7,6 +7,11 @@
 //! `EventStatus` and `EventType` when given, and paged with `MaxResults` plus an opaque
 //! `NextToken`.
 //!
+//! The page size arrives on the query string under the member's own name as well as under
+//! the `@httpQuery` name the model binds it to, and is range-checked against this
+//! listing's own 1..100 before the request is served (see
+//! [`crate::service::enforced_bounds`]); this handler pages by the size that layer reports.
+//!
 //! Internet events are observations Internet Monitor makes of the public internet, not
 //! resources a caller creates: the model declares no operation that mints one and this
 //! operation is `@readonly`, so it reports exactly the records the store holds (see
@@ -166,7 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListInternetEventsError::from(ListInternetEventsErrorModeled::InternalServerException(
@@ -227,14 +232,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         };
 
-        // `MaxResults` is modelled 1..100, so the boundary validator has already refused
-        // anything outside that; an absent one takes the maximum page. The clamp is a real
-        // bound rather than a fallback for an impossible value: it keeps the page size
+        // `MaxResults` is modelled 1..100, and a size outside that range is refused ahead of
+        // this handler (see `crate::service::enforced_bounds`) — so what reaches here is a
+        // size this listing admits, and an absent one takes the maximum page. That layer is
+        // also what READS the size, because the `@httpQuery` name the model binds the
+        // member to is read for nothing, which leaves `max_results` empty. The clamp is a
+        // real bound rather than a fallback for an impossible value: it keeps the page size
         // inside the modelled range even if the request ever reaches here unvalidated.
-        let page_size = usize::try_from(
-            input.max_results.unwrap_or(MAX_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE),
+        let requested = crate::service::enforced_bounds::page_size_in_request(
+            ctx.parts(),
+            <Self as smithy_server_runtime::Operation>::NAME,
         )
-        .unwrap_or(1);
+        .or(input.max_results);
+        let page_size =
+            usize::try_from(requested.unwrap_or(MAX_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE))
+                .unwrap_or(1);
 
         // A reporting operation: the store is read and never written, so what a later
         // caller sees is unchanged by this call.

@@ -22,33 +22,39 @@
 //! ## Which caller is admitted
 //!
 //! `FunctionUrlConfig$AuthType` decides: "`AWS_IAM` – Restrict access to authenticated
-//! users only" and "`NONE` – Bypass IAM authentication to create a public endpoint". The
-//! difference is carried by the SCHEMES the plane serving the request declares, not by a
-//! check in this module — the emulator verifies every request signature and a service never
-//! verifies one itself — so the plane is mounted twice, once per auth type
-//! ([`FunctionUrlPlane::anonymous`] and [`FunctionUrlPlane::aws_iam`]), and
-//! `override_operation` picks the one the addressed URL's stored `AuthType` names. A URL
-//! whose `AuthType` is `AWS_IAM` is therefore served only to a request whose SigV4
-//! signature the emulator verified — against this service's own signing name, so a
-//! signature scoped to another service, an unsigned request and a request whose body was
-//! changed after signing are all refused `403` by the framework before this plane runs —
-//! and the caller that signature speaks for is reported in the event's
-//! `requestContext.authorizer.iam`.
+//! users only" and "`NONE` – Bypass IAM authentication to create a public endpoint". WHICH
+//! requests the emulator AUTHENTICATES is carried by the SCHEMES the plane serving the request
+//! declares — the emulator verifies every request signature and a service never verifies one
+//! itself — so the plane is mounted once per kind of caller
+//! ([`FunctionUrlPlane::anonymous`], [`FunctionUrlPlane::signed_public`] and
+//! [`FunctionUrlPlane::aws_iam`]), and `override_operation` picks the one the addressed URL's
+//! stored `AuthType` and the request's own credential name. A URL whose `AuthType` is
+//! `AWS_IAM` is therefore served only to a request whose SigV4 signature the emulator verified
+//! — against this service's own signing name, so a signature scoped to another service, an
+//! unsigned request and a request whose body was changed after signing are all refused `403`
+//! by the framework before this plane runs — and the caller that signature speaks for is
+//! reported in the event's `requestContext.authorizer.iam`.
 //!
-//! A `NONE` URL bypasses that authentication, so the request reaches this plane carrying
-//! whatever credential it came with, and WHO it is admitted as is then the one decision this
-//! plane makes itself ([`FunctionUrlPlane::admits_the_caller`]): the IAM decision every
-//! invocation of this service goes through
+//! Being authenticated is not being authorized, though: WHETHER the caller may invoke is the
+//! one decision this plane makes itself, for every request it serves
+//! ([`FunctionUrlPlane::admits_the_caller`]), and it is the IAM decision every invocation of
+//! this service goes through
 //! (`crate::state::invoke_authorization::admits_function_url_request`), under the endpoint's
-//! own action `lambda:InvokeFunctionUrl`. A request presenting a credential speaks for that
-//! principal and is decided on its policies and the function's own; a request presenting NONE
-//! speaks for nobody, so the only `Principal` element that can name it is the wildcard, and no
-//! identity-based policy is in force on it — which is what makes such an endpoint PUBLIC
-//! exactly while the function's resource-based policy grants everyone BOTH actions such a
-//! request is performed under, the endpoint's own and the invocation behind it. A policy whose
-//! grants all name a principal, one granting a single one of those actions, and a
-//! function with no policy at all, admit no anonymous caller and refuse it the URL
-//! authorizer's whole `403` document ([`AUTHORIZER_FORBIDDEN_MESSAGE`]).
+//! own action `lambda:InvokeFunctionUrl`. A request speaking for a customer principal is
+//! decided on that principal's own policies and the function's; a request another AWS service
+//! made as its own service principal — a CloudFront origin access control signing an origin
+//! fetch — holds no identity-based policies at all, so the function's resource-based policy is
+//! the only document in force and it needs a grant naming that principal, scoped by
+//! `aws:SourceArn` to the resource the call is made for; and a request presenting NO credential
+//! speaks for nobody, so the only `Principal` element that can name it is the wildcard — which
+//! is what makes a `NONE` endpoint PUBLIC exactly while the function's resource-based policy
+//! grants everyone BOTH actions such a request is performed under, the endpoint's own and the
+//! invocation behind it. A policy whose grants all name another principal, one granting a
+//! single one of those actions, and a function with no policy at all, admit no such caller and
+//! refuse it the URL authorizer's whole `403` document, which AWS words one way for a caller it
+//! AUTHENTICATED ([`AUTHENTICATED_FORBIDDEN_MESSAGE`]) and another for one nothing
+//! authenticated ([`AUTHORIZER_FORBIDDEN_MESSAGE`]). Nothing of the function runs for a refused
+//! request, so it leaves no log line and draws on no concurrency.
 
 //! ## What this plane reads of the configuration, and what it does not
 //!
@@ -235,16 +241,10 @@ enum Admits {
 impl Admits {
     /// Whether a request this mounting serves speaks for nobody — the one mounting the
     /// emulator authenticates no caller of, which is what makes the wildcard principal the
-    /// only one that can name it.
+    /// only one that can name it, and what decides which of the two sentences AWS words the
+    /// authorizer's refusal with ([`forbidden`]).
     fn is_anonymous(self) -> bool {
         self == Self::Anonymous
-    }
-
-    /// Whether this mounting serves a URL whose `AuthType` is `NONE`, whichever credential
-    /// the request arrived with — the two mountings whose callers the function's own
-    /// resource-based policy admits.
-    fn serves_a_public_url(self) -> bool {
-        matches!(self, Self::Anonymous | Self::SignedPublic)
     }
 }
 
@@ -393,17 +393,15 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
         // request is read as an invocation at all, and with no guard of this service's store
         // held, because the decision reads the function's resource-based policy under that
         // store's own lock (see [`FunctionUrlPlane::admits_the_caller`]).
-        if self.admits.serves_a_public_url() {
-            if let Err(reason) = self.admits_the_caller(target, ctx) {
-                ::tracing::info!(
-                    request_id = %request_id,
-                    function = %target.function_name,
-                    reason = %reason,
-                    "a function URL request was not admitted by the function's resource-based \
-                     policy"
-                );
-                return forbidden(Some(&request_id));
-            }
+        if let Err(reason) = self.admits_the_caller(target, ctx) {
+            ::tracing::info!(
+                request_id = %request_id,
+                function = %target.function_name,
+                reason = %reason,
+                "a function URL request was not admitted by the function's resource-based \
+                 policy"
+            );
+            return forbidden(Some(&request_id), self.admits.is_anonymous());
         }
         // The request's own bytes, read ONCE: the event the function is invoked with carries
         // them, so a body this plane cannot read is a request it cannot turn into an
@@ -906,9 +904,11 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
     /// scheme, so the emulator VERIFIED that credential before this plane ran, and what the
     /// principal it speaks for may do is the union of its own policies and the function's.
     ///
-    /// A URL whose `AuthType` is `AWS_IAM` carries its admission in that same verification
-    /// ([`Admits::SignedRestricted`]), so this gate is asked for the two `NONE` mountings
-    /// ([`Admits::serves_a_public_url`]).
+    /// A URL whose `AuthType` is `AWS_IAM` reaches this gate too: verifying a signature says
+    /// WHO the caller is, never what it may do, so "restrict access to authenticated users
+    /// only" is the authentication half and this decision is the other — which is what makes
+    /// such a URL private until the function's own policy grants the signing principal the
+    /// invocation, the contract an origin access control over a function URL rests on.
     ///
     /// Taken with NO guard of this service's store held: the policy is read under that store's
     /// own lock.
@@ -1273,12 +1273,20 @@ fn refusal_document(body: ::serde_json::Value, error_type: &str) -> RtResponse {
 /// fresh one, because a front door assigns one to every request it answers.
 ///
 /// It is the ONE wording of every AUTHORIZATION refusal this plane takes on the function's
-/// own policy ([`FunctionUrlPlane::admits_the_caller`]). A caller the emulator did not
-/// AUTHENTICATE never reached an authorization decision at all, so it reads the front door's
-/// own shorter refusal instead ([`unauthenticated`]), and a caller whose SIGNATURE is what
-/// did not hold is told that much beside it ([`signature_refused`]).
-pub(super) fn forbidden(request_id: Option<&str>) -> RtResponse {
-    access_denied(request_id, AUTHORIZER_FORBIDDEN_MESSAGE)
+/// own policy ([`FunctionUrlPlane::admits_the_caller`]), in the two sentences AWS words such a
+/// refusal with: a caller the emulator AUTHENTICATED is told WHICH permissions a function URL
+/// request is performed under ([`AUTHENTICATED_FORBIDDEN_MESSAGE`]), because that caller has a
+/// principal a grant can be written for, and a caller nothing authenticated is told the
+/// authorizer's own sentence ([`AUTHORIZER_FORBIDDEN_MESSAGE`]) — `anonymous` says which.
+/// A caller the emulator did not AUTHENTICATE AT ALL never reached an authorization decision,
+/// so it reads the front door's own shorter refusal instead ([`unauthenticated`]), and a caller
+/// whose SIGNATURE is what did not hold is told that much beside it ([`signature_refused`]).
+pub(super) fn forbidden(request_id: Option<&str>, anonymous: bool) -> RtResponse {
+    let sentence = match anonymous {
+        true => AUTHORIZER_FORBIDDEN_MESSAGE,
+        false => AUTHENTICATED_FORBIDDEN_MESSAGE,
+    };
+    access_denied(request_id, sentence)
 }
 
 /// The refusal a caller the emulator did not AUTHENTICATE reads, through the seam that words
@@ -1337,6 +1345,18 @@ const FORBIDDEN_MESSAGE: &str = "Forbidden";
 /// that did not admit it.
 const AUTHORIZER_FORBIDDEN_MESSAGE: &str =
     "Forbidden. For troubleshooting Function URL authorization issues, see: \
+     https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html";
+
+/// The whole sentence the authorizer refuses a caller the emulator AUTHENTICATED with: such a
+/// caller speaks for a principal a grant can be written for, so AWS names the two permissions
+/// a function URL request is performed under — the endpoint's own and the invocation behind it
+/// — beside the same troubleshooting pointer
+/// (<https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html>). Fixed WHOLE: no part of it
+/// is taken from the request, the caller or the policy that did not admit it, so a refusal
+/// names neither the principal that asked nor which of the two grants was missing.
+const AUTHENTICATED_FORBIDDEN_MESSAGE: &str =
+    "Forbidden. Invoking a Function URL requires both the lambda:InvokeFunctionUrl and \
+     lambda:InvokeFunction permissions. For troubleshooting, see: \
      https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html";
 
 /// A status this plane answers with. Every call site passes a constant or a status

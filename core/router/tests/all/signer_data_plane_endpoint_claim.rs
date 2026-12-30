@@ -15,7 +15,6 @@
 //! Why it moved: this crate's one integration-test target links every service crate of the
 //! workspace plus every suite beside this one, and its compiled code has to stay inside the
 //! link budget. A suite whose services are a crate's own dependency closure is read there,
-//! where it costs that binary nothing. What the two endpoints REPORT over the assembled router
-//! is `all/signer_revocation_reaches_the_data_plane_endpoint.rs`'s and
-//! `all/signer_revocation_status_across_services.rs`'s subject; both build that router and stay
-//! here.
+//! where it costs that binary nothing. What the two endpoints REPORT moved to that same
+//! crate for the same reason; what the ASSEMBLED router claims for the one `/revocations`
+//! route is `all/modeled_path_claim_is_one_shared_reader.rs`'s subject and stays here.

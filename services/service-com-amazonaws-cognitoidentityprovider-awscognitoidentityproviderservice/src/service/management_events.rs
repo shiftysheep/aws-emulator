@@ -64,7 +64,7 @@ use smithy_server_runtime::{
 use super::api_usage::Metered;
 use super::due_user_imports::AfterDueUserImports;
 use super::iam_authorization::IamAuthorized;
-use super::region_scope::InTheReachedRegion;
+use super::region_scope::AsTheAddressedPoolStands;
 use super::representable_integers::WithRepresentableIntegers;
 use super::{BehindWebAcl, WithSubmittedValues};
 
@@ -673,9 +673,11 @@ macro_rules! call_kind {
 /// that user by the `sub` the pool holds for it. Outside it are the layers this service
 /// already serves every operation behind, in the same order: [`WithSubmittedValues`], so a
 /// request refused before the handler runs states the collection the caller submitted;
-/// [`InTheReachedRegion`], so a request naming a user pool the Region it reached does not
-/// hold is answered as the absent pool it is there, ahead of everything the operation itself
-/// decides about that pool;
+/// [`AsTheAddressedPoolStands`], so a request naming a user pool the Region it reached does
+/// not hold is answered as the absent pool it is there, and a call that CHANGES a pool with
+/// an outstanding point-in-time recovery is refused while that recovery pauses the pool's
+/// writes — both ahead of everything the operation itself decides about that pool, and both
+/// off the one stored record under one hold of the state lock;
 /// [`WithRepresentableIntegers`], so a body number past what a member's modelled type can
 /// carry is read at that type's limit where the model bounds it nowhere — outside the
 /// collecting layer, so the body that layer reads is the one that rule already decided;
@@ -691,6 +693,10 @@ macro_rules! call_kind {
 /// clock has already placed ([`super::due_user_imports`]);
 /// and, outermost, [`RequestIdReportingOperation::header`], so every response names the
 /// request it answers — which is the id the record carries.
+///
+/// Only the two innermost layers name the operation's own TYPE; everything outside them
+/// takes an operation that is already boxed, so the chain is built by ONE body
+/// ([`behind_the_layers`]) rather than inlined once per row of the table.
 macro_rules! audited {
     (
         $table:expr, $engine:expr,
@@ -698,11 +704,7 @@ macro_rules! audited {
     ) => {{
         $(
             {
-                let for_web_acl = ::std::sync::Arc::clone($engine);
-                let for_due_imports = ::std::sync::Arc::clone($engine);
-                let for_usage = ::std::sync::Arc::clone($engine);
-                let for_iam = ::std::sync::Arc::clone($engine);
-                let for_region = ::std::sync::Arc::clone($engine);
+                let for_layers = ::std::sync::Arc::clone($engine);
                 $table.serve_behind(
                     ReportingTheAddressedUser::new(
                         crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
@@ -710,41 +712,64 @@ macro_rules! audited {
                     ),
                     call_kind!($kind),
                     move |audited, _pre_dispatch| {
-                        RequestIdReportingOperation::header(BehindWebAcl::new(
+                        behind_the_layers(
                             stringify!($operation),
-                            for_web_acl,
-                            ::std::boxed::Box::new(AfterDueUserImports::new(
-                                for_due_imports,
-                                ::std::boxed::Box::new(Metered::new(
-                                    stringify!($operation),
-                                    for_usage,
-                                    ::std::boxed::Box::new(IamAuthorized::new(
-                                        stringify!($operation),
-                                        for_iam,
-                                        call_kind!($kind),
-                                        ::std::boxed::Box::new(WithRepresentableIntegers::new(
-                                            <crate::ops::$module::$operation<Eng> as Operation>::INPUT_SCHEMA,
-                                            ::std::boxed::Box::new(InTheReachedRegion::new(
-                                                stringify!($operation),
-                                                for_region,
-                                                ::std::boxed::Box::new(WithSubmittedValues::new(
-                                                    audited,
-                                                ))
-                                                    as ::std::boxed::Box<dyn ErasedOperation>,
-                                            ))
-                                                as ::std::boxed::Box<dyn ErasedOperation>,
-                                        ))
-                                            as ::std::boxed::Box<dyn ErasedOperation>,
-                                    )) as ::std::boxed::Box<dyn ErasedOperation>,
-                                ))
-                                    as ::std::boxed::Box<dyn ErasedOperation>,
-                            )) as ::std::boxed::Box<dyn ErasedOperation>,
-                        ))
+                            call_kind!($kind),
+                            &for_layers,
+                            <crate::ops::$module::$operation<Eng> as Operation>::INPUT_SCHEMA,
+                            ::std::boxed::Box::new(WithSubmittedValues::new(audited))
+                                as ::std::boxed::Box<dyn ErasedOperation>,
+                        )
                     },
                 );
             }
         )*
     }};
+}
+
+/// One AUDITED operation of this service, already collecting the values a request submitted
+/// and boxed, served behind the rest of the layers this service serves every operation
+/// behind — in the order the macro above states.
+///
+/// This body names no operation TYPE: the audited call arrives as a
+/// `Box<dyn ErasedOperation>`, and every layer out from there takes one, so ONE copy of the
+/// construction serves all of this service's operations instead of one copy inlined per row.
+/// That matters for the SIZE of every binary linking this crate: the workspace's one
+/// integration-test target links every service crate unoptimised, where nothing is inlined
+/// away, and the x86-64 release refuses to link a binary whose code reaches past the limit
+/// the merge gate measures.
+fn behind_the_layers<Eng: Send + Sync + 'static>(
+    name: &'static str,
+    kind: CallKind,
+    engine: &Arc<Eng>,
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    audited: Box<dyn ErasedOperation>,
+) -> RequestIdReportingOperation<BehindWebAcl<Eng>> {
+    RequestIdReportingOperation::header(BehindWebAcl::new(
+        name,
+        Arc::clone(engine),
+        Box::new(AfterDueUserImports::new(
+            Arc::clone(engine),
+            Box::new(Metered::new(
+                name,
+                Arc::clone(engine),
+                Box::new(IamAuthorized::new(
+                    name,
+                    Arc::clone(engine),
+                    kind,
+                    Box::new(WithRepresentableIntegers::new(
+                        input_schema,
+                        Box::new(AsTheAddressedPoolStands::new(
+                            name,
+                            kind,
+                            Arc::clone(engine),
+                            audited,
+                        )) as Box<dyn ErasedOperation>,
+                    )) as Box<dyn ErasedOperation>,
+                )) as Box<dyn ErasedOperation>,
+            )) as Box<dyn ErasedOperation>,
+        )) as Box<dyn ErasedOperation>,
+    ))
 }
 
 /// Every modelled operation of this service, each constructed from the shared engine and

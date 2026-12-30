@@ -186,6 +186,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(CreateDBSecurityGroupError::invalid_parameter_value)?;
         let tags = input.tags.unwrap_or_default();
         crate::state::check_tags(&tags).map_err(CreateDBSecurityGroupError::validation)?;
+        crate::state::check_reserved_tag_namespace(&tags, crate::state::tag_key_origin(ctx))
+            .map_err(CreateDBSecurityGroupError::invalid_parameter_value)?;
 
         // No store means this service was mounted on an engine it has no state in,
         // so it cannot serve the operation at all. Unreachable with the engine the

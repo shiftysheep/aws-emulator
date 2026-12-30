@@ -164,6 +164,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// Whether a refusal about the input member `member_path` states the value the request carried
 /// there.
 ///
+/// THE one seam this crate decides that by, for a refusal the framework rendered
+/// ([`Service::override_refusal`] above) and for one a handler authored about a requirement the
+/// framework cannot express ([`crate::state::missing_member_message`]) alike — so one member,
+/// refused on two routes, is refused in one wording.
+///
 /// The value is withheld for the members whose value is CREDENTIAL material, because an error
 /// body — and every log and trace that body reaches — is no place for one:
 ///
@@ -176,7 +181,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 ///
 /// Every other member keeps the value half the framework writes, so a refusal still says which
 /// value was refused wherever naming it discloses nothing.
-fn withholds_submitted_value(member_path: &str) -> bool {
+pub(crate) fn withholds_submitted_value(member_path: &str) -> bool {
     // A path names the member inside the structures that hold it, so the member itself is its
     // last step.
     let member = member_path.rsplit('.').next().unwrap_or(member_path);

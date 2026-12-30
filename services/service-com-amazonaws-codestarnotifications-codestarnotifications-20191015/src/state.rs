@@ -41,7 +41,11 @@
 //! the request's values: [`MAX_RULES_PER_REGION`] and [`MAX_RULES_TOTAL`], the rule-name
 //! uniqueness the account keeps ([`RULE_NAME_ALREADY_IN_USE`]) and the idempotency ledger's
 //! own ceiling ([`MAX_IDEMPOTENCY_TOKENS`]) are all decided against stored state, so a
-//! handler applies them where it reads that state and not with the rules above.
+//! handler applies them where it reads that state and not with the rules above. So is
+//! whether a `ClientRequestToken` the ledger already holds was replayed with a changed
+//! parameter, which is why that refusal is declared beside the ledger too
+//! ([`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::replayed_request`],
+//! [`token_reused_with_different_parameters`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
@@ -53,12 +57,27 @@ use std::time::SystemTime;
 mod rule_arn;
 pub use rule_arn::*;
 
+/// The ONE dispatch the suites below drive this service through: the service mounted behind
+/// the router that serves it, and the request each of them sends it, so no suite of this
+/// module builds a front door of its own.
+#[cfg(test)]
+mod service_dispatch;
+
 /// How a submitted `Target` becomes a stored target, driven through this service's own
 /// dispatch: the suite that holds every path which stores a target — the single-target path
 /// and the two list paths — to the ONE normalization below ([`rule_target_from`]) and so to
 /// the one text the incomplete-target class is declared with ([`incomplete_target`]).
 #[cfg(test)]
 mod target_normalization;
+
+/// How a replayed `ClientRequestToken` is judged, driven through this service's own
+/// dispatch: the suite that holds every path which keeps an idempotency ledger — the
+/// resource-creating path and the single-target subscribing path — to the ONE condition
+/// below ([`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::replayed_request`])
+/// and so to the one text the changed-parameter class is declared with
+/// ([`token_reused_with_different_parameters`]).
+#[cfg(test)]
+mod idempotent_replay;
 
 /// Per-service state for com-amazonaws-codestarnotifications-codestarnotifications-20191015. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
@@ -213,6 +232,24 @@ pub struct IdempotentRequest {
     /// [`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::remove_rule`]
     /// forgets instead.
     pub subscribed_target: Option<RuleTarget>,
+}
+
+/// How this service states that a `ClientRequestToken` was replayed with a parameter the
+/// token did not buy — the condition
+/// [`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::replayed_request`]
+/// refuses: ONE text for the class, beside the ledger it is decided against, so every
+/// operation of this service that holds an idempotency ledger words that refusal the same
+/// way and none of them renders a sentence of its own that could drift from it.
+///
+/// The token is the one variable part and comes from the request: it is what tells a caller
+/// WHICH of its tokens was reused, `ClientRequestToken` is not `@sensitive`, and the model
+/// bounds its length and its characters already
+/// (`smithy_query(query="shape",shape="ClientRequestToken")`), so nothing ahead of this has
+/// to hold it to the ceiling an unbounded submitted value is quoted under. Nothing STORED is
+/// named: a replay that changed a parameter bought nothing, so it reports nothing of what the
+/// first call wrote.
+pub fn token_reused_with_different_parameters(token: &str) -> String {
+    format!("ClientRequestToken {token} was already used with different parameters")
 }
 
 /// The most notification rules this account holds in ONE region. The model declares
@@ -482,6 +519,39 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
     ) -> Option<&IdempotentRequest> {
         self.idempotency
             .get(&idempotency_key(region, operation, token))
+    }
+
+    /// What a replay of this `(region, operation, token)` triple may answer with, for a
+    /// request whose parameters hash to `fingerprint`: the record the token already bought
+    /// when the request restates the parameters it bought it with, `Ok(None)` when the
+    /// ledger holds no such token — including a request that carries no token at all, which
+    /// buys no memory and replays nothing — and `Err` carrying
+    /// [`token_reused_with_different_parameters`]'s text when the request changed a
+    /// parameter.
+    ///
+    /// ONE condition and ONE text for every operation of this crate that keeps an
+    /// idempotency ledger, exactly as [`page_start`] is the one decode behind every
+    /// paginated one: the error enums are per-operation generated types, so the handler
+    /// supplies the constructor for the class this refusal belongs to
+    /// (`ValidationException`, "One or more parameter values are not valid" — the request
+    /// carried a parameter value the token does not stand for), and no path re-derives when a
+    /// replay is refused or what it is refused with.
+    pub fn replayed_request(
+        &self,
+        region: &str,
+        operation: &str,
+        token: Option<&str>,
+        fingerprint: &str,
+    ) -> Result<Option<&IdempotentRequest>, String> {
+        let Some(token) = token else {
+            return Ok(None);
+        };
+        match self.idempotent_request(region, operation, token) {
+            Some(previous) if previous.fingerprint != fingerprint => {
+                Err(token_reused_with_different_parameters(token))
+            }
+            previous => Ok(previous),
+        }
     }
 
     /// Record what this `(region, operation, token)` triple served, forgetting the oldest

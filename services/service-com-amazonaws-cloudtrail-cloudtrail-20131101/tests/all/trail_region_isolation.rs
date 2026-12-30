@@ -12,14 +12,17 @@
 //! for it, `state::TRAIL_NOT_FOUND_STATUS`), with the subject that operation states for a
 //! trail it cannot find.
 //!
-//! A WRITE adds the home-Region rule on top: every operation that changes a trail "must be
-//! called from the Region in which the trail was created", so where the called Region DOES
-//! hold the trail without owning it — the shadow copy a MULTI-Region trail has in every
-//! other Region, which the reads answer from too — a write is refused with the Region the
-//! caller has to call again in (`tests/all/home_region_refusal_wording.rs` pins that
-//! wording). A single-Region trail reaches no other Region at all, so from there a write is
-//! refused as the unknown trail the reads report. The two refusals are asserted side by
-//! side here so a client branching on `TrailNotFoundException` can rely on the difference.
+//! A WRITE resolves its identifier differently: every operation that changes a trail "must
+//! be called from the Region in which the trail was created", so wherever the identifier
+//! RESOLVES to a trail of this account that another Region homes, the write is refused with
+//! the Region the caller has to call again in (`tests/all/home_region_refusal_wording.rs`
+//! pins that wording). A trail's own ARN pins that trail's Region, so it resolves the trail
+//! wherever the call is made and a write addressed with it from away carries that refusal,
+//! for a single-Region trail as much as for a multi-Region one. A BARE name carries no
+//! Region, so from another Region it resolves only the shadow copy a MULTI-Region trail has
+//! there; for a single-Region trail it resolves nothing, and the write is refused as the
+//! unknown trail the reads report. The two refusals are asserted side by side here so a
+//! client branching on `TrailNotFoundException` can rely on the difference.
 //!
 //! The rows span what the rule generalises over: the OPERATION (every one that takes a
 //! trail identifier, reads and writes alike), the FORM the identifier is written in (a
@@ -55,9 +58,9 @@ enum Subject {
 }
 
 /// Whether an operation only REPORTS the trail or CHANGES it, which is what decides
-/// whether the shadow copy of a multi-Region trail answers it from another Region or is
-/// refused with the trail's home Region. A trail the called Region does not hold at all is
-/// `TrailNotFoundException` either way.
+/// whether a call made outside the trail's home Region is refused as a trail that does not
+/// exist or with the Region it has to be made in: only a write carries the home-Region
+/// rule, and only where its identifier resolves the trail at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Read,
@@ -189,9 +192,10 @@ fn home_region_message(called_region: &str, home_region: &str) -> String {
     )
 }
 
-/// A single-Region trail answers every trail call made from another Region — the reads and
-/// the writes alike — as a trail that does not exist, by bare name and by its own ARN, and
-/// still answers both in its home Region.
+/// A single-Region trail answers every trail call made from another Region as a trail that
+/// does not exist, by bare name and — for the reads — by its own ARN; a write addressed by
+/// that ARN is refused with the trail's home Region instead, since the ARN resolves the
+/// trail it names. Both leave the trail answering in its home Region.
 #[tokio::test]
 async fn a_single_region_trail_is_unknown_outside_its_home_region() {
     // (the Region the trail is homed in, the Region the calls are made from)
@@ -206,28 +210,39 @@ async fn a_single_region_trail_is_unknown_outside_its_home_region() {
         let name = format!("region-bound-{pair}");
         let arn = create_trail(&emulator, home_region, &name, false).await;
 
-        // (the form, the identifier as the request writes it, the ARN a refusal that
-        // names one states — the ARN in the Region the identifier addressed)
-        let forms: [(&str, String, String); 2] = [
+        // (the form, whether it is the trail's own ARN, the identifier as the request
+        // writes it, the ARN a refusal that names one states — the ARN in the Region the
+        // identifier addressed)
+        let forms: [(&str, bool, String, String); 2] = [
             (
                 "a bare name",
+                false,
                 name.clone(),
                 trail_arn(away_region, &name),
             ),
-            ("the home-Region ARN", arn.clone(), arn.clone()),
+            ("the home-Region ARN", true, arn.clone(), arn.clone()),
         ];
 
-        for (form, identifier, addressed_arn) in forms {
-            for (operation, subject, _kind, body) in TRAIL_OPERATIONS {
+        for (form, by_arn, identifier, addressed_arn) in forms {
+            for (operation, subject, kind, body) in TRAIL_OPERATIONS {
                 let case =
                     format!("{operation} by {form} from {away_region}, trail homed in {home_region}");
                 let reply = emulator
                     .call_in(operation, away_region, &body(&identifier))
                     .await;
-                reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
-                let expected = match subject {
-                    Subject::Name => unknown_trail(&name),
-                    Subject::Arn => unknown_trail(&addressed_arn),
+                // The trail's own ARN resolves the trail it names from every Region, so a
+                // WRITE addressed with it is refused with the Region it has to be made in;
+                // every other call here resolves no trail of this Region and is refused as
+                // a trail that does not exist.
+                let expected = if by_arn && *kind == Kind::Write {
+                    reply.expect_error(&case, 400, "InvalidHomeRegionException");
+                    home_region_message(away_region, home_region)
+                } else {
+                    reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
+                    match subject {
+                        Subject::Name => unknown_trail(&name),
+                        Subject::Arn => unknown_trail(&addressed_arn),
+                    }
                 };
                 assert_eq!(
                     reply.message(),
@@ -269,22 +284,29 @@ async fn a_single_region_trail_is_unknown_outside_its_home_region() {
             .await
             .expect_ok(&format!("StartLogging in {home_region}"));
 
-        // `DeleteTrail` is a call like the others: the away Region knows no such trail,
-        // and the home Region serves it — after which the trail is gone there too.
-        for (form, identifier, addressed_arn) in [
+        // `DeleteTrail` is a call like the other writes: the away Region knows no trail of
+        // that bare name, and the trail's own ARN names one it may not drive from there —
+        // while the home Region serves it, after which the trail is gone there too.
+        for (form, by_arn, identifier, addressed_arn) in [
             (
                 "a bare name",
+                false,
                 name.clone(),
                 trail_arn(away_region, &name),
             ),
-            ("the home-Region ARN", arn.clone(), arn.clone()),
+            ("the home-Region ARN", true, arn.clone(), arn.clone()),
         ] {
             let case = format!("DeleteTrail by {form} from {away_region}");
             let reply = emulator
                 .call_in("DeleteTrail", away_region, &json!({ "Name": identifier }))
                 .await;
-            reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
-            let expected = unknown_trail(&addressed_arn);
+            let expected = if by_arn {
+                reply.expect_error(&case, 400, "InvalidHomeRegionException");
+                home_region_message(away_region, home_region)
+            } else {
+                reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
+                unknown_trail(&addressed_arn)
+            };
             assert_eq!(
                 reply.message(),
                 expected,

@@ -4,8 +4,9 @@
 //!
 //! This is the ONLY file to touch for this operation.
 //!
-//! Lists the databases actually stored in one Data Catalog, in folded-name order, and
-//! serves each of them through the SAME projection the single-database read serves
+//! Lists the databases actually stored in one Data Catalog, in folded-name order, and —
+//! unless the request PROJECTS its elements with `AttributesToGet` (below) — serves each of
+//! them through the SAME projection the single-database read serves
 //! ([`crate::state::DatabaseEntry::to_database`]), so a client that works from a listing
 //! is never less informed than one that re-reads each database: a member a create left
 //! unset stays absent on the listed element too, and one it set round-trips.
@@ -44,9 +45,12 @@
 //! [`crate::service::ATTRIBUTE_NOT_VALID_TO_GET`]), so a value outside what the model
 //! admits for either earns the catalog's own `InvalidInputException` and its own sentence.
 //!
-//! `AttributesToGet` names which attributes of the database DEFINITION come back, so the
-//! identity the catalog itself wrote onto the database travels with every entry whatever
-//! the projection ([`crate::state::database_identity`]).
+//! `AttributesToGet` names which attributes of the database come back, and a PROJECTED entry
+//! is answered for exactly those: beside them it carries the catalog the database belongs to
+//! and an empty `CreateTableDefaultPermissions`, and neither the grants the database carries
+//! nor the identity members the catalog writes onto the database a single read answers with
+//! ([`crate::state::projected_database`]). An UNPROJECTED entry is the whole database, served
+//! exactly as its own read serves it.
 //!
 //! ## Shape of an operation
 //!
@@ -156,20 +160,22 @@ enum Projection {
 impl Projection {
     /// Narrow a rebuilt `Database` to the members this projection asked for.
     ///
-    /// `AttributesToGet` selects which attributes of the database DEFINITION to return;
-    /// the identity the catalog itself wrote onto the database travels with every entry
-    /// whatever the projection ([`crate::state::database_identity`]).
+    /// `AttributesToGet` selects which attributes of the database to return, and what comes
+    /// back beside them is what the catalog answers about an entry it is projecting: the
+    /// catalog the database belongs to and an empty `CreateTableDefaultPermissions`
+    /// ([`crate::state::projected_database`], which states why a projected entry carries
+    /// neither the stored grants nor the catalog's own identity members).
     fn apply(self, database: Database) -> Database {
         match self {
             Self::Full => database,
             Self::Name => Database {
                 name: database.name.clone(),
-                ..crate::state::database_identity(&database)
+                ..crate::state::projected_database(&database)
             },
             Self::NameAndTargetDatabase => Database {
                 name: database.name.clone(),
                 target_database: database.target_database.clone(),
-                ..crate::state::database_identity(&database)
+                ..crate::state::projected_database(&database)
             },
         }
     }
@@ -540,11 +546,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let end = start.saturating_add(page_size).min(matching.len());
 
             let page = &matching[start..end];
-            // The listing serves the single-database read's projection of each element,
-            // identity members included
-            // ([`crate::state::DatabaseEntry::to_listed_database`]) — so only
-            // `AttributesToGet` narrows an element further, and then to exactly the members it
-            // named.
+            // An UNPROJECTED listing serves the single-database read's projection of each
+            // element, identity members included
+            // ([`crate::state::DatabaseEntry::to_listed_database`]); `AttributesToGet`
+            // answers a narrowed entry instead, for exactly the attributes it named
+            // ([`Projection::apply`]).
             let database_list: Vec<Database> = page
                 .iter()
                 .map(|database| projection.apply(database.to_listed_database()))

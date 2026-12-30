@@ -66,8 +66,8 @@ pub fn reported_tags(tags: &BTreeMap<String, String>) -> Option<HashMap<String, 
 /// resolve an ARN through this, so they cannot disagree about which record a tag belongs
 /// to. Each variant names a record that keeps a tag set of its own — the one the
 /// resource's own read reports it from. An ARN of any other API Portal resource names no
-/// record this store holds, because every operation that would mint one is still
-/// scaffolded.
+/// record this store holds, because the operations that would mint those resources are
+/// still scaffolded.
 enum TaggedResource<'a> {
     /// A product, by `productId`.
     Product(&'a str),
@@ -76,6 +76,11 @@ enum TaggedResource<'a> {
     Portal(&'a str),
     /// One page of a product, by `(productId, productPageId)`.
     ProductPage(&'a str, &'a str),
+    /// One API page of a product, by `(productId, productApiPageId)`: the other page
+    /// resource a product publishes — `CreateProductApiPage` supplies its tags and
+    /// `GetProductApiPage` reports them, so the API page record keeps a tag set of its
+    /// own.
+    ProductApiPage(&'a str, &'a str),
     /// The sharing policy a product carries, by the `productId` that owns it: the policy
     /// is a tag-carrying sub-resource in its own right — `PutProductSharingPolicy`
     /// supplies its tags and `GetProductSharingPolicy` reports them — addressed by the
@@ -95,6 +100,9 @@ fn tagged_resource(resource_arn: &str) -> Option<TaggedResource<'_>> {
     if let Some((product_id, page_id)) = super::parse_product_page_arn(resource_arn) {
         return Some(TaggedResource::ProductPage(product_id, page_id));
     }
+    if let Some((product_id, page_id)) = super::parse_product_api_page_arn(resource_arn) {
+        return Some(TaggedResource::ProductApiPage(product_id, page_id));
+    }
     super::parse_sharing_policy_arn(resource_arn).map(TaggedResource::SharingPolicy)
 }
 
@@ -112,6 +120,9 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
             TaggedResource::Portal(portal_id) => Some(&self.portals.get(portal_id)?.tags),
             TaggedResource::ProductPage(product_id, page_id) => {
                 Some(&self.products.get(product_id)?.pages.get(page_id)?.tags)
+            }
+            TaggedResource::ProductApiPage(product_id, page_id) => {
+                Some(&self.products.get(product_id)?.api_pages.get(page_id)?.tags)
             }
             TaggedResource::SharingPolicy(product_id) => Some(
                 &self
@@ -141,6 +152,14 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
                     .products
                     .get_mut(product_id)?
                     .pages
+                    .get_mut(page_id)?
+                    .tags,
+            ),
+            TaggedResource::ProductApiPage(product_id, page_id) => Some(
+                &mut self
+                    .products
+                    .get_mut(product_id)?
+                    .api_pages
                     .get_mut(page_id)?
                     .tags,
             ),
@@ -262,7 +281,7 @@ mod tests {
                 None,
             ),
             (
-                "a product API page, a resource kind this store holds none of",
+                "an API page of that product the store does not hold",
                 product_api_page_arn(REGION, PRODUCT_ID, "ap00000001"),
                 None,
             ),

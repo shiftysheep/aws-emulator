@@ -23,9 +23,7 @@
 //!   (`crate::state::INVALID_MODEL_IDENTIFIER_MESSAGE`).
 //!
 //! Neither sentence quotes the caller's value except where the resource it reports absent
-//! IS that ARN, or where the surface states WHICH of the several model-identifying members a
-//! request carries it could not read, as an evaluation's configuration does
-//! ([`evaluation_invalid_model_identifier`]); and none of them is emulator prose about the
+//! IS that ARN; and none of them is emulator prose about the
 //! account or the region.
 //!
 //! `CreateModelCustomizationJob` adds one reading in front of its own resolution: a
@@ -62,15 +60,6 @@ use crate::support::{emulator, foundation_model_arn, label, Reply, ACCOUNT, REGI
 /// operation addresses — written out here rather than read off the crate, so this suite pins
 /// the wording a client branches on.
 const INVALID_MODEL_IDENTIFIER: &str = "The provided model identifier is invalid.";
-
-/// The sentence the EVALUATION surface states for the same class: the same text with the
-/// offending value NAMED in it, because an evaluation's configuration carries several
-/// model-identifying members at once and the refusal has to say which of them the service
-/// could not read. A function here so the rows that are about that surface say which sentence
-/// they mean.
-fn evaluation_invalid_model_identifier(identifier: &str) -> String {
-    format!("The provided model identifier {identifier} is invalid.")
-}
 
 /// The not-found sentence of a `custom-model`.
 const CUSTOM_MODEL_NOT_FOUND: &str = "Custom model not found.";
@@ -365,7 +354,7 @@ fn cases() -> Vec<Case> {
             identifier: "acme.not-a-model-v1".to_string(),
             status: 400,
             code: "ValidationException",
-            message: evaluation_invalid_model_identifier("acme.not-a-model-v1"),
+            message: INVALID_MODEL_IDENTIFIER.to_string(),
         },
         Case {
             case: "CreateEvaluationJob by a foundation-model ARN no row carries",
@@ -390,7 +379,7 @@ fn cases() -> Vec<Case> {
             identifier: retired.to_string(),
             status: 400,
             code: "ValidationException",
-            message: evaluation_invalid_model_identifier(retired),
+            message: INVALID_MODEL_IDENTIFIER.to_string(),
         },
         Case {
             case: "CreateModelInvocationJob by a base model offered no longer",
@@ -514,9 +503,9 @@ async fn an_unreadable_identifier_is_refused_by_one_fixed_sentence_on_every_surf
 }
 
 /// RULE: the sentence an EVALUATION states for a `modelIdentifier` it cannot read as a model is
-/// ONE template with the offending value filled into it — every spelling the member admits that
-/// resolves to no model earns the same sentence over its own value, so the fixed text never
-/// varies and the variable part is always the value the configuration carried.
+/// the FIXED one every model-identifying member of this service states for that class — every
+/// spelling the member admits that resolves to no model earns the same sentence, which quotes
+/// neither the member nor the value the configuration carried.
 ///
 /// The rows differ along the spelling the inference configuration carried: a bare id of a
 /// provider namespace nothing publishes, a bare id of a model the catalogue once offered and
@@ -547,7 +536,7 @@ async fn an_evaluation_words_an_unreadable_identifier_the_same_way_whatever_it_s
             reply.status, reply.body
         );
         let message = message(&reply);
-        let expected = evaluation_invalid_model_identifier(identifier);
+        let expected = INVALID_MODEL_IDENTIFIER;
         assert_eq!(
             message, expected,
             "case {identifier:?}: expected {expected:?}, got {message:?}"

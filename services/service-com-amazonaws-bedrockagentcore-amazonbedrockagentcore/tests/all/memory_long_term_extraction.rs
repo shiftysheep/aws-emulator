@@ -874,3 +874,101 @@ async fn a_derived_record_carries_the_statements_the_conversation_made() {
         }
     }
 }
+
+/// RULE: a json payload item SUBMITTED for ingestion is content long-term extraction reads —
+/// `MemoryJsonData` is "non-conversational, JSON-formatted content … JSON payloads are
+/// extracted into long-term memory" (source: smithy_query query="shape"
+/// shape="MemoryJsonData") — so a submission carrying json derives a record holding that
+/// document's own text, whether or not a conversational turn came with it.
+///
+/// The rows span what the rule generalises over: which KIND of item the submission carries
+/// (json alone, json beside a turn, a turn alone), and which shape the document has (a string,
+/// an object, a list), since a document is extracted as the text it is written in.
+#[tokio::test]
+async fn submitted_json_content_is_extracted_into_a_long_term_record() {
+    let (router, engine) = emulator();
+    let (memory, _) = create_memory(
+        &router,
+        "ingested_json_extraction",
+        fixture_strategies(),
+        fixture_namespace_keys(),
+    )
+    .await;
+    settle_memories(&engine);
+
+    // (case, the session, the payload the submission carries, the content its namespace
+    // reports)
+    let rows: [(&str, &str, Value, &str); 5] = [
+        (
+            "a json object alone",
+            "json-object",
+            json!([{"json": {"content": {"clicked": "seat-map"}}}]),
+            r#"{"clicked":"seat-map"}"#,
+        ),
+        (
+            "a json string alone",
+            "json-string",
+            json!([{"json": {"content": "checked in"}}]),
+            r#""checked in""#,
+        ),
+        (
+            "a json list alone",
+            "json-list",
+            json!([{"json": {"content": ["seat-map", "checkout"]}}]),
+            r#"["seat-map","checkout"]"#,
+        ),
+        (
+            "a turn and a json item together",
+            "json-and-turn",
+            json!([
+                {"conversational": {"content": {"text": "I prefer window seats"}, "role": "USER"}},
+                {"json": {"content": {"clicked": "seat-map"}}}
+            ]),
+            "I prefer window seats\n{\"clicked\":\"seat-map\"}",
+        ),
+        (
+            "a turn alone, which carries no json at all",
+            "turn-only",
+            json!([
+                {"conversational": {"content": {"text": "I prefer window seats"}, "role": "USER"}}
+            ]),
+            "I prefer window seats",
+        ),
+    ];
+
+    for (case, session, payload, _) in &rows {
+        let (status, answered) = send(
+            &router,
+            "POST",
+            &format!("/memories/{}/ingest", label(&memory)),
+            Some(json!({
+                "actorId": ACTOR,
+                "sessionId": session,
+                "contentTimestamp": 1_700_000_000,
+                "source": {"inline": {"payload": payload}},
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202 from IngestData, got {status} with {answered:?}"
+        );
+    }
+    make_extraction_due(&engine);
+
+    for (case, session, _, expected) in rows {
+        let namespace = format!("/simparity/{ACTOR}/{session}/");
+        let reported = list_records(&router, &memory, json!({"namespace": namespace})).await;
+        assert_eq!(
+            reported.len(),
+            1,
+            "case {case:?}: expected one derived record under {namespace}, got {reported:?}"
+        );
+        assert_eq!(
+            content_text(&reported[0]),
+            expected,
+            "case {case:?}: expected the content the submission carried, got {:?}",
+            content_text(&reported[0])
+        );
+    }
+}

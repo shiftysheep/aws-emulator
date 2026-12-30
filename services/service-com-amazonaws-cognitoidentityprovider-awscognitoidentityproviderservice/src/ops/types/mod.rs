@@ -144,6 +144,7 @@ pub mod local_additions;
 pub mod oauth_grant_wire;
 pub mod resend_confirmation_code_types;
 pub mod respond_to_auth_challenge_types;
+pub mod restoration_description_wire;
 pub mod revoke_token_types;
 pub mod revoke_user_session_types;
 pub mod set_log_delivery_configuration_types;
@@ -440,6 +441,8 @@ pub use oauth_grant_wire::*;
 pub use resend_confirmation_code_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use respond_to_auth_challenge_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use restoration_description_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use revoke_token_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

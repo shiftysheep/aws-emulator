@@ -34,6 +34,7 @@ pub struct MetricSearchCriteria {
     pub and_conditions: Option<Vec<MetricSearchCriteria>>,
     pub string_condition: Option<StringCondition>,
     pub boolean_condition: Option<BooleanCondition>,
+    pub date_time_condition: Option<DateTimeCondition>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#SearchMetricsResponse")]

@@ -13,12 +13,11 @@
 //! constraint, and the BOUND it broke.
 //! It states nothing the emulator computed
 //! about the request: not the element count, not a byte total, not the operation
-//! that refused it. What it DOES state of the collection follows the member and the end of
-//! the bound: past the MAXIMUM the two TRANSACTIONAL action lists are quoted back as the
-//! object rendering this service states a refused structure value in, as is the batched
-//! WRITE's own request map where the refusal is about that map's KEYS, while the batched
-//! read's key list, the batched write's own cap and every EMPTY collection state the member
-//! and the bound alone.
+//! that refused it. What it DOES state of the collection follows the member: the batched
+//! WRITE's own request map is quoted back as the object rendering this service states a
+//! refused structure value in where the refusal is about that map's KEYS, while the two
+//! TRANSACTIONAL action lists, the batched read's key list, the batched write's own cap and
+//! every EMPTY collection state the member and the bound alone.
 //! At the bound the request is
 //! not refused as a constraint violation at all.
 //!
@@ -53,11 +52,6 @@ use serde_json::{json, Value};
 
 use crate::emulator::{call, emulator, error_code, message};
 use crate::table_items::create_active_table;
-// The object rendering one transactional action is quoted in, and the ceiling a quoted
-// collection is held to, are the sibling suite's to state, over the shapes those actions come
-// in ([`crate::transact_items_cap_refusal`]), so this suite borrows them rather than keeping a
-// second copy that could drift.
-use crate::transact_items_cap_refusal::quoted_actions;
 
 /// The table every row addresses: one hash key, so a `Key` is one attribute.
 const TABLE: &str = "Music";
@@ -78,14 +72,6 @@ fn report(path: &str, requirement: &str) -> String {
     format!(
         "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
          {requirement}"
-    )
-}
-
-/// The same message for a member whose refusal QUOTES the collection the request carried.
-fn quoting_report(path: &str, quoted: &str, requirement: &str) -> String {
-    format!(
-        "1 validation error detected: Value '{quoted}' at '{path}' failed to satisfy \
-         constraint: {requirement}"
     )
 }
 
@@ -169,21 +155,13 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             "a transactional read one past the 100-action cap",
             "TransactGetItems",
             json!({"TransactItems": transact_gets(101)}),
-            quoting_report(
-                "transactItems",
-                &quoted_actions(&transact_gets(101)),
-                &at_most(100),
-            ),
+            report("TransactItems", &at_most(100)),
         ),
         (
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": transact_puts(101)}),
-            quoting_report(
-                "transactItems",
-                &quoted_actions(&transact_puts(101)),
-                &at_most(100),
-            ),
+            report("TransactItems", &at_most(100)),
         ),
         (
             "an empty transactional read, one below the same member's minimum",

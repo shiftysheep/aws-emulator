@@ -188,6 +188,10 @@ fn row_lock_wait_event(wire: EngineWire) -> WaitEvent {
             "synch/cond/mysys/my_thread_var::suspend".to_string(),
             "synch".to_string(),
         ),
+        // SQL Server publishes its waits as WAIT TYPES, grouped into categories: a session
+        // waiting for a row another transaction holds exclusively waits on `LCK_M_X`, whose
+        // category is `Lock`.
+        EngineWire::Tds => ("LCK_M_X".to_string(), "Lock".to_string()),
     };
     WaitEvent { name, event_type }
 }
@@ -216,7 +220,10 @@ fn timed_sleep_wait_event(wire: EngineWire) -> Option<WaitEvent> {
             ),
             event_type: super::pg_server::TIMED_WAIT_EVENT_TYPE.to_string(),
         }),
-        EngineWire::MySql => None,
+        // `None` on the SQL Server wire for the same reason: the engine's own timed wait is
+        // served outside the engine and that server publishes no wait type of this kind for
+        // it.
+        EngineWire::MySql | EngineWire::Tds => None,
     }
 }
 

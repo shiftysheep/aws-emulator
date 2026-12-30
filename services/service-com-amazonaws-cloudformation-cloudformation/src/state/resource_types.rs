@@ -1047,6 +1047,14 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // Amazon EKS
     "AWS::EKS::AccessEntry",
     "AWS::EKS::Addon",
+    // The managed CAPABILITY a cluster runs one piece of Amazon EKS-managed software as
+    // ("Capabilities provide fully managed capabilities to build and scale with Kubernetes…
+    // Amazon EKS provisions and manages the infrastructure required to run the capability
+    // outside of your cluster", `CreateCapability`), and the cluster CERTIFICATE AUTHORITY a
+    // template appends as the successor signer of its control plane
+    // ([`super::provisioner::eks_capabilities`] provisions both).
+    "AWS::EKS::Capability",
+    "AWS::EKS::CertificateAuthority",
     "AWS::EKS::Cluster",
     "AWS::EKS::FargateProfile",
     "AWS::EKS::IdentityProviderConfig",
@@ -1231,6 +1239,15 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     IMAGEBUILDER_DISTRIBUTION_CONFIGURATION,
     IMAGEBUILDER_IMAGE_PIPELINE,
     IMAGEBUILDER_INFRASTRUCTURE_CONFIGURATION,
+    // IAM Identity Center's IDENTITY STORE. The GROUP and the MEMBERSHIP that puts a member in
+    // one are both created in the owning service
+    // (`super::provisioning::identitystore_resources`), whose `CreateGroup` and
+    // `CreateGroupMembership` mint the identifier each resource is addressed by. The
+    // namespace's other published type (the identity store's USER) has no entry yet — a
+    // catalogued type with no provisioner deploys as declared-only, which would report a stack
+    // resource nothing created.
+    crate::state::provisioning::identitystore_resources::IDENTITYSTORE_GROUP,
+    crate::state::provisioning::identitystore_resources::IDENTITYSTORE_GROUP_MEMBERSHIP,
     // AWS IoT
     "AWS::IoT::Authorizer",
     "AWS::IoT::Certificate",
@@ -1317,6 +1334,7 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Lambda::LayerVersion",
     "AWS::Lambda::LayerVersionPermission",
     "AWS::Lambda::Permission",
+    "AWS::Lambda::ResourcePolicy",
     "AWS::Lambda::Url",
     "AWS::Lambda::Version",
     // Amazon Lex

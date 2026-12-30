@@ -863,8 +863,23 @@ pub struct DataIntegrationEventRecord {
     /// must report unchanged. Keeping the modelled value means no instant the model admits
     /// can be lost between the send and the reads.
     pub event_timestamp: ::aws_smithy_types::DateTime,
-    /// Set only for the event type that targets a data-lake dataset directly; the model
-    /// makes the member optional for exactly that reason.
+    /// The dataset load this event drove, kept for EVERY accepted event because every
+    /// accepted event is loaded somewhere: one of the type that names its own target
+    /// ([`DATA_INTEGRATION_EVENT_TYPE_DATASET`]) keeps the dataset its request named and the
+    /// operation that request asked, and one of any other type keeps the load into the data
+    /// entity the service keeps for that type, which names no dataset and which the instance
+    /// came with
+    /// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::entity_event_dataset_load`],
+    /// whose own documentation names the recorded read that pins it).
+    ///
+    /// The load is read ONCE, by the send that drove it, and held here, so what a read
+    /// reports is the load as it was performed rather than what a later call did to the
+    /// instance's data lake.
+    ///
+    /// It is an `Option` because the model leaves the member optional, and the absent value
+    /// is for an event this service keeps no destination at all for — no modelled
+    /// `DataIntegrationEventType` is such a type, so a read reports no load only where there
+    /// genuinely was none, never an invented one.
     pub dataset_target_details: Option<DataIntegrationEventDatasetTargetDetails>,
 }
 
@@ -3245,6 +3260,153 @@ mod tests {
                 read, None,
                 "case {case:?}: expected {other_account} to name nothing, got {read:?}"
             );
+        }
+    }
+
+    /// RULE: every accepted data-integration event is loaded somewhere, so the record of one
+    /// keeps the load it drove whatever its event type — the one type that names its own
+    /// target keeps the dataset its request named, and every other type keeps the load into
+    /// the data entity the service keeps for that type, which names no dataset — and the
+    /// projection onto the modelled shape reports exactly the stored load.
+    ///
+    /// Rows: every value of the modelled `DataIntegrationEventType`
+    /// (`crate::ops::types::DATA_INTEGRATION_EVENT_TYPE_VALUES`, the enum's own value list),
+    /// each against an instance whose data lake this store holds and one it does not — the
+    /// two states the destination of an entity event's load can be in.
+    #[test]
+    fn an_event_record_keeps_the_load_of_every_modelled_event_type() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut store = ComAmazonawsSupplychainGalaxypublicapigatewayState::default();
+        store.instances.insert(
+            INSTANCE.to_string(),
+            InstanceRecord::new(INSTANCE.to_string(), REGION.to_string(), now, 1),
+        );
+        store.seed_predefined_namespaces(INSTANCE, now);
+        // An `instanceId` of the modelled form this store holds no instance, and so no data
+        // lake, for: nothing for an entity event's load to write.
+        let no_lake = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+
+        for event_type in crate::ops::types::DATA_INTEGRATION_EVENT_TYPE_VALUES.iter().copied() {
+            let names_own_target = event_type == DATA_INTEGRATION_EVENT_TYPE_DATASET;
+
+            // The load the SEND records for this type: the one that names its own target
+            // carries the dataset the request named, every other the destination the service
+            // keeps for it.
+            let target = dataset_arn(REGION, INSTANCE, "default", "orders");
+            let recorded = if names_own_target {
+                Some(DataIntegrationEventDatasetTargetDetails {
+                    dataset_identifier: Some(target.clone()),
+                    operation_type: DATASET_LOAD_OPERATION_TYPE_UPSERT.to_string(),
+                    dataset_load_execution: DataIntegrationEventDatasetLoadExecutionDetails {
+                        status: DATASET_LOAD_STATUS_SUCCEEDED.to_string(),
+                        message: None,
+                    },
+                })
+            } else {
+                store.entity_event_dataset_load(INSTANCE, event_type)
+            };
+            let case = format!("{event_type} against an instance with a data lake");
+            let details = recorded.clone().unwrap_or_else(|| {
+                panic!("case {case:?}: the record must keep the load the send drove")
+            });
+            assert_eq!(
+                details.dataset_identifier.as_deref(),
+                names_own_target.then_some(target.as_str()),
+                "case {case:?}: only a load into a dataset a client addressed names one, got \
+                 {:?}",
+                details.dataset_identifier
+            );
+            assert_eq!(
+                details.operation_type,
+                if names_own_target {
+                    DATASET_LOAD_OPERATION_TYPE_UPSERT
+                } else {
+                    DATASET_LOAD_OPERATION_TYPE_APPEND
+                },
+                "case {case:?}: expected the operation this load performs, got {:?}",
+                details.operation_type
+            );
+            assert_eq!(
+                (
+                    details.dataset_load_execution.status.as_str(),
+                    details.dataset_load_execution.message.as_deref(),
+                ),
+                (DATASET_LOAD_STATUS_SUCCEEDED, None),
+                "case {case:?}: a load into a destination that exists succeeds with no failure \
+                 to report, got {:?}",
+                details.dataset_load_execution
+            );
+
+            // The record reports that load unchanged: the reads answer from the stored value,
+            // so the member is on the wire shape for every one of these types.
+            let record = DataIntegrationEventRecord {
+                instance_id: INSTANCE.to_string(),
+                event_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".to_string(),
+                event_type: event_type.to_string(),
+                event_group_id: "group-1".to_string(),
+                event_timestamp: as_date_time(now),
+                dataset_target_details: recorded,
+            };
+            let wire = record.to_wire();
+            let reported = wire.dataset_target_details.unwrap_or_else(|| {
+                panic!("case {case:?}: the read must report the load the record keeps")
+            });
+            assert_eq!(
+                (
+                    reported.dataset_identifier.as_deref(),
+                    reported.operation_type.as_str(),
+                    reported.dataset_load_execution.status.as_str(),
+                ),
+                (
+                    details.dataset_identifier.as_deref(),
+                    details.operation_type.as_str(),
+                    details.dataset_load_execution.status.as_str(),
+                ),
+                "case {case:?}: the read must report the stored load, got {reported:?}"
+            );
+
+            // The destination of an entity event's load is the one the INSTANCE came with, so
+            // an id whose data lake this store does not hold has nothing to load into and the
+            // load fails, naming the destination it could not find; the type that names its
+            // own target resolves that target in the handler instead, so this helper keeps no
+            // load for it at all.
+            let case = format!("{event_type} against an instance with no data lake");
+            let unheld = store.entity_event_dataset_load(no_lake, event_type);
+            match entity_event_dataset_name(event_type) {
+                None => {
+                    assert!(
+                        names_own_target,
+                        "case {case:?}: only the type that names its own target keeps no \
+                         destination of the service's own"
+                    );
+                    assert!(
+                        unheld.is_none(),
+                        "case {case:?}: the type that names its own target drives no load of \
+                         this kind, got {unheld:?}"
+                    );
+                }
+                Some(dataset_name) => {
+                    let details = unheld.unwrap_or_else(|| {
+                        panic!("case {case:?}: an entity event still reports its load")
+                    });
+                    assert_eq!(
+                        (
+                            details.dataset_load_execution.status.as_str(),
+                            details.dataset_load_execution.message.as_deref(),
+                        ),
+                        (
+                            DATASET_LOAD_STATUS_FAILED,
+                            Some(
+                                dataset_not_found_message(dataset_name, SERVICE_DATASET_NAMESPACE)
+                                    .as_str()
+                            ),
+                        ),
+                        "case {case:?}: a load with no destination fails, naming the dataset it \
+                         could not find, got {:?}",
+                        details.dataset_load_execution
+                    );
+                }
+            }
         }
     }
 

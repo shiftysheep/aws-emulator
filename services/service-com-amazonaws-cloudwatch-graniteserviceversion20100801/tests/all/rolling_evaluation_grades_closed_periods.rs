@@ -3,23 +3,24 @@
 //! WHICH periods a metric alarm's evaluation grades over a series published into the period the
 //! clock is IN, end to end over the wire.
 //!
-//! ONE rule, asserted over a table: **an evaluation grades only the periods of its grid that have
-//! CLOSED, and a rolling range's periods are counted back from the end the clock has carried that
-//! range to — so every datapoint a decision record names sits a whole period before the instant
-//! the evaluation queried the series at, and for a sliding window the newest of them ends within
-//! one storage granule of that instant rather than on the clock boundary its period repeats
-//! at.**
+//! ONE rule, asserted over a table: **a rolling range's periods are counted back from the end the
+//! clock has carried that range to, and it carries it INTO the granule the series is read at — so
+//! for a sliding window the newest period a decision record names is the one the query instant
+//! itself falls in, ending within one storage granule ahead of that instant rather than on the
+//! clock boundary its period repeats at, while an ALIGNED range grades only the periods that have
+//! CLOSED.**
 //!
 //! A period is aggregated into one datapoint out of every observation stamped inside it —
 //! "CloudWatch aggregates all data points with time stamps that fall within each one-hour period"
-//! (`smithy_query(query="doc",shape="GetMetricStatistics")`) — so a period the clock is in is
-//! still being published into and no verdict is reported over it. Which periods an evaluation
+//! (`smithy_query(query="doc",shape="GetMetricStatistics")`) — so an ALIGNED period the clock is in
+//! is still being published into and no verdict is reported over it. Which periods an evaluation
 //! covers is what the alarm's evaluation window selects: "Set exactly one of its members,
 //! `SlidingWindow` or `WallClockWindow`. If you don't set `EvaluationWindow`, the alarm uses a
 //! `SlidingWindow` by default." (`smithy_query(query="shape",shape="EvaluationWindow")`), where a
 //! sliding window "advances each time the alarm is evaluated, forming a rolling time window" and
-//! a wall clock window "aligns the evaluated range to fixed clock boundaries that match the
-//! alarm's period, such as the top of the hour, midnight, or the start of the calendar week".
+//! is the one to choose "when you need the fastest detection", while a wall clock window "aligns
+//! the evaluated range to fixed clock boundaries that match the alarm's period, such as the top of
+//! the hour, midnight, or the start of the calendar week".
 //! The granularity a series has values at is the one it is stored with: "Setting this to 1
 //! specifies this metric as a high-resolution metric […] Setting this to 60 specifies this metric
 //! as regular resolution, which CloudWatch stores at 1-minute resolution."
@@ -33,7 +34,7 @@
 //!
 //! Every row publishes a DENSE series: one datapoint per granule over the whole look-back, the
 //! newest of them stamped inside the granule the clock is in. So whichever granule the evaluation
-//! runs in, the newest period it grades holds a datapoint — and the period still being published
+//! runs in, the newest period it grades holds a datapoint — and the granule still being published
 //! into holds one too, which is the case the rule is about.
 
 use serde_json::{json, Value};
@@ -268,7 +269,7 @@ fn window_start(secs: f64, period: f64) -> f64 {
 }
 
 #[tokio::test]
-async fn an_evaluation_grades_only_the_periods_of_its_window_that_have_closed() {
+async fn an_evaluation_grades_the_periods_its_own_window_has_reached() {
     // Every row watches its own series, so all of them are configured on ONE emulator and the
     // evaluation delay is waited out once rather than per row. The widest granularity any row
     // reads at is the minute, so the phase that is waited for is the minute's.
@@ -303,13 +304,25 @@ async fn an_evaluation_grades_only_the_periods_of_its_window_that_have_closed() 
             "case {case:?}: expected a graded datapoint, got {record}"
         );
 
-        // THE RULE, first half: every period the record names had CLOSED when the evaluation
-        // queried the series — the period the clock is in is still being published into.
+        // THE RULE, first half: every period the record names is one its own range covers — for an
+        // ALIGNED range one that had CLOSED when the evaluation queried the series, since the
+        // aligned period the clock is in is still being published into, and for a ROLLING one every
+        // period up to and including the granule that range has advanced into.
         for instant in &graded {
+            let closed_by = if row.window.aligned() {
+                query_date
+            } else {
+                query_date + granule
+            };
             assert!(
-                instant + period <= query_date + INSTANT_TOLERANCE_SECS,
-                "case {case:?}: the {period}-second period opening at {instant} had not closed at \
-                 the query instant {query_date}, in {record}"
+                instant + period <= closed_by + INSTANT_TOLERANCE_SECS,
+                "case {case:?}: the {period}-second period opening at {instant} ends past the end \
+                 of the range the evaluation at {query_date} read ({closed_by}), in {record}"
+            );
+            assert!(
+                *instant <= query_date + INSTANT_TOLERANCE_SECS,
+                "case {case:?}: no period an evaluation grades opens after the instant it queried \
+                 the series at ({query_date}), got {instant} in {record}"
             );
         }
         // And the span the record opens at covers every period it names.
@@ -344,25 +357,28 @@ async fn an_evaluation_grades_only_the_periods_of_its_window_that_have_closed() 
             continue;
         }
         // THE RULE, second half for a ROLLING range: its periods are counted back from the end
-        // the clock has carried the range to, which is the newest instant the series has a value
-        // at — so the newest period it grades ends within ONE granule of the query instant,
-        // wherever the aligned boundary of the alarm's own period happens to lie.
-        let lag = query_date - (newest_graded + period);
+        // the clock has carried the range to, which is the END of the granule the series is read
+        // at — so every period it grades is a whole number of periods from that end, wherever the
+        // aligned boundary of the alarm's own period happens to lie.
+        let range_end = (query_date / granule).floor() * granule + granule;
+        let off = (range_end - (newest_graded + period)).rem_euclid(period);
         assert!(
-            (-INSTANT_TOLERANCE_SECS..granule + INSTANT_TOLERANCE_SECS).contains(&lag),
-            "case {case:?}: a rolling range ends within one {granule}-second granule of the query \
-             instant {query_date}, so the newest period it grades ends in that granule; got a \
-             period ending {} ({lag} seconds behind) in {record}",
+            off.min(period - off) < INSTANT_TOLERANCE_SECS,
+            "case {case:?}: a rolling range ends at the end of the {granule}-second granule the \
+             query instant {query_date} falls in ({range_end}), so every period it grades is a \
+             whole {period}-second period from it; got one ending {} in {record}",
             newest_graded + period
         );
-        // Which is why a rolling range whose period is wider than that granularity reaches back
-        // ACROSS the clock boundary its period repeats at, instead of opening on it.
+        // Which is why a rolling range COVERS clock an aligned grid has not reached: its end lies
+        // ahead of the boundary the alarm's period last repeated at, inside the aligned period the
+        // clock is still in, instead of on the last such boundary that passed.
         if period > granule {
             assert!(
-                start_date < aligned_boundary,
-                "case {case:?}: a rolling range reaches back before the {period}-second boundary \
-                 at {aligned_boundary} that the query instant {query_date} follows, got \
-                 {start_date} in {record}"
+                newest_graded + period > aligned_boundary,
+                "case {case:?}: a rolling range reaches past the {period}-second boundary at \
+                 {aligned_boundary} that the query instant {query_date} follows, got a newest \
+                 period ending {} in {record}",
+                newest_graded + period
             );
         }
     }

@@ -9,9 +9,11 @@
 //! name a feature that group does not declare ([`crate::state::projection_refusal`]) —
 //! and an identifier absent from a group that resolves is simply omitted.
 //!
-//! The one defect of the REQUEST this operation refuses whole, before any record is read,
-//! is an `Identifiers` list naming one feature group in more than one element
-//! ([`crate::state::DUPLICATE_FEATURE_GROUP_IDENTIFIERS`]).
+//! The defects of the REQUEST this operation refuses whole, before any record is read, are
+//! an `Identifiers` list naming one feature group in more than one element
+//! ([`crate::state::DUPLICATE_FEATURE_GROUP_IDENTIFIERS`]), and a list — or an entry's
+//! `RecordIdentifiersValueAsString` — naming nothing at all
+//! ([`crate::state::empty_list_refusal`]).
 //!
 //! Authorization is not emulated, so the modelled `AccessForbidden` is unreachable.
 //!
@@ -163,6 +165,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // `Identifiers` is modelled `len 1..100` and refused at the boundary; read it
+        // fallibly all the same ([`crate::state::empty_list_refusal`], this crate's one
+        // statement of that rule), so a handler reached with an empty list answers the
+        // modelled error rather than reporting a batch that read nothing as a success.
+        if let Some(message) = crate::state::empty_list_refusal(
+            "Identifiers",
+            "BatchGetRecordIdentifier",
+            input.identifiers.len(),
+        ) {
+            return Err(validation(message));
+        }
+
+        // Each entry's own `RecordIdentifiersValueAsString` is modelled `len 1..100` and
+        // required, and is read fallibly for the same reason: an entry naming no record
+        // identifier asks for nothing. It fails the whole REQUEST rather than being reported
+        // per entry, because `Errors` carries one row per record identifier of the entry it
+        // concerns, so an entry naming none has no row it could be reported in.
+        if let Some(message) = input.identifiers.iter().find_map(|wanted| {
+            crate::state::empty_list_refusal(
+                "RecordIdentifiersValueAsString",
+                "ValueAsString",
+                wanted.record_identifiers_value_as_string.len(),
+            )
+        }) {
+            return Err(validation(message));
+        }
+
         // The boundary validator refuses an undeclared enum value first; this is the
         // handler's own guard, shared with GetRecord so the two cannot drift.
         let expiration_enabled =
@@ -218,10 +247,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        // The fan-out is bounded by the request: `Identifiers` is modelled
-        // `len 1..100` and each entry's `RecordIdentifiersValueAsString`
-        // `len 1..100`, both refused at the boundary before this handler runs, so no
-        // cardinality check is repeated here.
+        // The fan-out is bounded by the request: `Identifiers` is modelled `len 1..100` and
+        // each entry's `RecordIdentifiersValueAsString` `len 1..100`, and both minima are
+        // held above as well as at the boundary, so neither the batch nor an entry of it
+        // reaches here empty.
         //
         // One resolution per entry, in the order the entries arrive, so each entry is
         // read against the group IT named.

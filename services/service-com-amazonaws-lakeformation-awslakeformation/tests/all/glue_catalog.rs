@@ -209,6 +209,70 @@ pub fn error_code(payload: &Value) -> String {
         .to_string()
 }
 
+/// Create an LF-tag in the Data Catalog the caller's own account holds, asserting Lake
+/// Formation accepted it.
+///
+/// A permission on an LF-Tag POLICY is a permission on the LF-Tag expression it names, so a
+/// suite that grants on such a policy creates the tags its expression names first — exactly as
+/// a suite that grants on a table creates the table.
+pub async fn create_lf_tag(router: &MultiServiceRouter, tag_key: &str, tag_values: &[&str]) {
+    let (status, body) = lake_formation(
+        router,
+        "CreateLFTag",
+        &json!({ "TagKey": tag_key, "TagValues": tag_values }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case create lf-tag {tag_key:?}: expected 200, got {status} {body:?}"
+    );
+}
+
+/// The failures a batch of permission requests reports, as `(Id, ErrorCode, ErrorMessage)`
+/// triples in the order the batch reported them, asserting the call answered 200 and carried
+/// the `Failures` member.
+///
+/// `operation` is `BatchGrantPermissions` or `BatchRevokePermissions`: both answer 200 whatever
+/// their entries say and report the ones they could not apply this way, so the suites about what
+/// a batch rejects read them through this one helper.
+pub async fn batch_failures(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    entries: &[Value],
+) -> Vec<(String, String, String)> {
+    let (status, payload) = lake_formation(router, operation, &json!({ "Entries": entries })).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: {operation} answers 200 and reports its rejected entries, got {status} \
+         {payload:?}"
+    );
+    let failures = payload
+        .get("Failures")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: {operation} must carry a Failures list, got {payload:?}")
+        });
+    failures
+        .iter()
+        .map(|failure| {
+            let text = |value: Option<&Value>| {
+                value.and_then(Value::as_str).unwrap_or_default().to_string()
+            };
+            (
+                text(failure.get("RequestEntry").and_then(|sent| sent.get("Id"))),
+                text(failure.get("Error").and_then(|error| error.get("ErrorCode"))),
+                text(
+                    failure
+                        .get("Error")
+                        .and_then(|error| error.get("ErrorMessage")),
+                ),
+            )
+        })
+        .collect()
+}
+
 /// The account id every emulated service presents, and therefore the Data Catalog a
 /// request without `CatalogId` addresses ("The identifier for the Data Catalog. By
 /// default, the account ID." — `CatalogIdString`'s documentation).

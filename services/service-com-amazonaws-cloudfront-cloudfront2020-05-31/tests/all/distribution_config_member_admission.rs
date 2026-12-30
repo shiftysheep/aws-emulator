@@ -539,7 +539,8 @@ fn cases() -> Vec<Case> {
             expect: refused(
                 400,
                 "TooManyQueryStringParameters",
-                "Your request contains too many query string parameters.",
+                "Your request contains more Querystring Parameters in Cache Key Settings than are \
+                 allowed per CacheBehavior.",
             ),
         },
         Case {

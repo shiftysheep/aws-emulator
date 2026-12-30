@@ -366,10 +366,7 @@ fn api(
 /// does not cover what was sent speaks for nobody and is refused `401 Unauthorized`.
 #[test]
 fn the_cluster_api_admits_the_token_its_credential_really_signed() {
-    std::thread::Builder::new()
-        .name("eks-presigned-token".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-presigned-token", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             // The configuration the emulator serves traffic in: every request below, and
@@ -443,8 +440,5 @@ fn the_cluster_api_admits_the_token_its_credential_really_signed() {
                 "case {case:?}: expected the Status object of an unauthenticated caller, got \
                  {status} {body}"
             );
-        })
-        .expect("spawn the eks presigned-token thread")
-        .join()
-        .expect("the eks presigned-token thread");
+    });
 }

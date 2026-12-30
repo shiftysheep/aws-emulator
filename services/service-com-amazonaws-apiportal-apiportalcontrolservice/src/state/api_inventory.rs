@@ -56,7 +56,12 @@ pub const DISCOVERY_SOURCE_CLOUDFRONT: &str = "CLOUDFRONT";
 
 /// The port a front door reached over HTTPS listens on, and the port of a published
 /// authority that spells none.
-const HTTPS_PORT: i32 = 443;
+///
+/// `pub(super)` so the Managed API's own reading of an API signature
+/// ([`super::managed_apis`]) builds its invoke URL against the SAME port this service
+/// already reads a front door's authority against, rather than a second copy of the
+/// convention.
+pub(super) const HTTPS_PORT: i32 = 443;
 
 /// `ANY` — the `HttpMethod` value for a front door that serves EVERY method under the path
 /// it answers (`smithy_query(query="shape", shape="HttpMethod")`): a load balancer listener

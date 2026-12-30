@@ -152,11 +152,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// that removes nothing — the answer and the state are the same however many times
     /// the same delete arrives.
     ///
-    /// What the idempotence does NOT cover is a value that is not an ARN at all: it
-    /// names no endpoint in any account, so it is bad input, refused with the modelled
-    /// `InvalidParameterException` BEFORE the store is consulted. An ARN-shaped value
-    /// that names something other than one of this account's endpoints is simply a
-    /// record this store does not hold, which is the idempotent case above.
+    /// What the idempotence does NOT cover is a value that is not an ARN at all, or one
+    /// whose relative portion is not an endpoint's
+    /// ([`crate::state::endpoint_arn_shape_refusal`] — a platform APPLICATION's ARN is one
+    /// segment short of an endpoint's): it names no endpoint in any account, so it is bad
+    /// input, refused with the modelled `InvalidParameterException` BEFORE the store is
+    /// consulted. An ARN of an endpoint's own shape that names no endpoint of this account
+    /// is simply a record this store does not hold, which is the idempotent case above.
     ///
     /// A deleted endpoint's SUBSCRIPTIONS stay where they are: "When you delete an
     /// endpoint that is also subscribed to a topic, then you must also unsubscribe the
@@ -175,6 +177,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         if let Some(message) =
             crate::state::regional_arn_refusal("EndpointArn", &input.endpoint_arn, &region)
+                .or_else(|| {
+                    crate::state::endpoint_arn_shape_refusal("EndpointArn", &input.endpoint_arn)
+                })
         {
             return Err(DeleteEndpointErrorModeled::InvalidParameterException(
                 InvalidParameterException {

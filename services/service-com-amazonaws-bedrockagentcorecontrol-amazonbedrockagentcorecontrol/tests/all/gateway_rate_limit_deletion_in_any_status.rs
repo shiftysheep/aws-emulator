@@ -364,7 +364,7 @@ fn rows() -> Vec<Row> {
             dimension_keys: vec!["$.context.jwt.sub"],
             entries: vec![json!({
                 "dimensions": {"$.context.jwt.sub": "caller-1"},
-                "tokens": rate(10_000_000.0, "second"),
+                "tokens": rate(10_000_000.0, "minute"),
             })],
         },
     ]

@@ -7,20 +7,19 @@
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
 //!
-//! RULE 1 — a refusal the CATALOG behind that front end answered states its text in both
-//! members a client can read it from, and each states a different thing: the modelled
-//! `Message` carries that catalog's own answer — for a refusal about an ENTITY (an identifier
-//! that resolves to nothing, a name already taken) the document `{"Message":"<sentence>"}` on
-//! the operations whose recordings show it and the sentence alone on the ones whose recordings
-//! show the text ([`crate::wire::catalog_refusal_message`] holds that per-operation reading) —
-//! while the lowercase `message` the front end
-//! adds carries the SENTENCE itself. An SDK reads a JSON error's text out of the lowercase
-//! member first (botocore fills `Error.Message` from `body.get("message",
+//! RULE 1 — a refusal the CATALOG behind that front end answered reaches a client as the
+//! SENTENCE that catalog stated: the lowercase `message` the front end adds carries that
+//! sentence, and `{}` — the catalog's document stating nothing — for a refusal whose class is
+//! the whole statement and which states no
+//! sentence at all (the attachment delete that resolves to nothing)
+//! ([`crate::wire::carried_catalog_answer`] holds both forms). An SDK reads a JSON error's text
+//! out of the lowercase member first (botocore fills `Error.Message` from `body.get("message",
 //! body.get("Message", ""))`), so whatever that member holds is the message every client is
-//! told this refusal states — which is why it holds the sentence and never the document
-//! carrying it. A refusal whose class is the whole statement — the attachment delete that
-//! resolves to nothing — carries NEITHER member, rather than one holding a stand-in for the
-//! sentence it does not have. A refusal the front end words ITSELF (a value outside a
+//! told this refusal states — which is why it holds the sentence and not the catalog's document
+//! around it. The modelled `Message` keeps what the renderer behind the front end wrote there:
+//! that document on the operations whose recordings show it and the sentence alone on the
+//! ones whose recordings show the text ([`crate::wire::catalog_refusal_message`] holds that
+//! per-operation reading). A refusal the front end words ITSELF (a value outside a
 //! modelled bound) carries its sentence in the member that renderer wrote it in.
 //!
 //! RULE 2 — a value outside a member's modelled bound is the FRONT END's own refusal, and it
@@ -41,10 +40,11 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, catalog_refusal_message, constraint_message, emulator, error_code, error_message, ok,
+    call, carried_catalog_answer, catalog_refusal_message, constraint_message, emulator,
+    error_code, error_message, ok,
 };
 
-/// The member the front end reports the refusal's sentence in.
+/// The member the front end carries the sentence the catalog stated in.
 const CARRIED_DETAIL_MEMBER: &str = "message";
 
 /// The `Id` of a created record, which every row addresses the record by afterwards.
@@ -78,10 +78,10 @@ struct RefusalRow {
 /// `Message` carries that catalog's own refusal body around the sentence.
 const ENTITY_ERRORS: [&str; 2] = ["AlreadyExistsException", "EntityNotFoundException"];
 
-/// RULE 1: every refusal of this surface states its SENTENCE in the lowercase `message` the
-/// front end adds — the text itself, with nothing wrapping it, because that member is the one
-/// an SDK reports as the error's message — while the modelled `Message` carries what the
-/// catalog behind the front end answered.
+/// RULE 1: every refusal of this surface reaches a client as the whole DOCUMENT the catalog
+/// behind the front end answered — carried in the lowercase `message` that front end adds,
+/// because that member is the one an SDK reports as the error's message — while the modelled
+/// `Message` keeps what the renderer behind it wrote.
 ///
 /// The rows differ along the operation that states the refusal (reads, updates, creates and a
 /// delete), along the kind of entity it is about (a glossary, a glossary term, a
@@ -89,7 +89,7 @@ const ENTITY_ERRORS: [&str; 2] = ["AlreadyExistsException", "EntityNotFoundExcep
 /// not exist, a name already taken, a name outside what the surface admits, and a refusal
 /// that states nothing at all).
 #[tokio::test]
-async fn every_business_metadata_refusal_states_its_sentence_itself() {
+async fn every_business_metadata_refusal_is_carried_out_as_the_answered_document() {
     let router = emulator();
 
     // The records the collision rows below collide with, and the asset the attachment row
@@ -242,10 +242,11 @@ async fn every_business_metadata_refusal_states_its_sentence_itself() {
             row.error,
             error_code(&body)
         );
-        let expected_sentence = match &row.sentence {
+        let expected_answer = match &row.sentence {
             Some(sentence) => {
-                // A class about an entity is the catalog's own answer, carried out as the
-                // document it wrote; every other class is the front end's own wording.
+                // A class about an entity is the catalog's own answer, whose modelled member
+                // carries the document it wrote; every other class is the front end's own
+                // wording.
                 let expected = if ENTITY_ERRORS.contains(&row.error) {
                     catalog_refusal_message(row.operation, sentence)
                 } else {
@@ -257,7 +258,7 @@ async fn every_business_metadata_refusal_states_its_sentence_itself() {
                     "case {}: expected the modelled Message to carry {expected:?}, got {body}",
                     row.case
                 );
-                sentence.clone()
+                carried_catalog_answer(Some(sentence))
             }
             None => {
                 assert_eq!(
@@ -266,29 +267,17 @@ async fn every_business_metadata_refusal_states_its_sentence_itself() {
                     "case {}: this refusal states no sentence at all, got {body}",
                     row.case
                 );
-                // There is no sentence to report, so the member the front end would report
-                // one in is absent as well.
-                "<no message>".to_string()
+                // There is no sentence to state, so what is carried out is the document
+                // stating nothing.
+                carried_catalog_answer(None)
             }
         };
         assert_eq!(
             constraint_message(&body),
-            expected_sentence,
-            "case {}: expected the sentence {expected_sentence:?} itself, got {body}",
+            expected_answer,
+            "case {}: expected the carried text {expected_answer:?}, got {body}",
             row.case
         );
-        // What that member carries is the TEXT a client is told, so it is not a document
-        // restating the answered body: nothing parses out of it.
-        if row.sentence.is_some() {
-            assert!(
-                serde_json::from_str::<Value>(&constraint_message(&body))
-                    .ok()
-                    .is_none_or(|parsed| parsed.get("Message").is_none()),
-                "case {}: the reported message is the sentence, not a document carrying it, \
-                 got {body}",
-                row.case
-            );
-        }
     }
 
     // A SUCCESS of the same surface carries neither member: a wording is a refusal's.

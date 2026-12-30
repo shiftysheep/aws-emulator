@@ -10,7 +10,11 @@
 //!   the container" out of "the available GPUs on the container instance", and
 //!   `HostVolumeProperties$sourcePath` is "the path on the host container instance that's
 //!   presented to the container" ("If you're using the Fargate launch type, the
-//!   `sourcePath` parameter is not supported"), so each is refused — and refused before any
+//!   `sourcePath` parameter is not supported"), and the task-level NAMESPACES name a
+//!   namespace the task would share with the machine under it (`ipcMode`: "This parameter is
+//!   not supported for Windows containers or tasks run on Fargate"; `pidMode`: "On Fargate for
+//!   Linux containers, the only valid value is `task`"), so each is refused — and refused
+//!   before any
 //!   revision exists, leaving the family's counter where it was. The same revision is
 //!   registered when it asks to be validated against EC2 capacity instead, and reports no
 //!   Fargate compatibility.
@@ -100,7 +104,7 @@ async fn a_fargate_registration_is_refused_for_capacity_fargate_lacks() {
     // feature, the value it declares (one device, every device on the instance), which
     // container of the list carries it, and the FORM of the path, plus the volume shapes
     // that ask for no path of an instance at all.
-    let rows: [(&str, Value, Option<&str>); 9] = [
+    let rows: [(&str, Value, Option<&str>); 14] = [
         ("a plain container list", json!({}), None),
         (
             "one GPU",
@@ -149,6 +153,38 @@ async fn a_fargate_registration_is_refused_for_capacity_fargate_lacks() {
         (
             "a volume with no host at all",
             json!({ "volumes": [{ "name": "scratch" }] }),
+            None,
+        ),
+        // The TASK-LEVEL namespaces: `ipcMode` is "not supported for Windows containers or
+        // tasks run on Fargate" whatever value it names, and of the process namespaces Fargate
+        // serves only the one confined to the task ("On Fargate for Linux containers, the only
+        // valid value is `task`").
+        (
+            "an IPC namespace shared with the host",
+            json!({ "ipcMode": "host" }),
+            Some("Tasks using the Fargate launch type do not support ipcMode."),
+        ),
+        (
+            "an IPC namespace shared within the task",
+            json!({ "ipcMode": "task" }),
+            Some("Tasks using the Fargate launch type do not support ipcMode."),
+        ),
+        (
+            "an IPC namespace private to each container",
+            json!({ "ipcMode": "none" }),
+            Some("Tasks using the Fargate launch type do not support ipcMode."),
+        ),
+        (
+            "a process namespace shared with the host",
+            json!({ "pidMode": "host" }),
+            Some(
+                "Tasks using the Fargate launch type do not support pidMode 'host'. The \
+                 supported value for pidMode is 'task'.",
+            ),
+        ),
+        (
+            "a process namespace shared within the task",
+            json!({ "pidMode": "task" }),
             None,
         ),
     ];
@@ -277,6 +313,78 @@ async fn a_task_size_registers_as_the_units_it_names() {
                 );
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn a_fargate_placement_of_a_revision_declaring_a_task_namespace_is_refused() {
+    // The other end of the same rule: a revision whose parameters Fargate cannot run was never
+    // validated against that launch type, so a placement that names it is refused
+    // ("Amazon ECS validates the task definition parameters with those supported by the launch
+    // type"). The rows span the namespaces a revision can declare — the IPC namespace in each
+    // of its values, and the process namespace in the value Fargate does not serve — beside the
+    // twin that declares none, which places.
+    let router = service();
+    let case = "a Fargate placement of a namespaced revision";
+    ok(&router, "CreateCluster", json!({ "clusterName": "namespaces" }), case).await;
+
+    // (case, the task-level namespace members, whether a FARGATE placement is accepted)
+    let rows: [(&str, Value, bool); 6] = [
+        ("no namespace at all", json!({}), true),
+        ("the task's own process namespace", json!({ "pidMode": "task" }), true),
+        ("an IPC namespace shared with the host", json!({ "ipcMode": "host" }), false),
+        ("an IPC namespace shared within the task", json!({ "ipcMode": "task" }), false),
+        ("private IPC namespaces", json!({ "ipcMode": "none" }), false),
+        (
+            "a process namespace shared with the host",
+            json!({ "pidMode": "host" }),
+            false,
+        ),
+    ];
+
+    for (index, (row_case, namespaces, accepted)) in rows.into_iter().enumerate() {
+        let family = format!("namespacefam{index}");
+        // Validated against the caller's OWN capacity, so the registration itself is served
+        // whatever namespace it declares: what the launch type decides is the PLACEMENT.
+        let registered = ok(
+            &router,
+            "RegisterTaskDefinition",
+            registration(&family, "EC2", namespaces),
+            row_case,
+        )
+        .await;
+        let derived = compatibilities(&registered["taskDefinition"], row_case);
+        assert_eq!(
+            derived.contains(&"FARGATE".to_string()),
+            accepted,
+            "case {row_case:?}: expected a FARGATE compatibility == {accepted}, got {derived:?}"
+        );
+
+        let request = json!({
+            "cluster": "namespaces",
+            "taskDefinition": family,
+            "launchType": "FARGATE",
+            "networkConfiguration": crate::ecs_wire::awsvpc_network_configuration(),
+        });
+        if accepted {
+            let run = ok(&router, "RunTask", request, row_case).await;
+            assert_eq!(
+                list(&run, "tasks", row_case).len(),
+                1,
+                "case {row_case:?}: a revision Fargate can run places there, got {run}"
+            );
+            continue;
+        }
+        let (code, message) = refusal(&router, "RunTask", request, row_case).await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (
+                "InvalidParameterException",
+                "Task definition does not support launch_type FARGATE."
+            ),
+            "case {row_case:?}: expected the placement to be refused for the launch type, got \
+             {code:?} with {message:?}"
+        );
     }
 }
 

@@ -158,6 +158,39 @@ const ENGINE_VERSION: MemberSet = MemberSet {
     undeclared: &[],
 };
 
+/// `DBEngineVersion` as a record of a SIBLING control plane's engine carries it: the members
+/// that control plane's own report declares, and none of this view's own extras.
+///
+/// Amazon DocumentDB is reached through two views of this ONE front door, and the door
+/// publishes one record per release of that engine whichever view a request arrives at
+/// (`describe_db_engine_versions::record_is_the_document_control_planes`). That control plane's
+/// report declares no engine-wide description — a release of it is described by the version
+/// description alone — no engine-mode list, no feature-name list and no data-group capability
+/// of its own, so a record of that engine carries none of the four.
+const SIBLING_ENGINE_VERSION: MemberSet = MemberSet {
+    case: "an engine-version entry of a sibling control plane's engine",
+    declared: &[
+        "Engine",
+        "EngineVersion",
+        "MajorEngineVersion",
+        "DBParameterGroupFamily",
+        "DBEngineVersionDescription",
+        "Status",
+        "SupportsLogExportsToCloudwatchLogs",
+        "SupportsReadReplica",
+        "SupportsGlobalDatabases",
+        "SupportsIntegrations",
+        "SupportsCertificateRotationWithoutRestart",
+        "SupportsDataGroups",
+    ],
+    undeclared: &[
+        "DBEngineDescription",
+        "SupportedEngineModes",
+        "SupportedFeatureNames",
+        "SupportsDBClusterGroup",
+    ],
+};
+
 /// `UpgradeTarget`: what a version can be upgraded to, how that upgrade is classified, and
 /// the capabilities the caller would be running afterwards.
 ///
@@ -175,6 +208,30 @@ const UPGRADE_TARGET: MemberSet = MemberSet {
         "SupportsDataGroups",
     ],
     undeclared: &[],
+};
+
+/// `UpgradeTarget` as a target of a SIBLING control plane's record carries it: the target's own
+/// release, its description, the two upgrade answers and the elements the door publishes on a
+/// target — and no capability of this view's own model; see [`SIBLING_ENGINE_VERSION`].
+const SIBLING_UPGRADE_TARGET: MemberSet = MemberSet {
+    case: "an upgrade target of a sibling control plane's entry",
+    declared: &[
+        "Engine",
+        "EngineVersion",
+        "Description",
+        "AutoUpgrade",
+        "IsMajorVersionUpgrade",
+        "SupportsDataGroups",
+    ],
+    undeclared: &[
+        "SupportedEngineModes",
+        "SupportsGlobalDatabases",
+        "SupportsParallelQuery",
+        "SupportsBabelfish",
+        "SupportsLimitlessDatabase",
+        "SupportsLocalWriteForwarding",
+        "SupportsIntegrations",
+    ],
 };
 
 /// `OrderableDBInstanceOption`: one orderable combination and the capabilities it offers.
@@ -356,7 +413,11 @@ async fn an_engine_version_entry_names_the_members_the_model_and_the_door_carry(
         // the engine's.
         for entry in &entries {
             let case = format!("{engine} {}", text(entry, "EngineVersion"));
-            assert_member_set(&case, &ENGINE_VERSION, entry);
+            let record_set = match engine == DOCUMENT_ENGINE {
+                true => &SIBLING_ENGINE_VERSION,
+                false => &ENGINE_VERSION,
+            };
+            assert_member_set(&case, record_set, entry);
             assert_front_door_elements(&case, FRONT_DOOR_VERSION_ELEMENTS, true, entry);
             assert_front_door_elements(
                 &case,
@@ -366,7 +427,11 @@ async fn an_engine_version_entry_names_the_members_the_model_and_the_door_carry(
             );
             for target in subtrees(entry, "UpgradeTarget") {
                 targets_seen += 1;
-                assert_member_set(&case, &UPGRADE_TARGET, &target);
+                let target_set = match engine == DOCUMENT_ENGINE {
+                    true => &SIBLING_UPGRADE_TARGET,
+                    false => &UPGRADE_TARGET,
+                };
+                assert_member_set(&case, target_set, &target);
                 assert_front_door_elements(
                     &case,
                     FRONT_DOOR_TARGET_ELEMENTS,

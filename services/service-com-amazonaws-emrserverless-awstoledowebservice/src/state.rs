@@ -2705,9 +2705,20 @@ pub const JOB_RUN_NOT_CANCELLABLE_MESSAGE: &str = "Job run is not in a cancellab
 /// `@range` (`smithy_query(query="operation",operation="CancelJobRun")`), so the window is
 /// not the model's: it is the one the service states in the refusal it answers a value
 /// outside it with ([`SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE_MESSAGE`]), which is where these two
-/// bounds are read from.
+/// bounds are read from. They bound the LENGTH of a wait, which is what that sentence is
+/// about; asking for NO wait is a different request ([`NO_SHUTDOWN_GRACE_PERIOD`]).
 pub const MIN_SHUTDOWN_GRACE_PERIOD_SECONDS: i32 = 15;
 pub const MAX_SHUTDOWN_GRACE_PERIOD_SECONDS: i32 = 1800;
+
+/// The value that asks for no wait at all.
+///
+/// The member is "the duration in seconds to wait before forcefully terminating the job
+/// after cancellation is requested", so a duration of zero asks for the job to be terminated
+/// as soon as the cancellation is requested — the request a client that wants its run stopped
+/// NOW makes, and the one the recorded cancels of this service make. It is not a wait of some
+/// length, so the window above does not apply to it; a NEGATIVE value is neither, and is
+/// refused with every other value outside the window.
+pub const NO_SHUTDOWN_GRACE_PERIOD: i32 = 0;
 
 /// What a `ValidationException` says for a `shutdownGracePeriodInSeconds` outside the window
 /// the service admits: the condition and the two bounds, and nothing of the value that was
@@ -2715,11 +2726,14 @@ pub const MAX_SHUTDOWN_GRACE_PERIOD_SECONDS: i32 = 1800;
 pub const SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE_MESSAGE: &str =
     "Shutdown grace period must be between 15 seconds and 1800 seconds.";
 
-/// Whether a cancel may ask to wait `seconds` before the job is terminated: the window
+/// Whether a cancel may ask to wait `seconds` before the job is terminated: no wait at all
+/// ([`NO_SHUTDOWN_GRACE_PERIOD`]), or a wait inside the window
 /// [`MIN_SHUTDOWN_GRACE_PERIOD_SECONDS`]..=[`MAX_SHUTDOWN_GRACE_PERIOD_SECONDS`], either
 /// bound included.
 pub fn admits_shutdown_grace_period(seconds: i32) -> bool {
-    (MIN_SHUTDOWN_GRACE_PERIOD_SECONDS..=MAX_SHUTDOWN_GRACE_PERIOD_SECONDS).contains(&seconds)
+    seconds == NO_SHUTDOWN_GRACE_PERIOD
+        || (MIN_SHUTDOWN_GRACE_PERIOD_SECONDS..=MAX_SHUTDOWN_GRACE_PERIOD_SECONDS)
+            .contains(&seconds)
 }
 
 /// The wait a cancel asks for, as a span, for the value a request carried.

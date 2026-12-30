@@ -606,9 +606,16 @@ impl Listing<'_> {
     }
 }
 
-/// What separates a token's scope from the key it names. It is the FIRST such character
-/// of a token that ends the scope, and the key keeps every later one, so a key that is
-/// itself an ARN travels whole.
+/// What a token WRITES between the scope naming its listing and the key it names: it is
+/// written only, and nothing in this service ever scans a token for it. A token is read
+/// back by stripping the WHOLE rendered `"<scope>:"` of the listing reading it
+/// ([`token_key`]), so no occurrence of this character is a delimiter to a reader — which
+/// is what lets both halves carry an ARN. A scope that formats one into itself
+/// ([`Listing::Sessions`], [`Listing::ResourcePolicies`], [`Listing::PolicyVersions`])
+/// puts several of these characters BEFORE the one [`listing_token`] writes, and a key
+/// that is itself an ARN ([`Listing::Policies`], whose key [`page_after_key`] renders)
+/// puts more after it; both travel whole, because everything past the matched scope is
+/// the key.
 const TOKEN_SEPARATOR: char = ':';
 
 /// The `NextToken` `listing` hands out to resume after the record `key` names — the
@@ -649,8 +656,8 @@ pub fn token_key(
     let Some(token) = next_token.filter(|token| !token.is_empty()) else {
         return Ok(None);
     };
-    // The scope is matched as a WHOLE: a key can carry an ARN, whose own separators are
-    // no part of this grammar.
+    // The scope is matched as a WHOLE, never scanned for `TOKEN_SEPARATOR`: neither the
+    // separators of an ARN a scope carries nor those of one a key carries end a scope.
     let key = token
         .strip_prefix(&listing_token(listing, ""))
         .ok_or_else(foreign_next_token)?;

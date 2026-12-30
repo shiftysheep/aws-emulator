@@ -13,7 +13,10 @@
 //! An entry is read, resolved and recorded through the path this operation shares with
 //! `GrantPermissions` ([`crate::state::read_grant_request`],
 //! [`crate::state::plan_grant`], [`crate::state::record_grants`]), so the two cannot drift
-//! on what a grant may say or on what it writes. What is refused for the batch AS A WHOLE,
+//! on what a grant may say or on what it writes — nor on the error CLASS a refusal belongs to,
+//! which the refusal carries with it ([`crate::state::GrantRefusal`]): what the single call
+//! answers as `InvalidInputException` or as `AccessDeniedException` is what this entry's
+//! `ErrorDetail$ErrorCode` names. What is refused for the batch AS A WHOLE,
 //! with nothing applied, is only what is wrong with the request rather than with an entry:
 //! more entries than [`crate::state::MAX_BATCH_PERMISSIONS_ENTRIES`].
 //!
@@ -176,17 +179,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         /// One entry's failure, as `Failures` reports it: the entry as the service read it
         /// (`crate::state::echoed_batch_entry`), and the error class and message the
-        /// single-entry call answers.
+        /// single-entry call answers — both carried by the refusal itself
+        /// (`crate::state::GrantRefusal`), so the batch cannot name a class the single call
+        /// does not.
         fn failed(
             entry: &BatchPermissionsRequestEntry,
             catalog_id: &str,
-            message: String,
+            refusal: crate::state::GrantRefusal,
         ) -> BatchPermissionsFailureEntry {
             BatchPermissionsFailureEntry {
                 request_entry: Some(crate::state::echoed_batch_entry(entry, catalog_id)),
                 error: Some(ErrorDetail {
-                    error_code: Some(crate::state::BATCH_ENTRY_ERROR_CODE.to_string()),
-                    error_message: Some(message),
+                    error_code: Some(refusal.error_code().to_string()),
+                    error_message: Some(refusal.into_message()),
                 }),
             }
         }
@@ -209,7 +214,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // run before the lock below is taken, for the same reason `GrantPermissions` runs
         // them before it takes it.
         let mut resolved: Vec<
-            Result<(crate::state::GrantRequest, Vec<crate::state::GrantRecord>), String>,
+            Result<
+                (crate::state::GrantRequest, Vec<crate::state::GrantRecord>),
+                crate::state::GrantRefusal,
+            >,
         > = Vec::with_capacity(input.entries.len());
         for entry in &input.entries {
             // A batch entry models every member but `Id` optional, so an entry naming no
@@ -224,10 +232,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .unwrap_or_default(),
                 entry.condition.as_ref(),
             ) {
-                Err(message) => Err(message),
+                Err(message) => Err(message.into()),
                 Ok(request) => {
                     match crate::state::unresolved_grant_principal(ctx, &request.principal).await {
-                        Some(unresolved) => Err(unresolved),
+                        Some(unresolved) => Err(unresolved.into()),
                         None => crate::state::plan_grant(
                             &*self.engine,
                             &crate::state::request_region(ctx.parts()),
@@ -269,7 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         inserted += entry_inserted;
                         updated += entry_updated;
                     }
-                    Err(message) => failures.push(failed(entry, &catalog_id, message)),
+                    Err(refusal) => failures.push(failed(entry, &catalog_id, refusal)),
                 }
             }
         }

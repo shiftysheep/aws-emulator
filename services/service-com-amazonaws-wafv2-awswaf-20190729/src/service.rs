@@ -95,6 +95,9 @@
 /// What WAF's API SECURITY analysis makes of the traffic a web ACL inspected: the
 /// events and the event actors its own reports answer with.
 pub mod api_security;
+/// The base64 TEXT a blob member carries in a JSON body, read the way WAF reads it rather
+/// than the way a strict codec does.
+mod blob_text;
 /// Whether IAM lets the caller put a web ACL in front of a protected resource or take one
 /// away: the permission for that is the OWNING service's, on the protected resource itself.
 pub mod association_authorization;
@@ -123,6 +126,10 @@ pub mod management_events;
 /// The `AWS/WAFV2` series the data plane publishes: the per-dimension counters a
 /// `VisibilityConfig$CloudWatchMetricsEnabled` asks WAF to send to CloudWatch.
 pub mod metrics;
+/// The ONE read this service puts to the service that OWNS a resource a request named, as
+/// a signed request over the emulator's own in-process transport — written from that
+/// service's own model rather than driven through its whole generated client crate.
+pub mod owning_service_reads;
 /// Whether IAM lets the caller hand WAF a role of the account: the permission for that is
 /// IAM's own `iam:PassRole`, on the ROLE a save names rather than on the web ACL.
 pub mod pass_role;

@@ -322,29 +322,32 @@ pub fn conditional_operator_companion_entries(operation: &str, req: &RtRequest) 
 // A CAPPED LIST PAST ITS MAXIMUM//
 // A list member carrying more elements than the model admits is a violation the validating
 // WALK reports, so the request is refused before the handler that has the decoded list in
-// hand runs. The recorded refusal of such a member QUOTES the rejected collection back:
-// `Value '[ParameterizedStatement(statement=…, …)]' at 'transactStatements' …` for the
-// PartiQL transaction's statement list, and `Value '[TransactGetItem(get=Get(key={…},
-// tableName=…, …))]' at 'transactItems' …` for either transaction's action list — the same
-// object rendering a refused `BatchWriteItem` request map is quoted in, under the path the
-// request validator reports. The walk hands
+// hand runs. The recorded refusal of ONE such member quotes the rejected collection back:
+// `Value '[ParameterizedStatement(statement=…, …)]' at 'transactStatements' …`, the PartiQL
+// transaction's statement list — the same object rendering a refused `BatchWriteItem`
+// request map is quoted in, under the path the request validator reports. The walk hands
 // [`super::EmulatedService::override_refusal`] its own summary of the collection
 // (`<n> items`) rather than the collection, so there is nothing there to render from.
 //
-// Those lists are therefore read HERE, where the request still is: decoded by the
+// That list is therefore read HERE, where the request still is: decoded by the
 // framework's OWN deserializer for the served operation's input — the same protocol, the
 // same input schema and the same generated reader the dispatch that follows uses, so this
-// layer cannot disagree with it — and rendered by the renderers this crate states that form
-// with (`crate::state::rendered_parameterized_statements`,
-// `crate::state::rendered_transact_get_items`, `crate::state::rendered_transact_write_items`).
-// The BOUND is read off the same generated input schema the walk reads it off, never off a
-// second transcription of the model.
+// layer cannot disagree with it — and rendered by the renderer this crate states that form
+// with (`crate::state::rendered_parameterized_statements`). The BOUND is read off the same
+// generated input schema the walk reads it off, never off a second transcription of the
+// model.
+//
+// Only a member whose clause carries a VALUE half at all is read here. An operation that
+// states its own input's bounds by naming the MEMBER and the bound it broke, with nothing
+// of the request echoed — the two transactional surfaces, whose `TransactItems` list is
+// `Value at 'TransactItems' …` at both ends of its bound (`super`'s "Which form a
+// constraint clause takes") — has no value half to restore, so its capped list is not read
+// and not rendered: the clause that walk reported stands as the served operation words it.
 //
 // It is the MAXIMUM alone. The other end of the same bound, and every other capped
 // collection of this service — `RequestItems` and the `Keys` list nested under one of its
 // entries — is refused by naming the member and the bound it broke with nothing of the
 // request echoed, in the clause form the served operation states its own input's bounds in
-// (`super`'s "Which form a constraint clause takes")
 // (`tests/all/transact_items_cap_refusal.rs`,
 // `tests/all/capped_list_refusal_forms.rs` stand the two forms side by side, and
 // `tests/all/collection_cap_constraint_reports.rs` pins both ends of the bound).
@@ -355,11 +358,6 @@ const EXECUTE_TRANSACTION: &str = "ExecuteTransaction";
 
 /// The list member of `ExecuteTransaction`, as the model spells it on the wire.
 const TRANSACT_STATEMENTS_MEMBER: &str = "TransactStatements";
-
-/// The transactional READ, whose own action list is quoted back the same way — the write
-/// beside it is [`TRANSACT_WRITE_ITEMS`], and both carry that list under
-/// [`TRANSACT_ITEMS_MEMBER`].
-const TRANSACT_GET_ITEMS: &str = "TransactGetItems";
 
 /// The clause one capped list earns, beside the member path the walk reports that list
 /// under — so the refusal substitutes it for the walk's own clause about THAT member and
@@ -382,8 +380,11 @@ pub struct CappedListClause {
 ///
 /// One rule over every list it answers for: the collection the request sent, rendered in the
 /// object form this service's request validator states a refused structure value in, beside
-/// the bound that member declares — so the two transactional action lists and the PartiQL
-/// statement list are quoted the same way, each over its own elements.
+/// the bound that member declares — for the members whose clause carries a value at all. An
+/// operation that states its own input's bounds by naming the member and the bound alone
+/// (`super::ClauseForm::WireMemberOnly`, which is the form both transactional surfaces state
+/// their action list in) echoes nothing of the request in any clause, so none of its lists is
+/// read here.
 pub fn capped_list_clause(
     operation: &str,
     protocol: &dyn ServerHttpProtocol,
@@ -398,24 +399,6 @@ pub fn capped_list_clause(
             crate::state::TRANSACT_STATEMENTS_MEMBER_PATH,
             |input: &crate::ops::types::ExecuteTransactionInput| &input.transact_statements,
             crate::state::rendered_parameterized_statements,
-        ),
-        TRANSACT_GET_ITEMS => quoted_capped_list(
-            protocol,
-            req,
-            crate::ops::types::TRANSACT_GET_ITEMS_INPUT_SCHEMA,
-            TRANSACT_ITEMS_MEMBER,
-            crate::state::TRANSACT_ITEMS_MEMBER_PATH,
-            |input: &crate::ops::types::TransactGetItemsInput| &input.transact_items,
-            crate::state::rendered_transact_get_items,
-        ),
-        TRANSACT_WRITE_ITEMS => quoted_capped_list(
-            protocol,
-            req,
-            crate::ops::types::TRANSACT_WRITE_ITEMS_INPUT_SCHEMA,
-            TRANSACT_ITEMS_MEMBER,
-            crate::state::TRANSACT_ITEMS_MEMBER_PATH,
-            |input: &crate::ops::types::TransactWriteItemsInput| &input.transact_items,
-            crate::state::rendered_transact_write_items,
         ),
         _ => None,
     }
@@ -619,9 +602,10 @@ fn broken_bounds(member: &::aws_smithy_schema::Schema, document: &Value) -> Vec<
         .collect()
 }
 
-/// The violation the value a table-naming member carried earns for breaking the form a
-/// table NAME takes — at most ONE, for the first rule it broke in the order that form states
-/// them, because a refusal counts one violation per member.
+/// The violations the value a table-naming member carried earns for breaking the form a
+/// table NAME takes — ONE PER RULE it broke, in the order that form states them, because the
+/// form is the whole shape the value has to have and a refusal that reported one of its rules
+/// would send the caller back for the other.
 ///
 /// The member admits a table's ARN as well as its name, so the bound the MODEL declares on it
 /// is wider than the form a name takes, and the clauses a caller reads are this form's: the
@@ -658,6 +642,7 @@ pub fn table_name_form_violations(req: &RtRequest) -> Vec<Violation> {
     };
     let echoed = crate::state::echoed_table_name(submitted);
     crate::state::submitted_table_name_rules(submitted)
+        .into_iter()
         .map(|rule| Violation {
             path: ::aws_smithy_schema_server::constraints::path::member(TABLE_NAME_MEMBER),
             kind: match rule {
@@ -671,10 +656,9 @@ pub fn table_name_form_violations(req: &RtRequest) -> Vec<Violation> {
                     ViolationKind::Pattern(pattern.to_string())
                 }
             },
-            value: Some(echoed),
+            value: Some(echoed.clone()),
             sensitive: false,
         })
-        .into_iter()
         .collect()
 }
 

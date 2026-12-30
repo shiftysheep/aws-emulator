@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iam-awsidentitymanagementv20100508.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iam#CreatePolicyRequest")]
+// `skip_validation = ["PolicyDocument"]`: the character count `policyDocumentType` declares
+// is no bound on the text a request may carry — what bounds a policy is its SIZE, measured
+// with whitespace left out — so this operation reaches that member's boundary verdict itself
+// (`crate::state::policy_document_refusal`). Every other member keeps its modelled bounds at
+// the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.iam#CreatePolicyRequest",
+    skip_validation = ["PolicyDocument"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreatePolicyInput {
     pub policy_name: String,

@@ -422,20 +422,20 @@ async fn a_directory_this_account_does_not_hold_is_refused_by_every_operation() 
 
     // A directory this account never created, in several forms the modelled `DirectoryId`
     // pattern `^d-[0-9a-f]{10}$` admits...
-    let mut absent: Vec<String> = vec![
+    let never_issued: Vec<String> = vec![
         "d-0000000000".to_string(),
         "d-00000000ff".to_string(),
         "d-abcdef0123".to_string(),
         "d-ffffffffff".to_string(),
     ];
-    // ...and one that existed, with a subscription, until it was deleted, so the refusal
-    // follows the store rather than the shape of the id.
+    // ...and one that existed, with a subscription, until it was deleted: the two MUTATIONS are
+    // refused the same way, because the account holds no directory under the id, while the
+    // LISTING is served and reports nothing, because the id is one this account WAS issued.
     let doomed = create_directory(&router, minimal_create("doomed.example.com"), "absent").await;
     subscribe(&router, &doomed, "doomed-group", "absent").await;
     crate::harness::delete_directory_and_wait(&router, &doomed, "absent: delete").await;
-    absent.push(doomed.clone());
 
-    for directory_id in &absent {
+    for directory_id in &never_issued {
         for (operation, body) in [
             (
                 "CreateLogSubscription",
@@ -472,6 +472,33 @@ async fn a_directory_this_account_does_not_hold_is_refused_by_every_operation() 
             );
         }
     }
+
+    // The same two mutations are refused for the id whose directory was deleted, while the
+    // listing scoped by it is served and reports nothing.
+    for (operation, body) in [
+        (
+            "CreateLogSubscription",
+            json!({ "DirectoryId": &doomed, "LogGroupName": "nowhere" }),
+        ),
+        ("DeleteLogSubscription", json!({ "DirectoryId": &doomed })),
+    ] {
+        let case = format!("{operation} against the deleted {doomed}");
+        refused(
+            &router,
+            operation,
+            body,
+            "EntityDoesNotExistException",
+            &case,
+        )
+        .await;
+    }
+    let case = format!("ListLogSubscriptions against the deleted {doomed}");
+    let gone = list(&router, json!({ "DirectoryId": &doomed }), &case).await;
+    assert!(
+        gone.is_empty(),
+        "case {case:?}: expected the subscriptions of the deleted directory to be reported as \
+         none, got {gone:?}"
+    );
 
     // A directory that exists but forwards no logs is a different failure: the delete is
     // refused for the missing SUBSCRIPTION, naming that directory.

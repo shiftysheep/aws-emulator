@@ -100,6 +100,63 @@ pub const IMPORT_IMAGE_LICENSE_TYPES: [&str; 2] = [
     IMPORT_IMAGE_LICENSE_TYPE_BYOL,
 ];
 
+/// Refuse a `LicenseType` outside the catalog [`IMPORT_IMAGE_LICENSE_TYPES`] publishes: HTTP
+/// 400 [`INVALID_PARAMETER`].
+///
+/// Recorded behaviour: VM Import/Export answers the malformed PARAMETER rather than the value
+/// class, in the sentence [`invalid_vm_import_parameter_message`] words for the `license-type`
+/// parameter.
+pub fn invalid_import_license_type<E>(license_type: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        invalid_vm_import_parameter_message(VM_IMPORT_LICENSE_TYPE_PARAMETER, license_type),
+    )
+}
+
+/// How the `LicenseType` member is named where VM Import/Export refuses it: the parameter name
+/// that service spells it with, which is the hyphenated form rather than the member's own
+/// spelling.
+pub const VM_IMPORT_LICENSE_TYPE_PARAMETER: &str = "license-type";
+
+/// How the `DiskImageFormat` member is named where VM Import/Export refuses it, on the same
+/// terms as [`VM_IMPORT_LICENSE_TYPE_PARAMETER`].
+pub const VM_IMPORT_DISK_IMAGE_FORMAT_PARAMETER: &str = "disk-image-format";
+
+/// Refuse a `DiskImageFormat` outside the modelled `DiskImageFormat` catalog: HTTP 400
+/// [`INVALID_PARAMETER`], in VM Import/Export's own words for a parameter it cannot read
+/// ([`invalid_vm_import_parameter_message`]).
+///
+/// The same answer the request boundary gives for that member
+/// ([`member_catalog_refusal`]), so the backstop a handler keeps and the refusal a wire request
+/// actually reaches cannot drift apart.
+pub fn invalid_export_disk_image_format<E>(disk_image_format: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        invalid_vm_import_parameter_message(
+            VM_IMPORT_DISK_IMAGE_FORMAT_PARAMETER,
+            disk_image_format,
+        ),
+    )
+}
+
+/// How VM Import/Export states a value it cannot read as the parameter `parameter`: `Parameter
+/// <parameter> (<VALUE>) has an invalid format.`
+///
+/// Recorded behaviour, and the ONE wording of that class, so every member of this surface whose
+/// value the service cannot read is refused in one sentence: the fixed text is `Parameter `, ` (`
+/// and `) has an invalid format.`, and the one variable part is the value the request sent,
+/// UPPER-CASED — the form the service reads these values in, which is also why a value differing
+/// from a published one only in case is SERVED. The echo is bounded by the one reader every
+/// refusal of this crate quotes a caller-chosen value through ([`echoed_resource_id`]).
+pub fn invalid_vm_import_parameter_message(parameter: &str, value: &str) -> String {
+    format!(
+        "Parameter {parameter} ({value}) has an invalid format.",
+        value = echoed_resource_id(&value.to_uppercase()),
+    )
+}
+
 /// The disk image formats a disk container may carry: "Valid values: OVA | VHD | VHDX |
 /// VMDK | RAW" (`ImageDiskContainer$Format`).
 pub const IMPORT_DISK_IMAGE_FORMATS: [&str; 5] = ["OVA", "VHD", "VHDX", "VMDK", "RAW"];
@@ -213,18 +270,22 @@ impl ImportImageTaskRecord {
     }
 }
 
-/// The size, in whole GiB, of the EBS volume a disk image of `disk_image_size` GiB needs:
-/// "the size of the uploaded disk image, in GiB" (`ClientData$UploadSize`) rounded UP,
-/// because a volume a GiB short of the disk could not hold it.
+/// The size, in whole GiB, of the EBS volume a disk image of `disk_image_size` BYTES needs:
+/// "the size of the disk in the snapshot" (`SnapshotTaskDetail$DiskImageSize`), which an import
+/// task reports in bytes ([`imported_disk_image_bytes`]), rounded UP to the next whole GiB,
+/// because a volume a byte short of the disk could not hold it.
 ///
-/// `None` for a size no disk has — a size the request never named is `None` before it gets
-/// here, and one that is not a finite number of at least one GiB names no volume either, so
-/// the caller falls back to the size it would have used anyway. The ONE reader of that
-/// rounding for every kind of VM import, so an imported AMI's root volume and an imported
-/// snapshot's volume cannot disagree about the same disk.
+/// `None` for a size no disk has — a size the request never named and no object could be read
+/// for is `None` before it gets here, and one that is not a finite number of at least one byte
+/// names no volume either, so the caller falls back to the size it would have used anyway. A
+/// disk SMALLER than one GiB still needs a volume, so it needs the smallest one there is: a
+/// whole GiB. The ONE reader of that rounding for every kind of VM import, so an imported AMI's
+/// root volume and an imported snapshot's volume cannot disagree about the same disk.
 pub fn imported_disk_volume_size(disk_image_size: f64) -> Option<i32> {
-    (disk_image_size.is_finite() && disk_image_size >= 1.0)
-        .then(|| i32::try_from(disk_image_size.ceil() as i64).unwrap_or(i32::MAX))
+    (disk_image_size.is_finite() && disk_image_size >= 1.0).then(|| {
+        let gibibytes = (disk_image_size / BYTES_PER_GIBIBYTE).ceil().max(1.0);
+        i32::try_from(gibibytes as i64).unwrap_or(i32::MAX)
+    })
 }
 
 /// The percentage of progress an import running from `started_at` to `ends_at` has made by
@@ -2543,4 +2604,46 @@ pub fn verified_access_instance_limit_exceeded<E>(
         400,
         message,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The EBS volume an imported disk needs is measured in WHOLE GiB and is never smaller than
+    /// the disk: the size an import task reports is a count of BYTES
+    /// ([`imported_disk_image_bytes`]), so the volume is that count rounded UP to the next
+    /// gibibyte — one gibibyte for every disk below that unit, since a volume has to hold the
+    /// disk and there is no smaller one.
+    ///
+    /// The rows span what the rule generalises over: a disk of a few bytes, one exactly one
+    /// gibibyte, one byte each side of that bound, several gibibytes exactly and a byte past
+    /// them — plus the sizes no disk has, which name no volume at all.
+    #[test]
+    fn an_imported_disk_needs_a_volume_of_whole_gibibytes() {
+        let gibibyte = BYTES_PER_GIBIBYTE;
+        // (case, the bytes the disk holds, the volume it needs in GiB)
+        let cases: [(&str, f64, Option<i32>); 9] = [
+            ("a disk of a few bytes", 7.0, Some(1)),
+            ("a disk one byte short of a gibibyte", gibibyte - 1.0, Some(1)),
+            ("a disk of exactly one gibibyte", gibibyte, Some(1)),
+            ("a disk one byte past a gibibyte", gibibyte + 1.0, Some(2)),
+            ("a disk of exactly four gibibytes", gibibyte * 4.0, Some(4)),
+            (
+                "a disk one byte past four gibibytes",
+                gibibyte * 4.0 + 1.0,
+                Some(5),
+            ),
+            ("a disk of no bytes at all", 0.0, None),
+            ("a size below one byte", 0.5, None),
+            ("a size that is no number", f64::NAN, None),
+        ];
+        for (case, bytes, expected) in cases {
+            let answered = imported_disk_volume_size(bytes);
+            assert_eq!(
+                answered, expected,
+                "case {case:?}: expected {expected:?} GiB for {bytes} bytes, got {answered:?}"
+            );
+        }
+    }
 }

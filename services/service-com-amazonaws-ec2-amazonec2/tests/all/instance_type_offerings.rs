@@ -16,9 +16,10 @@
 //!    none, where the whole modelled `InstanceType` catalog is offered), its Availability
 //!    Zones for `availability-zone`, their AZ IDs for `availability-zone-id`, and nothing
 //!    for `outpost`, because no operation of this emulator creates an Outpost. Not every
-//!    zone offers every type — the Region's newest zone offers only the current generations
-//!    — which is why the describe reports per location at all. A `LocationType` outside the
-//!    modelled enum is refused.
+//!    zone offers every type — the Region's newest zone offers only the current generations,
+//!    and a zone AWS has stopped extending offers only the hardware installed before it
+//!    stopped — which is why the describe reports per location at all. A `LocationType`
+//!    outside the modelled enum is refused.
 //! 2. `Filters` (`instance-type`, `location`) are ANDed with one another and ORed over
 //!    each filter's values, with EC2's `*` and `?` wildcards; a filter the operation
 //!    does not document is refused with `InvalidParameterValue`.
@@ -162,8 +163,38 @@ fn location_type(value: &str) -> Vec<(String, String)> {
 /// (`smithy_query(query="shape",shape="InstanceType")`) used as the narrowing filter in
 /// the location tests. None of them is cited by the issue this suite closes, and they
 /// span four generations and three architectures — and every one of them is CURRENT
-/// generation, so every zone of a Region offers them ([`every_zone`]).
+/// generation, so every zone of a Region offers at least the Xen-hypervisor one of them
+/// ([`every_zone`]).
 const CATALOG_SAMPLE: [&str; 4] = ["t2.nano", "m5.large", "c6g.medium", "r7iz.32xlarge"];
+
+/// The entries of [`CATALOG_SAMPLE`] built on the AWS Nitro System — which is every one of
+/// them but the burstable Xen family's `t2.nano`.
+///
+/// A zone AWS has stopped extending ([`CONSTRAINED_ZONES`]) got none of the Nitro hardware,
+/// so it offers none of these while the Xen entry beside them is offered there too.
+const NITRO_SAMPLE: [&str; 3] = ["m5.large", "c6g.medium", "r7iz.32xlarge"];
+
+/// The Availability Zones AWS publishes a REDUCED offering set for, by zone NAME.
+///
+/// A zone AWS has run out of room to grow in keeps the hardware already installed in it and
+/// gets none of the newer kind, so its published offering set names none of the families
+/// built on the AWS Nitro System while the Xen-hypervisor families beside them are still
+/// offered there (`crate::state::location_offers_instance_type`).
+const CONSTRAINED_ZONES: [&str; 1] = ["us-east-1e"];
+
+/// The locations of `region` that offer no Nitro type, named the way `in_zone_order` names
+/// that Region's locations — by zone name or by AZ ID.
+///
+/// A zone of [`CONSTRAINED_ZONES`] is taken at its POSITION in the Region's published zone
+/// order, so the same physical zone is named whichever spelling a request asked for.
+fn constrained_locations(region: &str, in_zone_order: &[String]) -> BTreeSet<String> {
+    zone_names_in_zone_order(region)
+        .iter()
+        .zip(in_zone_order)
+        .filter(|(zone_name, _)| CONSTRAINED_ZONES.contains(&zone_name.as_str()))
+        .map(|(_, location)| location.clone())
+        .collect()
+}
 
 /// The Availability Zone NAMES `region` publishes, in the order it publishes them — the
 /// last of them being the Region's NEWEST zone.
@@ -202,8 +233,9 @@ fn zone_ids_in_zone_order(region: &str) -> Vec<String> {
 
 /// Every Availability Zone `region` publishes, by name.
 ///
-/// The current-generation types are offered in all of them: AWS installs current hardware
-/// wherever a Region has capacity, so no zone of a Region lacks a current generation
+/// Every zone offers at least the Xen-hypervisor entry of [`CATALOG_SAMPLE`]: AWS installs
+/// current hardware wherever a Region has room, and the zones it has stopped extending keep
+/// the hardware already installed in them
 /// (`crate::state::location_offers_instance_type`).
 fn every_zone(region: &str) -> BTreeSet<String> {
     zone_names_in_zone_order(region).into_iter().collect()
@@ -303,14 +335,33 @@ async fn each_location_type_reports_the_locations_of_its_own_kind() {
                 expected_locations,
                 "case {case:?}/{region}: expected offerings in {expected_locations:?}, got {body}"
             );
-            // Every location of the kind offers each filtered instance type.
+            // Every location of the kind offers each filtered instance type, except a zone
+            // AWS has stopped extending, which offers only the ones that are not built on the
+            // Nitro System.
+            let constrained = match case {
+                "availability-zone" => {
+                    constrained_locations(region, &zone_names_in_zone_order(region))
+                }
+                "availability-zone-id" => {
+                    constrained_locations(region, &zone_ids_in_zone_order(region))
+                }
+                _ => BTreeSet::new(),
+            };
             let reported = offerings(case, &body);
             assert_eq!(
                 reported.len(),
-                expected_locations.len() * CATALOG_SAMPLE.len(),
-                "case {case:?}/{region}: expected each location to offer every filtered type, got {reported:?}"
+                expected_locations.len() * CATALOG_SAMPLE.len()
+                    - constrained.len() * NITRO_SAMPLE.len(),
+                "case {case:?}/{region}: expected each location to offer every filtered type \
+                 its hardware has, got {reported:?}"
             );
             for offering in &reported {
+                assert!(
+                    !constrained.contains(&offering.location)
+                        || !NITRO_SAMPLE.contains(&offering.instance_type.as_str()),
+                    "case {case:?}/{region}: a zone AWS has stopped extending offers no Nitro \
+                     type, got {offering:?}"
+                );
                 let expected_type = if case == "absent" { "region" } else { case };
                 assert_eq!(
                     offering.location_type, expected_type,
@@ -419,16 +470,22 @@ async fn every_catalogued_instance_type_is_offered_in_the_region() {
 }
 
 /// A Region's NEWEST Availability Zone — the last zone it publishes — offers only the
-/// CURRENT-generation instance types, while every zone built before it offers the previous
-/// generations as well.
+/// CURRENT-generation instance types, and a zone AWS has stopped extending
+/// ([`CONSTRAINED_ZONES`]) offers none of the types built on the AWS Nitro System, while
+/// every other zone offers everything its Region is.
 ///
-/// A family AWS has retired was never installed in a zone added after that retirement, so the
-/// newest zone reports no offering of it: a client choosing a zone by the offerings reads one
-/// zone fewer for a retired family than for a current one. Both spellings of a zone answer the
+/// Which zone lacks which type is a fact of the hardware installed in that zone: a family AWS
+/// has retired was never installed in a zone added after that retirement, so the newest zone
+/// reports no offering of it, and a zone AWS has run out of room to grow in got none of the
+/// Nitro hardware, so it reports no offering of a Nitro type whichever generation it is. A
+/// client choosing a zone by the offerings therefore reads one zone fewer for a retired family
+/// than for a current one, and fewer again for a Nitro type in a Region that publishes a
+/// reduced zone. Both spellings of a zone answer the
 /// same, a zone id naming the same zone as its name, and the `region` location reports the
 /// type whichever generation it is, a Region offering a type wherever any of its zones does.
 ///
-/// The rows span both sides of AWS's "Previous generation instances" list — five retired
+/// The rows span both sides of AWS's "Previous generation instances" list and both sides of
+/// the Nitro line — five retired
 /// families and five current ones, across general purpose, compute optimized, burstable,
 /// storage optimized and accelerated families, x86 and Graviton, and sizes from `medium` to a
 /// whole host — none of them cited by the issue this test closes except as the class it names.
@@ -438,21 +495,22 @@ async fn every_catalogued_instance_type_is_offered_in_the_region() {
 #[tokio::test]
 async fn the_newest_zone_offers_only_the_current_generations() {
     let (router, _engine) = super::ec2_query::emulator();
-    // (case, instance type, whether AWS still lists the family as current generation)
-    const TYPES: [(&str, &str, bool); 10] = [
-        ("retired general purpose", "m2.4xlarge", false),
-        ("retired compute optimized", "c1.medium", false),
-        ("retired burstable", "t1.micro", false),
-        ("retired storage optimized", "i2.8xlarge", false),
-        ("retired graviton whole host", "a1.metal", false),
-        ("current general purpose", "m5.large", true),
-        ("current storage optimized", "i4i.metal", true),
-        ("current accelerated", "inf1.24xlarge", true),
-        ("current graviton", "r6g.medium", true),
-        ("current whole host", "c7i.metal-48xl", true),
+    // (case, instance type, whether AWS still lists the family as current generation, whether
+    // the type is built on the AWS Nitro System)
+    const TYPES: [(&str, &str, bool, bool); 10] = [
+        ("retired general purpose", "m2.4xlarge", false, false),
+        ("retired compute optimized", "c1.medium", false, false),
+        ("retired burstable", "t1.micro", false, false),
+        ("retired storage optimized", "i2.8xlarge", false, false),
+        ("retired graviton whole host", "a1.metal", false, true),
+        ("current general purpose", "m5.large", true, true),
+        ("current storage optimized", "i4i.metal", true, true),
+        ("current accelerated", "inf1.24xlarge", true, true),
+        ("current graviton", "r6g.medium", true, true),
+        ("current whole host", "c7i.metal-48xl", true, true),
     ];
 
-    for (row, instance_type, current_generation) in TYPES {
+    for (row, instance_type, current_generation, nitro) in TYPES {
         for region in ["eu-west-1", "us-west-2", "us-east-1"] {
             let forms: [(&str, Vec<String>); 2] = [
                 ("availability-zone", zone_names_in_zone_order(region)),
@@ -460,11 +518,16 @@ async fn the_newest_zone_offers_only_the_current_generations() {
             ];
             for (form, in_zone_order) in forms {
                 let case = format!("{row} {instance_type} in {region} by {form}");
-                let expected: BTreeSet<String> = if current_generation {
+                let mut expected: BTreeSet<String> = if current_generation {
                     in_zone_order.iter().cloned().collect()
                 } else {
                     all_but_the_newest(&in_zone_order)
                 };
+                if nitro {
+                    for location in constrained_locations(region, &in_zone_order) {
+                        expected.remove(&location);
+                    }
+                }
                 let mut params = location_type(form);
                 params.extend(filters(&[("instance-type", &[instance_type])]));
                 let (status, body) = describe(&router, region, &params).await;

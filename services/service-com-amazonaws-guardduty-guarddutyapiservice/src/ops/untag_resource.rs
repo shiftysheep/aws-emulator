@@ -8,10 +8,16 @@
 //! [`crate::state::ComAmazonawsGuarddutyGuarddutyapiserviceState::tagged_resource_tags_mut`],
 //! which hands back the tag map on the resource's OWN record, so a later
 //! `GetDetector`/`GetIPSet`/`GetFilter`/`GetThreatIntelSet`/`GetTrustedEntitySet`/
-//! `GetThreatEntitySet`/`DescribePublishingDestination` reports exactly the map this
+//! `GetThreatEntitySet`/`DescribePublishingDestination`/`GetMalwareProtectionPlan`
+//! reports exactly the map this
 //! call left behind. Removal is by KEY and is idempotent: a key the resource does not
 //! carry is removed by having never been there, which is the state the request asks
 //! for, and every other key — and every other resource — is left alone.
+//!
+//! The ARN form this endpoint admits is the set of ARNs this service mints for a
+//! resource that carries tags — a Malware Protection plan's among them — rather than
+//! the `@pattern` on `GuardDutyArn` below (see `ListTagsForResource`), which is why
+//! the member carries `skip_validation` in [`crate::ops::types`].
 //!
 //! An ARN this endpoint resolves no resource for is refused with HTTP 400 under the
 //! `InvalidInputException` class rather than answered with a hollow 204.

@@ -50,7 +50,12 @@
 //! have. The same restriction stated on a VALUE rather than on a member's presence is
 //! refused beside it ([`crate::state::segment_audio_rendition_group_violation`], a
 //! multiview channel's endpoint cannot be asked to unbundle its audio rendition group,
-//! `MULTIVIEW_TS_USE_AUDIO_RENDITION_GROUP_DISABLED`), as are the members of a filter
+//! `MULTIVIEW_TS_USE_AUDIO_RENDITION_GROUP_DISABLED`; and
+//! [`crate::state::segment_ts_id3_configuration_violation`], the packed-audio ID3 tag
+//! layout that shares one tag with the transport stream timestamp is offered only on a TS
+//! container endpoint under an HLS-input channel,
+//! `TS_ID3_CONFIGURATION_INCOMPATIBLE_CONTAINER_TYPE` /
+//! `TS_ID3_CONFIGURATION_INCOMPATIBLE_INPUT_TYPE`), as are the members of a filter
 //! block such an endpoint may not be configured with
 //! ([`crate::state::filter_configuration_input_type_violation`],
 //! `MULTIVIEW_INPUT_TYPE_WITH_FILTER_CONFIGURATION`). A pin such a channel DOES carry is
@@ -548,6 +553,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint of every input type carries at some values only.
         if let Some(rejection) = crate::state::segment_audio_rendition_group_violation(
             input.segment.as_ref(),
+            &input_type,
+        ) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // The other value-restricted segment member, which reads BOTH the endpoint's own
+        // container format and its parent's input type: the packed-audio ID3 tag layout
+        // that shares one tag with the transport stream timestamp exists only on an
+        // endpoint that packages packed-audio segments under the ingest the model offers
+        // it for, so a request asking for it anywhere else is refused with the
+        // discriminator the model names for the half it missed.
+        if let Some(rejection) = crate::state::segment_ts_id3_configuration_violation(
+            input.segment.as_ref(),
+            &input.container_type,
             &input_type,
         ) {
             return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());

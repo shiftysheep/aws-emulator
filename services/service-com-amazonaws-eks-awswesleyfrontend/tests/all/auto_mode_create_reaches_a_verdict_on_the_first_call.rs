@@ -53,7 +53,7 @@ use crate::wire::{emulator_with_identity, error_code, query, Answer};
 /// with, written out here rather than read from the crate's own constant so this suite
 /// pins the WORDING a client branches on. Entirely fixed text: it carries nothing of the
 /// request.
-const NODE_ROLE_DOES_NOT_EXIST: &str = "Provided NodeRole does not exist";
+pub(crate) const NODE_ROLE_DOES_NOT_EXIST: &str = "Provided NodeRole does not exist";
 
 /// The cluster role every row passes, so what tells the rows apart is their NODE role.
 const CLUSTER_ROLE: &str = "autoModeVerdictClusterRole";
@@ -68,9 +68,33 @@ const NODE_ROLE_PRINCIPAL: &str = "ec2.amazonaws.com";
 /// IAM's own API version, the one every setup call below is made against.
 const IAM_API_VERSION: &str = "2010-05-08";
 
+/// Create the cluster's OWN role in IAM — the one every row of [`ROWS`] passes, so each
+/// row is judged on its NODE role alone. Shared with the suites that drive those same
+/// rows, so the premise they all rest on is set up the one way.
+pub(crate) async fn create_cluster_role(router: &MultiServiceRouter) {
+    let (status, body) = query(
+        router,
+        "iam",
+        IAM_API_VERSION,
+        "CreateRole",
+        &[
+            ("RoleName", CLUSTER_ROLE.to_string()),
+            (
+                "AssumeRolePolicyDocument",
+                service_trust_policy(CLUSTER_ROLE_PRINCIPAL),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: the cluster role must be created, got {status} {body}"
+    );
+}
+
 /// What IAM holds for the role a row names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Held {
+pub(crate) enum Held {
     /// IAM holds the role.
     Yes,
     /// IAM held it, and the role was deleted.
@@ -81,29 +105,29 @@ enum Held {
 
 /// One row: the Auto Mode request a client makes, and what IAM holds for the node role it
 /// names.
-struct Row {
-    case: &'static str,
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
     /// The cluster the row asks for, unique per row so one row's store is not another's.
-    cluster: &'static str,
+    pub(crate) cluster: &'static str,
     /// The role's own name, unique per row so one row's IAM state is not another's.
-    role_name: &'static str,
+    pub(crate) role_name: &'static str,
     /// The path the role is created under, `None` for the path `CreateRole` uses by
     /// default.
-    path: Option<&'static str>,
-    held: Held,
+    pub(crate) path: Option<&'static str>,
+    pub(crate) held: Held,
     /// The node pools the compute capability names. `general-purpose` and `system` are the
     /// built-in pools EKS Auto Mode publishes (`ComputeConfigRequest$nodePools`); nothing
     /// in this rule depends on which they are, only that the capability names some.
-    node_pools: &'static [&'static str],
+    pub(crate) node_pools: &'static [&'static str],
     /// The `accessConfig.authenticationMode` the cluster is created in, `None` for a
     /// request carrying no `accessConfig` at all.
-    authentication_mode: Option<&'static str>,
+    pub(crate) authentication_mode: Option<&'static str>,
     /// `bootstrapSelfManagedAddons`, `None` for a request that leaves it out.
-    bootstrap_self_managed_addons: Option<bool>,
+    pub(crate) bootstrap_self_managed_addons: Option<bool>,
 }
 
 /// The rows (see the module docs).
-const ROWS: &[Row] = &[
+pub(crate) const ROWS: &[Row] = &[
     Row {
         case: "one node pool, API authentication, and no self-managed add-ons",
         cluster: "auto-mode-verdict-api",
@@ -167,7 +191,7 @@ const ROWS: &[Row] = &[
 ];
 
 /// The ARN of the row's role, under the path it was created at.
-fn row_role_arn(row: &Row) -> String {
+pub(crate) fn row_role_arn(row: &Row) -> String {
     match row.path {
         None => role_arn(row.role_name),
         Some(path) => role_arn(&format!("{}{}", path.trim_start_matches('/'), row.role_name)),
@@ -176,7 +200,7 @@ fn row_role_arn(row: &Row) -> String {
 
 /// The `CreateCluster` body the row makes: the three capabilities EKS Auto Mode is made of,
 /// enabled together, with the row's node pools and the role their instances run as.
-fn auto_mode_request(row: &Row) -> Value {
+pub(crate) fn auto_mode_request(row: &Row) -> Value {
     let mut body = json!({
         "name": row.cluster,
         "roleArn": role_arn(CLUSTER_ROLE),
@@ -201,7 +225,7 @@ fn auto_mode_request(row: &Row) -> Value {
 /// Put the row's node role into IAM in the state its case is about, and read back what IAM
 /// answers about it — the rule is grounded in that answer, so it is asserted rather than
 /// assumed from the calls above it.
-async fn settle_node_role(router: &MultiServiceRouter, row: &Row) {
+pub(crate) async fn settle_node_role(router: &MultiServiceRouter, row: &Row) {
     let case = row.case;
     if row.held != Held::Never {
         let mut parameters = vec![
@@ -315,7 +339,7 @@ fn assert_served(row: &Row, answer: &Answer) {
 
 /// Assert the refusal a node role IAM does not hold earns: the class, the status, and the
 /// sentence — all of it fixed text.
-fn assert_node_role_refusal(case: &str, answer: &Answer) {
+pub(crate) fn assert_node_role_refusal(case: &str, answer: &Answer) {
     assert_eq!(
         (answer.status, error_code(answer).as_str()),
         (400, "InvalidParameterException"),
@@ -335,26 +359,7 @@ fn assert_node_role_refusal(case: &str, answer: &Answer) {
 async fn an_auto_mode_create_is_answered_on_the_call_that_makes_it() {
     let router = emulator_with_identity();
 
-    // The cluster's own role, which every row passes, so each row is judged on its NODE
-    // role alone.
-    let (status, body) = query(
-        &router,
-        "iam",
-        IAM_API_VERSION,
-        "CreateRole",
-        &[
-            ("RoleName", CLUSTER_ROLE.to_string()),
-            (
-                "AssumeRolePolicyDocument",
-                service_trust_policy(CLUSTER_ROLE_PRINCIPAL),
-            ),
-        ],
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "setup: the cluster role must be created, got {status} {body}"
-    );
+    create_cluster_role(&router).await;
 
     for row in ROWS {
         let case = row.case;
@@ -424,25 +429,7 @@ async fn the_node_role_refusal_is_grounded_in_iam_alone() {
         bootstrap_self_managed_addons: Some(false),
     };
     let case = row.case;
-
-    let (status, body) = query(
-        &router,
-        "iam",
-        IAM_API_VERSION,
-        "CreateRole",
-        &[
-            ("RoleName", CLUSTER_ROLE.to_string()),
-            (
-                "AssumeRolePolicyDocument",
-                service_trust_policy(CLUSTER_ROLE_PRINCIPAL),
-            ),
-        ],
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "setup: the cluster role must be created, got {status} {body}"
-    );
+    create_cluster_role(&router).await;
 
     let refused = create(&router, &auto_mode_request(&row)).await;
     assert_node_role_refusal(case, &refused);

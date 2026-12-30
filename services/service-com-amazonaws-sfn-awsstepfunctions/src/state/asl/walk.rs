@@ -2151,6 +2151,9 @@ impl Interpreter<'_> {
             frames: Vec::new(),
             // A `Wait` state's span spends no retrier ([`super::ParkedWait::retries_taken`]).
             retries_taken: Vec::new(),
+            // And the scope the states after the wait read, which is the one in force
+            // here ([`super::ParkedWait::variables`]).
+            variables: self.variables.clone(),
         })
     }
 
@@ -2217,6 +2220,9 @@ impl Interpreter<'_> {
             // leaves each of them ([`Interpreter::run_branches`]).
             frames: Vec::new(),
             retries_taken: taken.to_vec(),
+            // The scope the next attempt of the state reads, which is the one in force
+            // here ([`super::ParkedWait::variables`]).
+            variables: self.variables.clone(),
         })
     }
 
@@ -3227,6 +3233,9 @@ impl Interpreter<'_> {
                         // suspension passes through records its own frame
                         // ([`Interpreter::run_branches`]).
                         frames: Vec::new(),
+                        // And the scope the state reads when the job's outcome carries
+                        // the execution on ([`ParkedJob::variables`]).
+                        variables: me.variables.clone(),
                     });
                 }
                 (Ok(result), None) => {
@@ -3282,6 +3291,10 @@ impl Interpreter<'_> {
                                         // enclose this one, as the walk leaves each of
                                         // them ([`Interpreter::run_branches`]).
                                         frames: Vec::new(),
+                                        // And the scope the state reads when the answer
+                                        // carries the execution on
+                                        // ([`ScheduledActivity::variables`]).
+                                        variables: me.variables.clone(),
                                     });
                                 }
                             }

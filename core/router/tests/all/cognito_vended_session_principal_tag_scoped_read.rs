@@ -390,10 +390,10 @@ enum Expected {
 
 #[test]
 fn a_vended_sessions_principal_tag_scopes_its_object_reads() {
-    std::thread::Builder::new()
-        .name("cognito-vended-session-principal-tag".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "cognito-vended-session-principal-tag",
+        BOOT_STACK_SIZE,
+        || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -602,8 +602,6 @@ fn a_vended_sessions_principal_tag_scopes_its_object_reads() {
                     }
                 }
             }
-        })
-        .expect("spawn the cognito-principal-tag thread")
-        .join()
-        .expect("a vended session's principal tag must scope its object reads");
+        },
+    );
 }

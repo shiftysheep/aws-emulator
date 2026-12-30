@@ -139,3 +139,43 @@ pub async fn unresolvable_kms_key_id(
         .await
         .then(|| INVALID_KMS_KEY_ID.to_string())
 }
+
+/// What Amazon Bedrock answers a request whose `kmsKeyId` names a key in a lifecycle state it
+/// cannot use the key in — one whose deletion is scheduled, one its owner disabled, one whose
+/// material is not there yet.
+///
+/// RECORDED behaviour, and the FIXED text of that error class: it names neither the key nor the
+/// state, so one sentence answers every state a key cannot be used in. It is THIS service's
+/// sentence: what AWS KMS answered about the key decided the class, and KMS's own wording —
+/// which interpolates the key's ARN — belongs to the call this service made rather than to the
+/// request its caller made.
+pub const INCOMPATIBLE_KMS_KEY_STATE: &str = "The state of the KMS key you provided isn't \
+     compatible with the operation. Check the state and try again.";
+
+/// The refusal a request earns for naming through `kms_key_id` a key whose own lifecycle state
+/// admits no cryptographic use, or `None` when the key's state admits it — and for a request
+/// naming no key at all.
+///
+/// Asked of the service that OWNS keys, through the tree's one reading of a key identifier
+/// against it ([`::service_common::kms_key::described_key`]) and judged by the one reading of a
+/// key state ([`::service_common::kms_key::DescribedKey::state_that_admits_no_use`]), so what is
+/// refused rests on what AWS KMS ANSWERED: an answer about KMS rather than about the key, one
+/// that could not be read, and an emulator with no KMS mounted to ask establish nothing and the
+/// write goes through — the bar every cross-service resolution of this service is held to.
+///
+/// Call it with NO store of this service held: it awaits.
+pub async fn unusable_kms_key_state(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kms_key_id: Option<&str>,
+) -> Option<String> {
+    let requested = kms_key_id.filter(|value| !value.is_empty())?;
+    let ::service_common::kms_key::KeyAnswer::Described(described) =
+        ::service_common::kms_key::described_key(ctx, region, requested).await
+    else {
+        return None;
+    };
+    described
+        .state_that_admits_no_use()
+        .map(|_| INCOMPATIBLE_KMS_KEY_STATE.to_string())
+}

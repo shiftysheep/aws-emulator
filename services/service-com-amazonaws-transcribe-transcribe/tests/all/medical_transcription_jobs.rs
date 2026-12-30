@@ -22,21 +22,20 @@
 //! scheme and format, each published `MediaSampleRateHertz` bound, every form of
 //! `OutputKey`, both `Type` values, PHI content identification, the optional settings,
 //! encryption and tag count), not over one row.
+//!
+//! Neither half of that lifecycle is RACED against the span the clock owes a job
+//! (`crate::state::JOB_TRANSITION_DELAY`): a test whose premise is a job still being
+//! processed holds the completion out of reach as the job is started
+//! (`crate::transcription_jobs::hold_jobs_in_flight`), and the one whose premise is a
+//! FINISHED job looks again until the family's own reader reports it settled
+//! (`Transcribe::medical_transcription_job_settled`). Nothing here sleeps for a span or
+//! reads the wall clock, so what these tests assert cannot turn on how fast the host runs.
 
-use std::time::Duration;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::transcription_jobs::{callers_address, Transcribe};
-
-/// Long enough for the `IN_PROGRESS -> COMPLETED` transition of a job started during
-/// the test to have fallen due: one span of `crate::state::JOB_TRANSITION_DELAY`
-/// (500 ms), with room for a slow machine.
-///
-/// Waited out with `std::thread::sleep`: the workspace enables tokio's `macros`,
-/// `rt` and `rt-multi-thread` features only, so `tokio::time::sleep` is not
-/// available here.
-const PAST_THE_TRANSITION: Duration = Duration::from_millis(900);
+use crate::transcription_jobs::{callers_address, hold_jobs_in_flight, Transcribe};
 
 /// The members `StartMedicalTranscriptionJob` accepts that the
 /// `MedicalTranscriptionJob` shape also carries, so a stored job must read them back
@@ -184,7 +183,17 @@ const STAGED_MEDIA: &[&str] = &[
 /// rule), and this family's terms come only from its table file — so these rows need the
 /// object store beside the service.
 async fn given_what_the_rows_name() -> Transcribe {
-    let transcribe = Transcribe::with_object_store();
+    given_what_the_rows_name_keeping_its_engine().await.0
+}
+
+/// [`given_what_the_rows_name`] with the engine the service is mounted on handed back
+/// too, for a test whose premise is a job still being PROCESSED: that job's completion
+/// is due at an instant stored on its record, so the premise is held by moving that
+/// instant out of reach (`crate::transcription_jobs::hold_jobs_in_flight`) rather than
+/// by the host getting through the test's calls before it falls due.
+async fn given_what_the_rows_name_keeping_its_engine() -> (Transcribe, Arc<engine::InMemoryEngine>)
+{
+    let (transcribe, engine) = Transcribe::with_object_store_keeping_its_engine();
     transcribe.given_media_objects(STAGED_MEDIA).await;
     for (_, request) in start_requests() {
         // The bucket a row directs its output into: a start naming one the object store
@@ -197,7 +206,7 @@ async fn given_what_the_rows_name() -> Transcribe {
         };
         transcribe.medical_vocabulary_ready(name).await;
     }
-    transcribe
+    (transcribe, engine)
 }
 
 /// `GetMedicalTranscriptionJob` for `name`.
@@ -210,14 +219,26 @@ async fn get(transcribe: &Transcribe, name: &str) -> crate::transcription_jobs::
         .await
 }
 
+/// What a job reports while it is still being PROCESSED, read back through its family's
+/// own reader.
+///
+/// The premise is a job the clock has not finished with, and completing it is due at an
+/// instant stored on its record (`crate::state::JOB_TRANSITION_DELAY`) — which also fills
+/// in the format and the sample rate the service DETERMINED and the settings the job RAN
+/// with, so a read that met a finished job would find members the request never named.
+/// So each job is HELD in flight as it is started
+/// (`crate::transcription_jobs::hold_jobs_in_flight`) rather than raced: the state the
+/// read below meets is then the one a fast host meets, and nothing it asserts turns on
+/// how fast this host is.
 #[tokio::test]
 async fn a_started_medical_transcription_job_reads_back_exactly_as_it_was_started() {
-    let transcribe = given_what_the_rows_name().await;
+    let (transcribe, engine) = given_what_the_rows_name_keeping_its_engine().await;
 
     for (case, request) in start_requests() {
         let started = transcribe
             .call("StartMedicalTranscriptionJob", request.clone())
             .await;
+        hold_jobs_in_flight(&engine);
         let job = started.ok(case)["MedicalTranscriptionJob"].clone();
 
         assert_eq!(
@@ -248,6 +269,17 @@ async fn a_started_medical_transcription_job_reads_back_exactly_as_it_was_starte
         let name = job_name(&request);
         let fetched = get(&transcribe, &name).await;
         let fetched = fetched.ok(case)["MedicalTranscriptionJob"].clone();
+
+        // The premise of everything below: the job this read met is the one the start
+        // stored, still being PROCESSED. Held there as it was started, so this says what
+        // the held record reports rather than how fast the host got here.
+        assert_eq!(
+            fetched["TranscriptionJobStatus"],
+            json!("IN_PROGRESS"),
+            "case {case:?}: the held job must still be IN_PROGRESS when it is read back, \
+             got {:?}",
+            fetched["TranscriptionJobStatus"]
+        );
 
         for member in ECHOED_MEMBERS {
             if let Some(sent) = request.get(*member) {
@@ -300,14 +332,15 @@ async fn a_medical_transcription_job_completes_once_its_processing_span_has_elap
             .ok(case);
     }
 
-    // One wait for every row, not one per row.
-    std::thread::sleep(PAST_THE_TRANSITION);
-
     for (case, request) in start_requests() {
         let name = job_name(&request);
 
-        let fetched = get(&transcribe, &name).await;
-        let job = fetched.ok(case)["MedicalTranscriptionJob"].clone();
+        // Nothing sleeps inside the service: the transition is due at an instant stored
+        // on the record, so the test looks again until the job has settled rather than
+        // waiting out a span (`Transcribe::medical_transcription_job_settled`).
+        let job = transcribe
+            .medical_transcription_job_settled(&name, None)
+            .await;
         assert_eq!(
             job["TranscriptionJobStatus"],
             json!("COMPLETED"),

@@ -458,7 +458,7 @@ pub fn open_callback(
     opening: &CallbackOpening,
     now: SystemTime,
 ) -> Result<String, String> {
-    if execution.status != EXECUTION_STATUS_RUNNING {
+    if !execution.is_live() {
         return Err("this run's durable execution is no longer running".to_string());
     }
     if execution.callbacks.len() >= MAX_EXECUTION_CALLBACKS {
@@ -561,11 +561,34 @@ fn polled_for_run(
         .and_then(|function| function.durable_executions.get_mut(execution))
         .ok_or_else(|| "this run's durable execution is no longer held".to_string())?;
     held.materialize(now);
+    // "While an execution is paused, Lambda doesn't invoke your function, but pending
+    // operations such as waits and callbacks continue to complete" (`PauseDurableExecution`):
+    // a client's signal is still accepted and still recorded on a paused execution
+    // ([`signal_callback`]), and what the pause holds back is the HANDLER it would be
+    // delivered to. So a reading taken while the execution is paused reports the wait this
+    // callback still is for the run, whatever has already been signalled to it, and the
+    // resume is what hands the run what arrived.
+    let paused = held.is_paused();
     let callback = held
         .callbacks
         .get(&callback_id)
         .ok_or_else(|| "this run holds no such callback".to_string())?;
+    if paused {
+        return Ok(waiting_callback_answer());
+    }
     Ok(callback_answer(callback))
+}
+
+/// The answer a reading of a callback the run is still WAITING on carries, as
+/// [`callback_answer`] spells one: the state and nothing it has come to, because it has come to
+/// nothing the run may be handed yet.
+#[must_use]
+fn waiting_callback_answer() -> ::serde_json::Value {
+    ::serde_json::json!({
+        "state": CALLBACK_STATE_WAITING,
+        "result": ::serde_json::Value::Null,
+        "error": ::serde_json::Value::Null,
+    })
 }
 
 /// Whether the document [`answered_for_run`] built reports a callback that is still WAITING:
@@ -788,7 +811,14 @@ pub fn signal_callback(
     if !execution.callbacks.contains_key(callback_id) {
         return Err(CallbackRefusal::InvalidId);
     }
-    if execution.status != EXECUTION_STATUS_RUNNING {
+    // A callback is open until it is signalled or its window closes, and only an execution
+    // that has ENDED closes it unsignalled: "while an execution is paused, Lambda doesn't
+    // invoke your function, but pending operations such as waits and callbacks continue to
+    // complete" (`PauseDurableExecution`), so a pause neither closes nor completes an open
+    // callback and a signal reaching one while the execution is paused is accepted exactly as
+    // it is while the execution runs. What the pause does hold back is the HANDLER waiting on
+    // it, which is not run on until the execution is running again ([`polled_for_run`]).
+    if !execution.is_live() {
         return Err(CallbackRefusal::Closed);
     }
     let callback = execution

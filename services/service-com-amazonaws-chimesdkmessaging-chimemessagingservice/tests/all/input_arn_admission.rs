@@ -13,14 +13,14 @@
 //!   `BadRequest`, "An invalid Channel ARN was supplied for the input parameter.", the
 //!   refusal naming the kind the member needs, whatever the value reads as;
 //! * every other ARN-typed input member — the same class, worded by what the VALUE names:
-//!   inside this service's app-instance scope the refusal names a kind, "An invalid app
-//!   instance user ARN was supplied for the input parameter." for a member that needs an
-//!   identity (`MemberArn`, `ChannelModeratorArn`, a `SearchChannels` field value), the
-//!   Channel sentence for a value that names a channel and for a `ChannelFlowArn`, which
-//!   the API words no sentence of its own for; a value OUTSIDE that scope — not an ARN,
-//!   another vendor's, or one of this family hanging off no app instance — names none of the
-//!   kinds the request could have meant and takes the generic "An invalid ARN was supplied
-//!   for the input parameter.";
+//!   a value that names a CHANNEL takes the Channel sentence whatever member carried it, and
+//!   so does a `ChannelFlowArn`, which the API words no sentence of its own for; every other
+//!   value an identity-typed member (`MemberArn`, `ChannelModeratorArn`, a `SearchChannels`
+//!   field value) cannot be read from — not an ARN, another vendor's, one of this family
+//!   hanging off no app instance, the app instance itself, or an identity path whose id is
+//!   outside the grammar an identity is created under — names no kind the API words a
+//!   refusal for and takes the generic "An invalid ARN was supplied for the input
+//!   parameter.";
 //! * the `x-amz-chime-bearer` header, which names the `AppInstanceUser` or
 //!   `AppInstanceBot` the call is made as — HTTP 401 `UnauthorizedClientException`, `Code`
 //!   `Unauthorized`, "An invalid app instance user ARN was supplied for the
@@ -68,11 +68,6 @@ const INVALID_CHANNEL_ARN: &str = "An invalid Channel ARN was supplied for the i
 /// The `Message` every other ARN-typed member is refused with when its value cannot name
 /// the kind that member addresses and names no kind this API words a refusal for.
 const INVALID_ARN: &str = "An invalid ARN was supplied for the input parameter.";
-/// The `Message` a value whose resource path names an app instance USER is refused with
-/// where the member it arrived in addresses another kind — the input-parameter sentence,
-/// which is not the `x-amz-chime-bearer` one.
-const INVALID_APP_INSTANCE_USER_ARN: &str =
-    "An invalid app instance user ARN was supplied for the input parameter.";
 /// The `Message` an `x-amz-chime-bearer` that names no app instance identity is refused
 /// with. The header's NAME is part of the fixed text.
 const INVALID_BEARER: &str =
@@ -320,15 +315,15 @@ fn not_a_channel() -> Vec<(&'static str, String)> {
 }
 
 /// The ARNs that satisfy the pattern but name no app instance IDENTITY, each with the
-/// sentence its refusal owes: inside this service's app-instance scope the refusal names a
-/// kind — the identity the member needs, or the CHANNEL the value names — while a value
-/// outside that scope names none of them and takes the generic sentence.
+/// sentence its refusal owes: the refusal names a kind only where the API words one — the
+/// CHANNEL a value names — and every other value an identity-typed member cannot be read
+/// from takes the generic sentence, which names none.
 fn not_an_identity() -> Vec<(&'static str, String, &'static str)> {
     vec![
         (
             "the app instance's own ARN",
             APP_INSTANCE.to_string(),
-            INVALID_APP_INSTANCE_USER_ARN,
+            INVALID_ARN,
         ),
         (
             "a channel of the app instance",
@@ -343,6 +338,22 @@ fn not_an_identity() -> Vec<(&'static str, String, &'static str)> {
         (
             "another resource of this family, outside the app-instance scope",
             "arn:aws:chime:us-east-1:111122223333:vc/vc1".to_string(),
+            INVALID_ARN,
+        ),
+        (
+            // The id an identity is created under is constrained where it is taken
+            // (`smithy_query(query="shape",shape="UserId",
+            // model_path="services/service-com-amazonaws-chimesdkidentity-chimeidentityservice/smithy-model/com-amazonaws-chimesdkidentity-chimeidentityservice.json")`:
+            // length 1..64), so a path of the identity FORM whose id is longer than that
+            // names no identity the family could hold.
+            "an identity path whose id is past the identity-id length",
+            format!("{APP_INSTANCE}/user/{}", "u".repeat(65)),
+            INVALID_ARN,
+        ),
+        (
+            // The same grammar's character rule: an id must begin and end alphanumeric.
+            "an identity path whose id begins with the identifier punctuation",
+            format!("{APP_INSTANCE}/user/-alice"),
             INVALID_ARN,
         ),
     ]

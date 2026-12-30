@@ -5,9 +5,10 @@
 //!
 //! Every assertion in those suites reads the response the service computed from its
 //! store; a suite reaches into the state struct only for a resource NO operation of this
-//! emulator can mint yet (a product API page: `CreateProductApiPage` is still a
-//! scaffold), and even then it asserts only on what the service answered, so an echoed or
-//! canned answer fails.
+//! emulator can mint yet (a Managed API: `CreateManagedApi` and `AssociateManagedApis` are
+//! still scaffolds) or for a state no call can leave a resource in (an API page whose
+//! content generation ended `FAILED`), and even then it asserts only on what the service
+//! answered, so an echoed or canned answer fails.
 #![allow(dead_code)]
 
 use std::sync::Arc;
@@ -265,6 +266,74 @@ impl Emulator {
             format!("{path}?{query}")
         };
         self.call("GET", &uri, &Value::Null).await
+    }
+
+    /// `CreateProductApiPage`: `POST /products/{productId}/apipages`.
+    pub async fn create_product_api_page(&self, product_id: &str, request: &Value) -> Answer {
+        self.call(
+            "POST",
+            &format!("/products/{}/apipages", encode(product_id)),
+            request,
+        )
+        .await
+    }
+
+    /// `GetProductApiPage`: `GET /products/{productId}/apipages/{productApiPageId}` with
+    /// the query string `query` (already assembled, without `?`).
+    pub async fn get_product_api_page(
+        &self,
+        product_id: &str,
+        product_api_page_id: &str,
+        query: &str,
+    ) -> Answer {
+        let path = format!(
+            "/products/{}/apipages/{}",
+            encode(product_id),
+            encode(product_api_page_id)
+        );
+        let uri = if query.is_empty() {
+            path
+        } else {
+            format!("{path}?{query}")
+        };
+        self.call("GET", &uri, &Value::Null).await
+    }
+
+    /// `UpdateProductApiPage`: `PATCH /products/{productId}/apipages/{productApiPageId}`.
+    pub async fn update_product_api_page(
+        &self,
+        product_id: &str,
+        product_api_page_id: &str,
+        request: &Value,
+    ) -> Answer {
+        self.call(
+            "PATCH",
+            &format!(
+                "/products/{}/apipages/{}",
+                encode(product_id),
+                encode(product_api_page_id)
+            ),
+            request,
+        )
+        .await
+    }
+
+    /// `DeleteProductApiPage`: `DELETE /products/{productId}/apipages/{productApiPageId}`.
+    pub async fn delete_product_api_page(
+        &self,
+        product_id: &str,
+        product_api_page_id: &str,
+    ) -> Answer {
+        self.call(
+            "DELETE",
+            &format!(
+                "/products/{}/apipages/{}",
+                encode(product_id),
+                encode(product_api_page_id)
+            ),
+            &Value::Null,
+        )
+        .await
     }
 
     pub async fn create_product_page(&self, product_id: &str, request: &Value) -> Answer {

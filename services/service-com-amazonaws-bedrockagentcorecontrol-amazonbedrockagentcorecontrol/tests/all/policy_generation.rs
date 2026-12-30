@@ -701,10 +701,9 @@ async fn a_replayed_client_token_answers_with_the_first_generation() {
         other.body
     );
 
-    // A replay is a replay only on the engine the first request addressed: the same token
-    // sent against another engine starts that engine's own generation, and against an id
-    // naming no engine it is refused the 404 an unknown engine is owed rather than
-    // answering with the first engine's generation.
+    // One token stands for ONE request: the same token sent against another engine, or
+    // against an id naming no engine, asks for a generation this service never started
+    // under it, which is the modelled conflict — and no generation is started for it.
     let elsewhere = create_policy_engine(&router, "Other_token_engine").await;
     let other_engine_id = text(&elsewhere.body, "policyEngineId");
     let body = json!({
@@ -717,33 +716,15 @@ async fn a_replayed_client_token_answers_with_the_first_generation() {
     });
     let against_other = start_generation(&router, &other_engine_id, &body).await;
     assert_eq!(
-        (
-            against_other.status,
-            text(&against_other.body, "policyEngineId")
-        ),
-        (202, other_engine_id.clone()),
-        "the token replayed against another engine starts a generation in THAT engine, got \
-         {} ({})",
-        against_other.status,
-        against_other.body
-    );
-    assert_ne!(
-        text(&against_other.body, "policyGenerationId"),
-        text(&one.body, "policyGenerationId"),
-        "and it is not the generation the first engine holds, got {} and {}",
-        against_other.body,
-        one.body
+        against_other.status, 409,
+        "the token presented against another engine is refused, got {} ({})",
+        against_other.status, against_other.body
     );
     let against_unknown = start_generation(&router, "No_such_engine-abcdefghij", &body).await;
     assert_eq!(
-        (
-            against_unknown.status,
-            text(&against_unknown.body, "message")
-        ),
-        (404, engine_not_found_message("No_such_engine-abcdefghij")),
-        "and against an id naming no engine the token hides no refusal, got {} ({})",
-        against_unknown.status,
-        against_unknown.body
+        against_unknown.status, 409,
+        "and against an id naming no engine it is refused the same way, got {} ({})",
+        against_unknown.status, against_unknown.body
     );
 }
 

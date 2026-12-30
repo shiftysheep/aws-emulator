@@ -278,9 +278,8 @@ async fn the_two_addressing_forms_report_an_absent_pipe_differently() {
 
 /// RULE: a tag key named for REMOVAL that is outside `TagKey`'s published bound is
 /// refused with 400 `BadRequestException` stating the member `UntagResource`'s request
-/// validation names, the key list it was sent in, and both published bounds — handed on
-/// inside the document that layer passes a report on in
-/// (`tests/all/tagging_refusal_wording.rs`) — and
+/// validation names, the key list it was sent in, and both published bounds — as the prose
+/// that report is (`tests/all/tagging_refusal_wording.rs`) — and
 /// the pipe's tags are left exactly as they were.
 ///
 /// The rows sit at the bound and past it, from both ends, with the offending key alone
@@ -348,18 +347,15 @@ async fn untag_resource_refuses_a_key_outside_the_published_bound() {
                 );
                 assert_eq!(
                     reply.message(),
-                    crate::tagging_refusal_wording::carried_message(
-                        "removedTagKeys",
-                        &format!(
-                            "1 validation error detected: Value '[{key}]' \
-                             at 'removedTagKeys' failed to satisfy constraint: Member must \
-                             satisfy constraint: [Member must have length less than or equal \
-                             to {MAX_TAG_KEY_LEN}, Member must have length greater than or \
-                             equal to {MIN_TAG_KEY_LEN}]"
-                        ),
+                    format!(
+                        "1 validation error detected: Value '[{key}]' \
+                         at 'removedTagKeys' failed to satisfy constraint: Member must \
+                         satisfy constraint: [Member must have length less than or equal \
+                         to {MAX_TAG_KEY_LEN}, Member must have length greater than or \
+                         equal to {MIN_TAG_KEY_LEN}]"
                     ),
                     "case {case:?}: expected the member-and-bound report the tagging layer \
-                     words, passed on the way that layer passes one on, got {reply:?}"
+                     words, as the sentence it is, got {reply:?}"
                 );
             }
         }

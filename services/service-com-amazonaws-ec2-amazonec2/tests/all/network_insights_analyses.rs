@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
-use ec2::ops::types::{PathFilter, ANALYSIS_STATUS_VALUES};
+use ec2::ops::types::{FilterPortRange, PathFilter, ANALYSIS_STATUS_VALUES};
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, NetworkInsightsAnalysisSpec,
     NetworkInsightsPathSpec, ANALYSIS_STATUS_FAILED, ANALYSIS_STATUS_RUNNING,
@@ -123,9 +123,12 @@ async fn described(case: &str, router: &MultiServiceRouter, params: &[Param]) ->
 /// The path is SCOPED BY A FILTER at its source, which is one of the paths this emulator traces
 /// nothing for: such a filter "scopes the analysis to network paths that match specific filters"
 /// (`CreateNetworkInsightsPathRequest$FilterAtSource`), so the packet it describes is not the one
-/// the path's own members describe. That keeps this suite about what the STORE and the CLOCK do
-/// with an analysis — the verdict a traced path reaches is `crate::reachability_analysis_verdict`'s
-/// subject — and is what makes the analyses here end in the modelled `failed` status.
+/// the path's own members describe — the SOURCE PORT RANGE below is a constraint no member of the
+/// path carries, which is what makes the filter narrowing rather than a mirror of those members
+/// ([`ec2::state::path_filters_describe_the_paths_own_packet`]). That keeps this suite about what
+/// the STORE and the CLOCK do with an analysis — the verdict a traced path reaches is
+/// `crate::reachability_analysis_verdict`'s subject — and is what makes the analyses here end in
+/// the modelled `failed` status.
 fn seed_path(engine: &engine::InMemoryEngine) -> String {
     engine
         .state::<Ec2State>()
@@ -138,6 +141,10 @@ fn seed_path(engine: &engine::InMemoryEngine) -> String {
             region: REGION.to_string(),
             filter_at_source: Some(PathFilter {
                 source_address: Some("10.0.0.7".to_string()),
+                source_port_range: Some(FilterPortRange {
+                    from_port: Some(1024),
+                    to_port: Some(65535),
+                }),
                 ..PathFilter::default()
             }),
             ..NetworkInsightsPathSpec::default()

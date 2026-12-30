@@ -27,6 +27,11 @@ use crate::dataset_group_lifecycle::{
 #[path = "refusal_wording/pattern_constraint_wording.rs"]
 mod pattern_constraint_wording;
 
+/// The other half of that layer: how a refusal about a member the request carried NO value
+/// for is worded. A child module of this suite for the same reason the one above is.
+#[path = "refusal_wording/absent_required_member_wording.rs"]
+mod absent_required_member_wording;
+
 /// What Amazon Personalize answers when a schema is still referenced by a dataset. The
 /// whole sentence is the service's fixed text for the class: it names neither the schema
 /// nor the datasets referencing it, however many there are.

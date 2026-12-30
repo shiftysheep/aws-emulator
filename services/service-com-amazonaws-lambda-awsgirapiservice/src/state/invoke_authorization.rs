@@ -91,8 +91,27 @@
 //! no identity-based policy is in force on it and the only `Principal` element that can name
 //! it is the wildcard — which is what makes such an endpoint public exactly while the
 //! function's own policy grants EVERY action the request is performed under
-//! ([`ANONYMOUS_REQUIRED_ACTIONS`]) to everyone
+//! ([`REQUIRED_ACTIONS_WITH_NO_IDENTITY_POLICY`]) to everyone
 //! ([`admits_function_url_request`]).
+//!
+//! ## The caller that is another service
+//!
+//! One class of request is no customer principal's at all: a call ANOTHER emulated service
+//! makes as its OWN service principal for one of its resources — CloudFront fetching a function
+//! URL origin for a distribution whose origin access control signed the fetch. AWS decides such
+//! a call for that service principal, with `aws:SourceArn` and `aws:SourceAccount` naming the
+//! resource it acts for, and a service principal holds no identity-based policies: the
+//! FUNCTION's own policy is the only document in force, so the call needs a grant in it that
+//! names the service principal and whose conditions the call's own source keys satisfy
+//! ([`admits_a_service_principal`]).
+//!
+//! Which calls are in that class is recorded by the CALLING service, under the access key id of
+//! the credential it minted for the one call and signed it with, for only as long as that call
+//! is in flight ([`::service_common::service_principal_calls`]) — so it is resolved here from
+//! the access key id the request PRESENTS ([`service_principal_call`]), which is the one thing
+//! about a request a client cannot choose for itself, and only for a request the emulator
+//! AUTHENTICATED: a request nothing authenticated speaks for nobody, whatever it presents.
+//! Every other request is resolved from the credential's own principal, as above.
 //!
 //! ## What one decision costs, and what it reads
 //!
@@ -139,14 +158,18 @@ pub const INVOKE_FUNCTION_URL_ACTION: &str = "lambda:InvokeFunctionUrl";
 /// which the function's own resource-based policy has to allow for the request to be served.
 ///
 /// Reaching the endpoint is one action ([`INVOKE_FUNCTION_URL_ACTION`]) and invoking the
-/// function behind it is another ([`INVOKE_FUNCTION_ACTION`]), and a request nothing
-/// authenticated carries no identity-based policy that could grant the second: the function's
+/// function behind it is another ([`INVOKE_FUNCTION_ACTION`]), and a caller that carries no
+/// identity-based policy at all has nothing else that could grant the second: the function's
 /// policy is the only document in force on it, so a grant of the endpoint's action alone
-/// leaves the invocation itself unpermitted and the request is refused. A request presenting a
-/// credential is in the other position — the principal it speaks for carries its own
-/// documents — and is decided under the endpoint's own action, the permission AWS publishes
-/// for a function URL's caller.
-const ANONYMOUS_REQUIRED_ACTIONS: [&str; 2] = [INVOKE_FUNCTION_URL_ACTION, INVOKE_FUNCTION_ACTION];
+/// leaves the invocation itself unpermitted and the request is refused. Two callers are in
+/// that position — a request nothing authenticated, which speaks for nobody, and a call
+/// another AWS service makes as its own SERVICE PRINCIPAL, which holds no identity-based
+/// policies either ([`admits_a_service_principal`]). A request speaking for a customer
+/// principal is in the other position — that principal carries its own documents — and is
+/// decided under the endpoint's own action, the permission AWS publishes for a function URL's
+/// caller.
+const REQUIRED_ACTIONS_WITH_NO_IDENTITY_POLICY: [&str; 2] =
+    [INVOKE_FUNCTION_URL_ACTION, INVOKE_FUNCTION_ACTION];
 
 /// The condition key a grant scoped to one kind of function-URL endpoint is written with,
 /// which `AddPermission`'s `FunctionUrlAuthType` becomes
@@ -158,6 +181,14 @@ const FUNCTION_URL_AUTH_TYPE_KEY: &str = "lambda:FunctionUrlAuthType";
 /// written with, which `AddPermission`'s `InvokedViaFunctionUrl` becomes: a request this gate
 /// is asked about DID come through one.
 const INVOKED_VIA_FUNCTION_URL_KEY: &str = "lambda:InvokedViaFunctionUrl";
+
+/// The condition key naming the RESOURCE another AWS service made a call on behalf of, which
+/// is what `AddPermission`'s `SourceArn` scopes a grant to a service principal by.
+const SOURCE_ARN_CONDITION_KEY: &str = "aws:SourceArn";
+
+/// The condition key naming the account that resource belongs to, the other key such a grant
+/// is scoped by.
+const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
 
 /// What this emulator's one reader of a request's access key id
 /// (`emulator_server::extract_akid`) answers for a request presenting NO SigV4 credential at
@@ -399,19 +430,25 @@ pub fn authorize_invocation<Eng: Send + Sync + 'static>(
 /// A function URL is an invocation of the function, decided at the SAME IAM layer as an
 /// `Invoke` and on the same documents, under the endpoint's own action
 /// ([`INVOKE_FUNCTION_URL_ACTION`]) and with the two condition keys such a request publishes
-/// a value for. What differs is WHO asks, which the CALLER states (`anonymous`) because it is
-/// the same fact the emulator decided the request's AUTHENTICATION by — the auth schemes the
-/// mounting serving it declares (`crate::service::function_url`) — and never a credential this
-/// gate reads off an unverified request itself:
+/// a value for. What differs is WHO asks, which is read from the one thing about a request a
+/// client cannot choose for itself — the credential it PRESENTS, resolved the way every other
+/// fact about a caller is — and from whether anything authenticated it at all (`anonymous`),
+/// which is the same fact the emulator decided the request's AUTHENTICATION by, the auth
+/// schemes the mounting serving it declares (`crate::service::function_url`):
 ///
 /// * an ANONYMOUS request speaks for nobody: nothing authenticated it, so no identity-based
-///   policy is in force and the only principal element that can name it is the wildcard — a
-///   function's policy whose grants all name a principal, and a function carrying no policy at
+///   policy is in force, the only principal element that can name it is the wildcard, and no
+///   credential it presents makes it another service's call — a function's policy whose grants
+///   all name a principal, and a function carrying no policy at
 ///   all, admit it nowhere. "Bypass IAM authentication to create a public endpoint"
 ///   (`FunctionUrlConfig$AuthType`) is what makes that the whole decision for such a request:
 ///   the endpoint is reached unauthenticated, and the resource-based policy is what says
 ///   whether the public may invoke it — for EVERY action the request is performed under
-///   ([`ANONYMOUS_REQUIRED_ACTIONS`]), reaching the endpoint and invoking the function alike.
+///   ([`REQUIRED_ACTIONS_WITH_NO_IDENTITY_POLICY`]), reaching the endpoint and invoking the
+///   function alike.
+/// * a request the emulator AUTHENTICATED that another emulated service made as its OWN SERVICE
+///   PRINCIPAL, on behalf of one of its resources, is decided for that principal and never for
+///   the credential's account ([`admits_a_service_principal`]).
 /// * every other request presented a credential the emulator VERIFIED, so it speaks for the
 ///   principal that credential speaks for and is decided exactly as an `Invoke` of the same
 ///   function is — the union of that principal's identity-based policies and the function's
@@ -437,37 +474,159 @@ pub fn admits_function_url_request<Eng: Send + Sync + 'static>(
         (INVOKED_VIA_FUNCTION_URL_KEY.to_string(), true.to_string()),
     ];
     let published = [FUNCTION_URL_AUTH_TYPE_KEY, INVOKED_VIA_FUNCTION_URL_KEY];
-    if !anonymous {
-        return permits(
-            engine,
-            ctx,
-            INVOKE_FUNCTION_URL_ACTION,
+    if anonymous {
+        // Nobody: nothing AUTHENTICATED this request, so it speaks for nobody whatever it
+        // presents — an access key id on an unauthenticated request is a claim, not a
+        // credential, and no claim makes such a request another service's call. The decision
+        // therefore rests on the function's own policy naming EVERYONE, for every action the
+        // request is performed under, each of which that policy has to allow on its own.
+        return granted_by_the_function(
+            ANONYMOUS_PRINCIPAL,
+            &[],
             resource,
             function_policy.as_deref(),
             &context,
             &published,
         );
     }
-    // Nobody: no principal to read policies for, so the decision rests on the function's own
-    // policy naming everyone — for EVERY action the request is performed under
-    // ([`ANONYMOUS_REQUIRED_ACTIONS`]), each of which such a policy has to allow on its own.
-    for action in ANONYMOUS_REQUIRED_ACTIONS {
-        let asked = iam::Request::new(action, resource, &[])
-            .with_context(&context)
-            .with_published_keys(&published);
-        if function_policy.as_deref().is_some_and(|document| {
-            iam::resource_decision(document, &asked) == Decision::Allowed
-        }) {
+    // A call ANOTHER emulated service is making as its own service principal, resolved from the
+    // credential the emulator VERIFIED for this request and read through the one reader of a
+    // request's credential this gate resolves every principal through
+    // ([`service_principal_call`]): decided for that principal, before the credential is
+    // resolved to whoever published it.
+    if let Some(call) = service_principal_call(engine, ctx) {
+        return admits_a_service_principal(
+            &call,
+            resource,
+            function_policy.as_deref(),
+            &context,
+            &published,
+        );
+    }
+    permits(
+        engine,
+        ctx,
+        INVOKE_FUNCTION_URL_ACTION,
+        resource,
+        function_policy.as_deref(),
+        &context,
+        &published,
+    )
+}
+
+/// Whether the function's own policy admits a call another emulated service is making AS ITS
+/// OWN SERVICE PRINCIPAL on behalf of one of its resources — `Ok(())` for one it grants, and
+/// the REASON it withheld the permission otherwise.
+///
+/// A service principal holds no identity-based policies, so the function's resource-based
+/// policy is the ONLY document in force over such a call: it needs a grant naming that
+/// principal, for EVERY action the request is performed under
+/// ([`REQUIRED_ACTIONS_WITH_NO_IDENTITY_POLICY`]), whose own conditions the call's source keys
+/// satisfy. Those keys are what scopes such a grant to one resource of the calling service:
+/// [`SOURCE_ARN_CONDITION_KEY`] names the resource the call is made for and
+/// [`SOURCE_ACCOUNT_CONDITION_KEY`] the account it belongs to, and both are DECLARED on the
+/// request, because this call answers each of them exactly.
+fn admits_a_service_principal(
+    call: &::service_common::service_principal_calls::ServicePrincipalCall,
+    resource: &str,
+    function_policy: Option<&str>,
+    context: &[(String, String)],
+    published: &[&str],
+) -> Result<(), String> {
+    let mut context = context.to_vec();
+    context.push((
+        SOURCE_ARN_CONDITION_KEY.to_string(),
+        call.source_arn.clone(),
+    ));
+    context.push((
+        SOURCE_ACCOUNT_CONDITION_KEY.to_string(),
+        call.source_account.clone(),
+    ));
+    let mut published = published.to_vec();
+    published.push(SOURCE_ARN_CONDITION_KEY);
+    published.push(SOURCE_ACCOUNT_CONDITION_KEY);
+    granted_by_the_function(
+        &call.principal,
+        ::std::slice::from_ref(&call.principal),
+        resource,
+        function_policy,
+        &context,
+        &published,
+    )
+}
+
+/// Whether the FUNCTION's own policy, the only document in force over a caller that holds no
+/// identity-based policies, allows every action a function-URL request is performed under.
+///
+/// `asking` is what a refusal names as the principal; `principals` are the spellings a
+/// statement's `Principal` element is matched against, EMPTY for a caller nothing authenticated
+/// (which only the wildcard can name). The ONE evaluation the two such callers go through, so
+/// an anonymous request and a service-principal call are decided on the same document in the
+/// same way: every action needs an `Allow` of its own, and a document that denies one — or
+/// states nothing about it — refuses the request.
+fn granted_by_the_function(
+    asking: &str,
+    principals: &[String],
+    resource: &str,
+    function_policy: Option<&str>,
+    context: &[(String, String)],
+    published: &[&str],
+) -> Result<(), String> {
+    for action in REQUIRED_ACTIONS_WITH_NO_IDENTITY_POLICY {
+        let asked = iam::Request::new(action, resource, principals)
+            .with_context(context)
+            .with_published_keys(published);
+        if function_policy
+            .is_some_and(|document| iam::resource_decision(document, &asked) == Decision::Allowed)
+        {
             continue;
         }
         return Err(not_authorized(
-            ANONYMOUS_PRINCIPAL,
+            asking,
             action,
             resource,
             &format!("because no resource-based policy allows the {action} action"),
         ));
     }
     Ok(())
+}
+
+/// The cross-service call this request IS — one another emulated service is making as its own
+/// service principal on behalf of one of its resources — or `None` for every other request.
+///
+/// Asked only of a request the emulator AUTHENTICATED ([`admits_function_url_request`] decides
+/// that first): a request nothing authenticated speaks for nobody, so an access key id it
+/// presents is a claim about a credential rather than one the emulator verified.
+///
+/// WHICH calls are in that class is recorded by the CALLING service, under the access key id of
+/// the credential it minted for the one call and signed it with, for only as long as that call
+/// is in flight ([`::service_common::service_principal_calls`]) — so it is resolved here from
+/// the access key id the request PRESENTS, read through this crate's ONE reader of a request's
+/// credential (`::emulator_server::extract_akid`, the same reading [`presented_identity`]
+/// resolves the principal through and the mounting serving the request was chosen by), which is
+/// the key the emulator's verifier checks the signature against when request authentication is
+/// on. Only a call of the account this service serves answers at all.
+///
+/// LOCKING: this takes the directory's lock and no other.
+fn service_principal_call<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Option<::service_common::service_principal_calls::ServicePrincipalCall> {
+    let directory = (engine as &dyn ::std::any::Any)
+        .downcast_ref::<::engine::InMemoryEngine>()
+        .map(
+            ::engine::InMemoryEngine::state::<
+                ::service_common::service_principal_calls::ServicePrincipalCalls,
+            >,
+        )?;
+    let access_key_id = ::emulator_server::extract_akid(&ctx.parts().headers);
+    let held = directory.lock();
+    held.call(
+        &access_key_id,
+        ::engine::emulator_account_id(),
+        SystemTime::now(),
+    )
+    .cloned()
 }
 
 /// The decision itself, over the documents in force: `Ok(())` for a request IAM permits, and

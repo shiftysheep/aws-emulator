@@ -2810,7 +2810,7 @@ pub fn malware_protection_plan_arn(region: &str, id: &str) -> String {
     ::engine::emulator_arn(
         GUARDDUTY_ARN_SERVICE,
         region,
-        &format!("malware-protection-plan/{id}"),
+        &format!("{MALWARE_PROTECTION_PLAN_ARN_SEGMENT}/{id}"),
     )
 }
 

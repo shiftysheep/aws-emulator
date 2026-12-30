@@ -1495,6 +1495,160 @@ async fn an_oac_signs_a_function_url_origin_named_by_its_published_authority() {
     );
 }
 
+/// The two actions a grant to the signing principal has to cover for an origin fetch of a
+/// function URL to be served: the endpoint's own and the invocation behind it.
+const FUNCTION_URL_GRANTED_ACTIONS: [&str; 2] =
+    ["lambda:InvokeFunctionUrl", "lambda:InvokeFunction"];
+
+/// The service principal a `lambda` origin access control signs the edge's own origin fetch as,
+/// and so the principal such a grant names.
+const OAC_SIGNING_PRINCIPAL: &str = "cloudfront.amazonaws.com";
+
+/// The whole sentence Lambda's function-URL authorizer refuses a caller it AUTHENTICATED with:
+/// the two permissions such a request is performed under and the troubleshooting pointer, fixed
+/// whole with nothing of the request, the caller or the policy in it.
+const FUNCTION_URL_FORBIDDEN_MESSAGE: &str =
+    "Forbidden. Invoking a Function URL requires both the lambda:InvokeFunctionUrl and \
+     lambda:InvokeFunction permissions. For troubleshooting, see: \
+     https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html";
+
+/// Grant the CloudFront service principal `action` on `function`, scoped by `SourceArn` to the
+/// distribution `distribution_arn` names — the grant AWS's restricting-access-to-Lambda
+/// guidance asks for.
+async fn grant_the_signing_principal(
+    topology: &Topology,
+    case: &str,
+    function: &str,
+    distribution_arn: &str,
+    action: &str,
+) {
+    topology
+        .lambda()
+        .add_permission()
+        .function_name(function)
+        .statement_id(action.replace(':', "-"))
+        .action(action)
+        .principal(OAC_SIGNING_PRINCIPAL)
+        .source_arn(distribution_arn)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("setup {case}: granting {action}: {error}"));
+}
+
+/// RULE: an `AWS_IAM` function URL authorizes the principal its request was SIGNED by against
+/// the function's own resource-based policy before anything runs — and an OAC-signed origin
+/// fetch is signed as the CloudFront service principal, which holds no identity-based policies,
+/// so until that policy grants it BOTH actions such a request is performed under, the function
+/// refuses the fetch `403` and the viewer reads that refusal relayed through the distribution
+/// (`x-amz-cf-id` present) with nothing of the function's own answer in it. Each grant added
+/// decides the NEXT viewer request, and with both in place the identical GET is served by the
+/// function.
+///
+/// Driven on an emulator that VERIFIES every signature, which is how it is started: only a
+/// verifier can say that the signature the edge computes is the one Lambda resolves the signing
+/// principal from.
+#[tokio::test]
+async fn an_oac_signed_function_url_origin_is_refused_until_the_policy_grants_cloudfront() {
+    let topology = Topology::verifying();
+    let case = "an OAC-signed function URL origin with no resource policy";
+    let function = "cf-edge-oac-ungranted";
+    let origin = topology
+        .function_url_host(
+            case,
+            function,
+            aws_sdk_lambda::types::FunctionUrlAuthType::AwsIam,
+        )
+        .await;
+    let control = topology
+        .origin_access_control(case, "edge-lambda-url-oac-ungranted")
+        .await;
+    let (id, arn, edge) = topology
+        .created_distribution(
+            case,
+            &config_xml(
+                "edge-lambda-url-oac-ungranted",
+                &origin,
+                &format!("<OriginAccessControlId>{control}</OriginAccessControlId>"),
+                "",
+                ALL_VIEWER_EXCEPT_HOST,
+            ),
+        )
+        .await;
+    topology.awaited_deployment(case, &id).await;
+
+    // The function carries NO resource-based policy at all, so nothing authorizes the principal
+    // the fetch is signed as: the viewer reads the function's own refusal.
+    let refused = Answered::of(case, &edge, "GET", OPEN_PATH).await;
+    assert_eq!(
+        refused.status, 403,
+        "case {case:?}: expected the viewer GET to be refused 403 before any grant, got {} \
+         with {:?}",
+        refused.status, refused.raw
+    );
+    assert!(
+        refused.body.contains(FUNCTION_URL_FORBIDDEN_MESSAGE),
+        "case {case:?}: expected the function URL's own Forbidden document, got {:?}",
+        refused.body
+    );
+    assert!(
+        !refused.carries_the_origins_bytes(),
+        "case {case:?}: expected none of the function's own bytes in the refusal, got {:?}",
+        refused.body
+    );
+    assert!(
+        refused
+            .stated(EDGE_REQUEST_ID_HEADER)
+            .is_some_and(|id| !id.is_empty()),
+        "case {case:?}: expected the refusal to be relayed by the distribution, got {:?}",
+        refused.stated_headers()
+    );
+
+    // ONE of the two actions is not enough: a request through a function URL is performed under
+    // the endpoint's own action AND the invocation behind it.
+    grant_the_signing_principal(
+        &topology,
+        case,
+        function,
+        &arn,
+        FUNCTION_URL_GRANTED_ACTIONS[0],
+    )
+    .await;
+    let half_granted = Answered::of(case, &edge, "GET", OPEN_PATH).await;
+    assert_eq!(
+        half_granted.status, 403,
+        "case {case:?}: expected the viewer GET to stay refused while only {} is granted, got \
+         {} with {:?}",
+        FUNCTION_URL_GRANTED_ACTIONS[0], half_granted.status, half_granted.raw
+    );
+    assert!(
+        !half_granted.carries_the_origins_bytes(),
+        "case {case:?}: expected none of the function's own bytes while one grant is missing, \
+         got {:?}",
+        half_granted.body
+    );
+
+    // With both grants in place the IDENTICAL viewer GET is served by the function.
+    grant_the_signing_principal(
+        &topology,
+        case,
+        function,
+        &arn,
+        FUNCTION_URL_GRANTED_ACTIONS[1],
+    )
+    .await;
+    let served = Answered::of(case, &edge, "GET", OPEN_PATH).await;
+    assert_eq!(
+        served.status, 200,
+        "case {case:?}: expected the granted fetch to be served, got {} with {:?}",
+        served.status, served.raw
+    );
+    assert!(
+        served.carries_the_origins_bytes(),
+        "case {case:?}: expected the origin's own bytes once both actions are granted, got {:?}",
+        served.body
+    );
+}
+
 /// An `OriginAccessControl` of origin type `lambda` over a function URL whose `AuthType` is
 /// `AWS_IAM`: "all origin requests" are signed, so the edge's own fetch is a credentialled
 /// caller Lambda admits and the viewer is served the function's answer — while the SAME

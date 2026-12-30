@@ -14,6 +14,8 @@
 //! moves them. That is how the recorded scenario reaches the rule, and it is the only way the
 //! wait between a publish and the parent's transition is exercised at all.
 
+use std::time::{Duration, Instant};
+
 use serde_json::json;
 
 use crate::composite_rule_over_published_children::{
@@ -21,7 +23,7 @@ use crate::composite_rule_over_published_children::{
     given_topic_with_subscribed_queue, Child, ALARM, BREACHING, CLEARING, COMPOSITE,
     INSUFFICIENT_DATA, METRIC, NAMESPACE, OK,
 };
-use crate::harness::{emulator, Emulator};
+use crate::harness::{emulator, now_secs, Emulator};
 
 /// The children's `Period`, in seconds: the shortest the documentation allows, which is also
 /// the recorded one — "Specifying 10, 20, or 30 also sets this alarm as a high-resolution
@@ -41,7 +43,10 @@ fn rule() -> String {
 /// now: "If you omit Timestamp, CloudWatch uses the time the data was received."
 /// (`smithy_query(query="doc",shape="MetricDatum",member="Timestamp")`) The resolution is the
 /// one a sub-minute period needs, so the datapoint keeps the instant it was published at.
-async fn publish(emulator: &Emulator, child: Child, value: f64) {
+///
+/// Answers the instant it was published at, which is what says WHICH period window it landed in.
+async fn publish(emulator: &Emulator, child: Child, value: f64) -> f64 {
+    let at = now_secs();
     cw(
         emulator,
         "PutMetricData",
@@ -56,6 +61,41 @@ async fn publish(emulator: &Emulator, child: Child, value: f64) {
         }),
     )
     .await;
+    at
+}
+
+/// How long a wait for the clock to leave a period window keeps looking: many times the window
+/// itself, so a stalled host fails the case instead of hanging it. Nothing is asserted about how
+/// long it really took.
+const WINDOW_TURNOVER_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How often that wait looks again.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
+/// Which period window of a child's grid `instant` falls in.
+fn window_of(instant: f64) -> f64 {
+    (instant / PERIOD_SECS).floor()
+}
+
+/// Wait until the clock has left the window the datapoint published at `published_at` landed in.
+///
+/// A window is aggregated into ONE datapoint with the alarm's `Statistic` — "CloudWatch
+/// aggregates all data points with time stamps that fall within each one-hour period"
+/// (`smithy_query(query="doc",shape="GetMetricStatistics")`) — so a second value a client
+/// publishes for the same child inside that window would be folded together with the first (here,
+/// under `Maximum`, hidden by it). A client whose next reading means to be graded on its own waits
+/// for the window to turn over, which is a CONDITION of the metric grid rather than a span of this
+/// host's clock.
+async fn until_a_later_window_than(case: &str, published_at: f64) {
+    let deadline = Instant::now() + WINDOW_TURNOVER_DEADLINE;
+    while window_of(now_secs()) <= window_of(published_at) && Instant::now() < deadline {
+        ::tokio::time::sleep(LOOK_AGAIN).await;
+    }
+    assert!(
+        window_of(now_secs()) > window_of(published_at),
+        "case {case:?}: the clock must leave the {PERIOD_SECS}-second window the datapoint \
+         published at {published_at} landed in"
+    );
 }
 
 /// The runtime flavour the booted emulator serves on, so the evaluation pass and the alarm
@@ -94,7 +134,7 @@ async fn a_conjunction_completes_its_cycle_over_datapoints_published_as_they_hap
 
     // Only one child breaches: the conjunction stays false, so the parent holds OK and
     // executes nothing.
-    publish(&emulator, Child::A, BREACHING).await;
+    let breached_at = publish(&emulator, Child::A, BREACHING).await;
     await_state(&emulator, case, "MetricAlarms", Child::A.name(), ALARM).await;
     let held = await_state(&emulator, case, "CompositeAlarms", COMPOSITE, OK).await;
     assert_eq!(
@@ -126,8 +166,11 @@ async fn a_conjunction_completes_its_cycle_over_datapoints_published_as_they_hap
     )
     .await;
 
-    // The first child clears: the conjunction is false again, so the parent returns to OK and
+    // The first child clears: its next reading is published once the window its breach landed in
+    // has turned over, so the clearing value is a datapoint of its own rather than one folded
+    // together with the breach. The conjunction is false again, so the parent returns to OK and
     // the actions of THAT state are executed once.
+    until_a_later_window_than(case, breached_at).await;
     publish(&emulator, Child::A, CLEARING).await;
     await_state(&emulator, case, "MetricAlarms", Child::A.name(), OK).await;
     let cleared = await_state(&emulator, case, "CompositeAlarms", COMPOSITE, OK).await;

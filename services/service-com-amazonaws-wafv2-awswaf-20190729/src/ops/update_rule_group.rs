@@ -284,6 +284,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateRuleGroupErrorModeled::WAFInternalErrorException(
+                WAFInternalErrorException {
+                    message: Some("the wafv2 store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // The namespace this request addresses: a REGIONAL rule group is resolved in the
+        // region of the endpoint the call reached, the global namespace at the one
+        // endpoint that serves it (`crate::state::namespace_region`).
+        let region = crate::service::requests::namespace_region(&input.scope, ctx.parts());
+
+        // The rule group this update ADDRESSES is resolved before any precondition on the
+        // settings the request carries: an update aimed at a triple no rule group of the
+        // namespace holds has no resource for those settings to be a configuration OF, so
+        // WAF answers the nonexistent-item refusal whatever else the body would have
+        // violated — the same order the update of a web ACL and of a regex pattern set
+        // takes. Read in ONE short critical section and the guard dropped, so the
+        // preconditions below are not run while every other caller waits for the store; the
+        // entry is resolved again under the write lock, where its lock token is judged.
+        if state
+            .lock()
+            .rule_group(&input.scope, &region, &input.name, &input.id)
+            .is_none()
+        {
+            crate::state::audit(
+                "UpdateRuleGroup",
+                &input.scope,
+                &input.name,
+                &input.id,
+                "WAFNonexistentItemException",
+            );
+            return Err(UpdateRuleGroupErrorModeled::WAFNonexistentItemException(
+                crate::state::nonexistent_item_exception(),
+            )
+            .into());
+        }
+
         // A regular expression a rule carries has to BE a regular expression, by the
         // same judgement the pattern-set path makes: an expression that does not parse
         // is refused here, so nothing is stored and the lock token does not rotate.
@@ -323,15 +363,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(UpdateRuleGroupErrorModeled::WAFInvalidParameterException(refusal).into());
         }
-
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(UpdateRuleGroupErrorModeled::WAFInternalErrorException(
-                WAFInternalErrorException {
-                    message: Some("the wafv2 store is unavailable".to_string()),
-                },
-            )
-            .into());
-        };
 
         // Every precondition the monetization settings put on the document being
         // written: the namespace the feature is available in, the rules that may take
@@ -377,11 +408,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut state = state.lock();
-        // The namespace this request addresses: a REGIONAL rule group is resolved in
-        // the region of the endpoint the call reached
-        // (`crate::state::namespace_region`).
-        let region = crate::service::requests::namespace_region(&input.scope, ctx.parts());
-
+        // The rule group this update addresses, resolved again under the write lock: it was
+        // resolved once already, before the preconditions above, and may have been deleted
+        // in between, so the answer for a triple nothing holds is the same one either way.
         let Some(entry) = state.rule_group(&input.scope, &region, &input.name, &input.id) else {
             crate::state::audit(
                 "UpdateRuleGroup",

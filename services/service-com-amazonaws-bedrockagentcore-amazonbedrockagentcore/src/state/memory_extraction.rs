@@ -144,15 +144,16 @@ pub fn memory_holds_a_strategy<Eng: Send + Sync + 'static>(engine: &Eng, memory_
 }
 
 /// How this service refuses a submission of content to a container that holds no memory
-/// strategy: one clause naming the container the request addressed and what it has no
-/// strategy for.
+/// strategy: one fixed sentence, stating that the memory has no strategy the content could be
+/// ingested into.
 ///
 /// The content a submission carries is read by long-term extraction and by nothing else, so a
-/// container with no strategy has nowhere to put it. The identifier is the one the request
-/// spelled and is the sentence's only variable part.
+/// container with no strategy has nowhere to put it. The sentence names NO container, strategy
+/// or value of the request: the recorded refusal is the same words whichever memory was
+/// addressed, so a client branching on it to add a strategy and retry reads one sentence.
 #[must_use]
-pub fn ingestion_without_a_strategy(memory_id: &str) -> String {
-    format!("Memory {memory_id} has no memory strategy for long-term extraction")
+pub fn ingestion_without_a_strategy() -> String {
+    "Memory has no eligible strategy to ingest content into".to_string()
 }
 
 /// The strategies the memory container `memory_id` names has extraction running under, read
@@ -332,28 +333,56 @@ impl super::StoredEvent {
 }
 
 impl super::IngestedContent {
-    /// This ingested content's conversational turns as the text long-term extraction
-    /// reads, exactly as an event's are.
+    /// This ingested content as the text long-term extraction reads: one line per payload
+    /// item, a conversational turn naming the role that spoke it
+    /// ([`conversation_text`]) and a json item carrying the JSON text of its document.
+    ///
+    /// A json item is CONTENT this extraction reads, not a message beside it: `MemoryJsonData`
+    /// is "non-conversational, JSON-formatted content … JSON payloads are extracted into
+    /// long-term memory" (source: smithy_query query="shape" shape="MemoryJsonData"), and this
+    /// surface "[s]ubmits content directly for ingestion to generate long-term memory records"
+    /// (source: smithy_query query="doc" shape="IngestData"), so a submission carrying json
+    /// alone is content with somewhere to go rather than nothing to extract.
     #[must_use]
     pub fn extraction_text(&self) -> String {
-        conversation_text(self.conversational_turns())
+        let mut text = String::new();
+        for (role, said) in self.submitted_items() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            if let Some(role) = role {
+                text.push_str(role);
+                text.push_str(": ");
+            }
+            text.push_str(&said);
+        }
+        truncated(text)
     }
 
-    /// The statements this content's conversation makes, exactly as an event's are read.
+    /// The statements this content makes: what the ACTOR itself stated in a conversational
+    /// turn ([`stated_facts`]), and the json content submitted beside it, which carries no
+    /// role to read and is extracted as what it is.
     #[must_use]
     pub fn extraction_statements(&self) -> Vec<String> {
-        stated_facts(self.conversational_turns())
+        self.submitted_items()
+            .filter(|(role, said)| {
+                role.is_none_or(|role| role == ROLE_USER) && !said.trim().is_empty()
+            })
+            .map(|(_, said)| said)
+            .collect()
     }
 
-    /// This content's conversational turns, each as its role and what was said, in payload
-    /// order.
-    fn conversational_turns(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.payload.iter().filter_map(|item| match item {
+    /// This content's payload items, each as the role that spoke it — `None` for a json item,
+    /// which no role spoke — and the text extraction reads it as, in payload order.
+    fn submitted_items(&self) -> impl Iterator<Item = (Option<&str>, String)> {
+        self.payload.iter().map(|item| match item {
             IngestPayloadType::Conversational(turn) => {
                 let Content::Text(said) = &turn.content;
-                Some((turn.role.as_str(), said.as_str()))
+                (Some(turn.role.as_str()), said.clone())
             }
-            IngestPayloadType::Json(_) => None,
+            IngestPayloadType::Json(data) => {
+                (None, crate::state::json_document_text(&data.content))
+            }
         })
     }
 }

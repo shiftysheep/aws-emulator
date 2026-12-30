@@ -1079,3 +1079,155 @@ async fn a_machine_registers_with_the_identity_document_its_own_metadata_publish
         "case {unsigned:?}: a refused registration must register nothing, got {after}"
     );
 }
+
+/// The cluster the capability rows below launch their host into.
+const CAPABILITY_CLUSTER: &str = "capabilityfleet";
+
+/// The family the capability rows register their revisions under.
+const CAPABILITY_FAMILY: &str = "capabilityfamily";
+
+/// The Amazon ECS container-agent capability a task with its own elastic network interface
+/// needs on the host that runs it, as the agent publishes it. Spelled out here rather than
+/// imported, so a wrong name in the implementation cannot make this test pass.
+const CAPABILITY_TASK_ENI: &str = "ecs.capability.task-eni";
+
+/// One capability row: what the revision declares, and the case it stands for.
+struct CapabilityRow {
+    case: &'static str,
+    /// The task-level members the revision carries beside its container.
+    task_members: fn() -> Value,
+    /// What its one container declares beside its name and image.
+    container_members: fn() -> Value,
+}
+
+/// The revisions the capability rows register: each declares one feature only a host
+/// publishing a capability can serve, so each requires at least one attribute of the host.
+const CAPABILITY_ROWS: [CapabilityRow; 6] = [
+    CapabilityRow {
+        case: "a task with its own elastic network interface",
+        task_members: || json!({ "networkMode": "awsvpc" }),
+        container_members: || json!({}),
+    },
+    CapabilityRow {
+        case: "a task sharing the host's network",
+        task_members: || json!({ "networkMode": "host" }),
+        container_members: || json!({}),
+    },
+    CapabilityRow {
+        case: "a task whose containers assume a role",
+        task_members: || json!({ "taskRoleArn": format!("arn:aws:iam::{ACCOUNT}:role/tasks") }),
+        container_members: || json!({}),
+    },
+    CapabilityRow {
+        case: "a container the agent probes",
+        task_members: || json!({}),
+        container_members: || json!({ "healthCheck": { "command": ["CMD-SHELL", "true"] } }),
+    },
+    CapabilityRow {
+        case: "a privileged container",
+        task_members: || json!({}),
+        container_members: || json!({ "privileged": true }),
+    },
+    CapabilityRow {
+        case: "a container whose logs go to a log router",
+        task_members: || json!({}),
+        container_members: || {
+            json!({ "firelensConfiguration": { "type": "fluentbit" } })
+        },
+    },
+];
+
+/// The attribute NAMES one registered container instance publishes.
+fn published_attributes(instance: &Value, case: &str) -> Vec<String> {
+    list(instance, "attributes", case)
+        .iter()
+        .filter_map(|attribute| attribute["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_registered_host_publishes_the_capabilities_a_revision_can_require_of_it() {
+    // THE RULE: `ContainerInstance$attributes` reports "the container instance attributes that
+    // this container instance supports", which are the AGENT's own capabilities beside the
+    // facts of the machine — and `TaskDefinition$requiresAttributes` is "the container instance
+    // attributes required by your task". A revision can only be placed on an instance that
+    // registered what it requires, so the capability set a registered host publishes has to
+    // cover every attribute a revision of this service can require: the two speak one
+    // vocabulary, and a client that reads a host's attributes to decide where such a task can
+    // run reads the same answer Amazon ECS places by.
+    //
+    // The rows differ along the feature the requirement is derived from — the network mode (its
+    // own interface, the host's), a task role, a probed container, a privileged container and a
+    // log router — and each is checked against the attributes the launched host publishes.
+    let case = "the capabilities a launched host publishes";
+    let router = emulator_with_ec2();
+    create_cluster(&router, CAPABILITY_CLUSTER, case).await;
+    let subnet = network(&router, case).await;
+    let row = Row {
+        case,
+        configuration: Configuration::ShellLine(CAPABILITY_CLUSTER),
+        instance_type: LARGE_TYPE,
+        joins: CAPABILITY_CLUSTER,
+    };
+    let instance_id = launch(&router, &row, &subnet).await;
+
+    let wanted: BTreeSet<String> = [instance_id.clone()].into_iter().collect();
+    let held = settled_capacity(&router, CAPABILITY_CLUSTER, &wanted, case).await;
+    assert_eq!(
+        held, wanted,
+        "case {case:?}: expected the launched machine to become the cluster's capacity, got \
+         {held:?}"
+    );
+    let instances = described(&router, CAPABILITY_CLUSTER, case).await;
+    let instance = instances
+        .first()
+        .unwrap_or_else(|| panic!("case {case:?}: expected the registration back, got {instances:?}"));
+    let published = published_attributes(instance, case);
+
+    // The capability an `awsvpc` task needs is published by name, so a host a client reads
+    // before placing such a task is one it can place it on.
+    assert!(
+        published.iter().any(|name| name == CAPABILITY_TASK_ENI),
+        "case {case:?}: expected the agent to publish {CAPABILITY_TASK_ENI}, got {published:?}"
+    );
+    // ... beside the facts of the machine itself, which the registration reports as well.
+    assert!(
+        published.iter().any(|name| name == ATTRIBUTE_INSTANCE_TYPE),
+        "case {case:?}: expected the machine's own attributes beside the agent's, got \
+         {published:?}"
+    );
+
+    for (index, capability_row) in CAPABILITY_ROWS.iter().enumerate() {
+        let mut body = json!({
+            "family": format!("{CAPABILITY_FAMILY}{index}"),
+            "containerDefinitions": [container("web", "public.ecr.aws/nginx/nginx:latest")],
+        });
+        crate::ecs_wire::with_members(&mut body, (capability_row.task_members)());
+        crate::ecs_wire::with_members(
+            &mut body["containerDefinitions"][0],
+            (capability_row.container_members)(),
+        );
+        let registered = ok(&router, "RegisterTaskDefinition", body, capability_row.case).await;
+        let required: Vec<String> = list(
+            &registered["taskDefinition"],
+            "requiresAttributes",
+            capability_row.case,
+        )
+        .iter()
+        .filter_map(|attribute| attribute["name"].as_str().map(str::to_string))
+        .collect();
+        assert!(
+            !required.is_empty(),
+            "case {:?}: expected the revision to require a capability of its host, got \
+             {registered}",
+            capability_row.case
+        );
+        for attribute in &required {
+            assert!(
+                published.contains(attribute),
+                "case {:?}: the host publishes no {attribute:?}, it publishes {published:?}",
+                capability_row.case
+            );
+        }
+    }
+}

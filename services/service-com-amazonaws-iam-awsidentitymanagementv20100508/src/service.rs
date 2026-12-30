@@ -248,6 +248,14 @@ fn self_taken_sentence(violation: &Violation) -> Option<String> {
     }
     match &violation.kind {
         ViolationKind::Pattern(pattern) => {
+            // A value reached INSIDE one of the input's collections is reported at the
+            // collection member over the element shape's whole set
+            // ([`element_clauses`]), so no sentence naming a member of its own is stated
+            // for it: the path a sentence would name there is the collection's `member`
+            // step rather than an input member at all.
+            if !refusal_clauses::names_a_value_outside_a_collection(&violation.path) {
+                return None;
+            }
             crate::state::pattern_refusal(&violation.path, pattern)
         }
         _ => None,

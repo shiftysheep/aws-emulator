@@ -56,9 +56,14 @@ pub const NETWORK_NAME_MAX_CHARS: usize = 20;
 /// a shorter name moves it.
 pub const NETWORK_NAME_MIN_CHARS: usize = 4;
 
-/// The characters a network name may carry besides a letter or a digit of any
-/// script.
-pub const NETWORK_NAME_EXTRA_CHARS: [char; 3] = [' ', '-', '_'];
+/// The characters a name may carry besides a letter or a digit of any script.
+///
+/// RECORDED behaviour: the recorded wire CREATES a network whose name carries a
+/// period beside letters, digits and a space, so the separators a name is built
+/// from include ordinary name punctuation and not only the two joiners. Every
+/// other class of character — a symbol, a control character, a line break, a
+/// pictograph — is still outside every name this API is known to accept.
+pub const NETWORK_NAME_EXTRA_CHARS: [char; 4] = [' ', '-', '_', '.'];
 
 /// Why a `networkName` was refused.
 ///
@@ -66,7 +71,8 @@ pub const NETWORK_NAME_EXTRA_CHARS: [char; 3] = [' ', '-', '_'];
 /// sentence in `ErrorDetail$reason` for every network name it will not accept —
 /// whichever part of the name rule the value broke — so the reason carries no
 /// part of the submitted value, neither its length nor the character that made it
-/// invalid.
+/// invalid. It is [`name_invalid_reason`]'s sentence for the spelling this API
+/// names that member by on its own wire ("Network Name").
 pub const NETWORK_NAME_INVALID_REASON: &str = "Network Name is not a valid name";
 
 /// The member a refusal of a submitted username names in `ErrorDetail$field`: the
@@ -116,34 +122,57 @@ pub fn named_security_group(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.trim().is_empty())
 }
 
-/// Whether `name` is a name a network may be created with.
+/// Whether `name` is a name at all, by the one rule this API applies to every
+/// member it calls a name.
 ///
-/// `GenericString`'s `^[\S\s]*$` matches every string, so the model expresses no
-/// part of this rule and the service owns all of it: a network name is
-/// [`NETWORK_NAME_MIN_CHARS`] to [`NETWORK_NAME_MAX_CHARS`] characters, each of
-/// them a letter, a digit, or one of [`NETWORK_NAME_EXTRA_CHARS`], and it neither
-/// starts nor ends with a space (which also rules out a name that is only
-/// spaces). Anything else — punctuation or a symbol, a control character or line
-/// break, padding, the empty string, or a name outside the length window — is not
-/// a valid name. The length is counted in characters, not bytes, as the member
-/// documentation states it.
+/// The members that carry a name are modelled as strings whose `^[\S\s]*$`
+/// matches everything, so the model expresses no part of this rule and the
+/// service owns all of it: a name is non-empty, is built from letters, digits and
+/// [`NETWORK_NAME_EXTRA_CHARS`] alone, and neither starts nor ends with a space
+/// (which also rules out a name that is only spaces). Anything else — a symbol, a
+/// control character or line break, padding, the empty string — is not a name.
 ///
 /// A letter or digit of ANY script counts, which the recorded wire corroborates
 /// in neither direction: it carries only names of ASCII letters, digits and these
 /// separators. Treating a letter as a letter whatever its script is the reading
 /// that refuses nothing the recording shows accepted, so the characters this
-/// turns down are exactly those no name is known to be built from — punctuation,
-/// symbols and control characters.
-pub fn network_name_is_valid(name: &str) -> bool {
-    let length = name.chars().count();
-    if !(NETWORK_NAME_MIN_CHARS..=NETWORK_NAME_MAX_CHARS).contains(&length) {
-        return false;
-    }
-    if name.starts_with(' ') || name.ends_with(' ') {
+/// turns down are exactly those no name is known to be built from — symbols and
+/// control characters.
+///
+/// The LENGTH window is not part of this rule: it is stated per member, by the
+/// member's own documentation ([`network_name_is_valid`] applies the one
+/// `networkName` documents), because no such window is documented or recorded for
+/// the name of a person.
+pub fn name_is_valid(name: &str) -> bool {
+    if name.is_empty() || name.starts_with(' ') || name.ends_with(' ') {
         return false;
     }
     name.chars()
         .all(|c| c.is_alphanumeric() || NETWORK_NAME_EXTRA_CHARS.contains(&c))
+}
+
+/// Whether `name` is a name a network may be created with: a name
+/// ([`name_is_valid`]) of [`NETWORK_NAME_MIN_CHARS`] to
+/// [`NETWORK_NAME_MAX_CHARS`] characters.
+///
+/// The length is counted in characters, not bytes, as the member documentation
+/// states it.
+pub fn network_name_is_valid(name: &str) -> bool {
+    let length = name.chars().count();
+    (NETWORK_NAME_MIN_CHARS..=NETWORK_NAME_MAX_CHARS).contains(&length) && name_is_valid(name)
+}
+
+/// Why a value this API calls a name was refused, for a member whose refusal
+/// names the member itself: `<member> is not a valid name`.
+///
+/// RECORDED behaviour, the model stating no reason text: the sentence is the one
+/// shape for every such member — only the member's own name varies, and it is
+/// stated in the spelling this API names that member by (the modelled member name
+/// for a user's first and last name; "Network Name" for `networkName`, which is
+/// why [`NETWORK_NAME_INVALID_REASON`] is written out). It carries no part of the
+/// submitted value, so a refusal discloses nothing about what was sent.
+pub fn name_invalid_reason(member: &str) -> String {
+    format!("{member} is not a valid name")
 }
 
 /// The modelled `ValidationError` refusing one input member.
@@ -295,6 +324,25 @@ pub const SECURITY_GROUP_READ_REFUSED_MESSAGE: &str = "invalid security group re
 /// The fixed text this API answers for a `botId` naming no bot of the network the
 /// request named.
 pub const BOT_GONE_MESSAGE: &str = "Bot not found";
+
+/// The fixed text this API answers for a `userId` naming no user of the network
+/// the request named. Like [`BOT_GONE_MESSAGE`] it names no id, so it says
+/// nothing about what else the network holds.
+///
+/// The model's own `GetUser` example states this sentence for the not-found class
+/// (`smithy_query(query="operation",operation="GetUser")` names
+/// `ResourceNotFoundError` at HTTP 404 for it).
+pub const USER_GONE_MESSAGE: &str = "User not found";
+
+/// The fixed text the TAG surface (`/tags/{arn}`) answers for an ARN naming no
+/// network of this account.
+///
+/// RECORDED behaviour: that surface states the resource it could not resolve in
+/// resource-oriented words rather than naming the network behind the ARN, so it
+/// is a sentence of its own and not [`NETWORK_GONE_MESSAGE`], which stays the
+/// answer of the `/networks/{networkId}` readers. It carries no part of the
+/// submitted ARN.
+pub const TAG_RESOURCE_GONE_MESSAGE: &str = "Resource was not found";
 
 /// How a `networkId` a request named resolves for the caller, which is what the
 /// admin API decides before it reports anything about the network behind it.
@@ -791,6 +839,15 @@ impl ComAmazonawsWickrWickradminapiState {
             .get(network_id)
             .map(|users| users.values().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// The user `user_id` names under `network_id`, if this store holds one.
+    ///
+    /// Nothing stands in for it: a network that is gone holds no user map, so an
+    /// id under it resolves to no user here, exactly as an id no account of a live
+    /// network ever carried does. Reporting only — a lookup, never a write.
+    pub fn user_of(&self, network_id: &str, user_id: &str) -> Option<&UserRecord> {
+        self.users.get(network_id)?.get(user_id)
     }
 
     /// The security group `group_id` names under `network_id`, if this store holds

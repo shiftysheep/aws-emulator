@@ -25,14 +25,17 @@ use crate::training_job_admission::{image_specification, training_body};
 /// `^arn:aws[a-z\-]*:iam::\d{12}:role/?[a-zA-Z_0-9+=,.@\-_/]+$`.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/SageMakerJobRole";
 
-/// The experiment and trial every row's `ExperimentConfig` names.
-const EXPERIMENT: &str = "tracked-experiment";
-const TRIAL: &str = "tracked-trial";
+/// The experiment and trial every row's `ExperimentConfig` names. `pub(crate)` because the
+/// cleanup suite beside this one drives the same tracked-job seeding rather than growing a
+/// second copy of it.
+pub(crate) const EXPERIMENT: &str = "tracked-experiment";
+/// See [`EXPERIMENT`].
+pub(crate) const TRIAL: &str = "tracked-trial";
 
 /// Register the experiment and the trial the configurations name, so a component has an
 /// existing trial to be attached to (`ExperimentConfig$TrialName` names "an existing
 /// trial").
-async fn seed_trial(emulator: &Emulator, region: &str) {
+pub(crate) async fn seed_trial(emulator: &Emulator, region: &str) {
     for (target, body) in [
         ("CreateExperiment", json!({ "ExperimentName": EXPERIMENT })),
         (
@@ -49,7 +52,7 @@ async fn seed_trial(emulator: &Emulator, region: &str) {
 }
 
 /// Register the model a transform job names.
-async fn seed_model(emulator: &Emulator, region: &str, name: &str) {
+pub(crate) async fn seed_model(emulator: &Emulator, region: &str, name: &str) {
     let (status, created) = emulator
         .call_in(
             region,
@@ -70,7 +73,7 @@ async fn seed_model(emulator: &Emulator, region: &str, name: &str) {
 }
 
 /// A `CreateProcessingJob` body: every required member, plus `extra`.
-fn processing_body(name: &str, extra: &Value) -> Value {
+pub(crate) fn processing_body(name: &str, extra: &Value) -> Value {
     let mut body = json!({
         "ProcessingJobName": name,
         "RoleArn": ROLE_ARN,
@@ -90,7 +93,7 @@ fn processing_body(name: &str, extra: &Value) -> Value {
 }
 
 /// A `CreateTransformJob` body: every required member, plus `extra`.
-fn transform_body(name: &str, model: &str, extra: &Value) -> Value {
+pub(crate) fn transform_body(name: &str, model: &str, extra: &Value) -> Value {
     let mut body = json!({
         "TransformJobName": name,
         "ModelName": model,
@@ -109,7 +112,7 @@ fn transform_body(name: &str, model: &str, extra: &Value) -> Value {
 }
 
 /// The `TrialComponentName`s `ListTrialComponents` reports for `filter`.
-async fn listed(emulator: &Emulator, region: &str, filter: &Value) -> Vec<String> {
+pub(crate) async fn listed(emulator: &Emulator, region: &str, filter: &Value) -> Vec<String> {
     let (status, listed) = emulator.call_in(region, "ListTrialComponents", filter).await;
     assert_eq!(
         status, 200,

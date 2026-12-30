@@ -1545,6 +1545,9 @@ fn no_guest_code_can_begin_its_own_invoke_phase() {
         "durable_callback",
         "durable_chained_child",
         "durable_invoked",
+        // WHETHER THE RUN MAY BE LET ON: a reading of the execution's own status, which no call
+        // of it moves — a paused execution is the pause's doing, never the reader's.
+        "durable_paused",
         "ephemeral",
         "error_shapes",
         "files",

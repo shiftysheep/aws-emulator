@@ -299,7 +299,7 @@ fn a_policy_is_refused_creation_exactly_where_a_stored_one_is_out_of_scope() {
         for security_service_type in crate::ops::types::SECURITY_SERVICE_TYPE_VALUES {
             for region in REGIONS {
                 let row = format!("{}/{security_service_type}/{region}", case.name);
-                let refusal = store.policy_creation_refusal(security_service_type, region, now);
+                let refusal = store.policy_write_refusal(security_service_type, region, now);
                 let status = store.policy_status(&policy_record(security_service_type, region), now);
                 let out_of_scope = status == POLICY_STATUS_OUT_OF_ADMIN_SCOPE;
                 assert_eq!(
@@ -349,7 +349,7 @@ fn a_scope_that_is_not_in_force_refuses_no_create() {
                      administrator's full scope"
                 );
                 for security_service_type in crate::ops::types::SECURITY_SERVICE_TYPE_VALUES {
-                    let refusal = store.policy_creation_refusal(security_service_type, region, now);
+                    let refusal = store.policy_write_refusal(security_service_type, region, now);
                     assert!(
                         refusal.is_none(),
                         "case {row:?}/{security_service_type}: a scope that is not in force must \

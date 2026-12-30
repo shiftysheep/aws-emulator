@@ -99,9 +99,10 @@ fn replicator_arn(
 }
 
 /// The WHOLE message the replicator surface answers a reference it resolves no replicator for
-/// with: the service's absence sentence, spelled out here rather than imported.
+/// with: the service's absence sentence behind that surface's own framing of the member at
+/// fault, spelled out here rather than imported.
 fn framed_absence() -> String {
-    ABSENT_SENTENCE.to_string()
+    format!("{PARAMETER_FAULT_FRAMING} {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}")
 }
 
 /// `DELETE /replication/v1/replicators/{ReplicatorArn}` at `region`'s endpoint, quoting a
@@ -179,8 +180,8 @@ async fn assert_delete_frames_the_member(emulator: &Emulator, case: &str, region
             &framed_absence(),
         );
         assert!(
-            !reply.error_message().contains(PARAMETER_FAULT_FRAMING),
-            "case {case:?}: expected the service's one sentence {ABSENT_SENTENCE:?} with no \
+            reply.error_message().ends_with(ABSENT_SENTENCE),
+            "case {case:?}: expected the service's one sentence {ABSENT_SENTENCE:?} behind the \
              {PARAMETER_FAULT_FRAMING:?} framing, got {:?}",
             reply.error_message()
         );
@@ -189,7 +190,8 @@ async fn assert_delete_frames_the_member(emulator: &Emulator, case: &str, region
 
 /// RULE, on a reference this endpoint never minted: whatever a well-formed replicator ARN
 /// spells and whichever Region's endpoint answers it, the delete states the service's absence
-/// sentence whole and names `replicatorArn` in the attribution — and quoting a
+/// sentence behind its own framing of `replicatorArn`, which it names in the attribution too
+/// — and quoting a
 /// `currentVersion` beside the reference changes
 /// nothing, since the reference is resolved before any version is looked at.
 #[tokio::test]

@@ -450,7 +450,6 @@ mod summary_instant_fraction {
             definition: None,
             definition_hash: String::new(),
             kms_key_arn: None,
-            kms_grants: Vec::new(),
             tags: Vec::new(),
             created_at,
             updated_at,

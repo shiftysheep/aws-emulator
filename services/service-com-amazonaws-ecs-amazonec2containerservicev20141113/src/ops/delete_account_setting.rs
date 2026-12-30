@@ -162,8 +162,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the ECS store is unavailable".to_string()),
             })
         })?;
-        let _ = ctx;
-
         // "`aws_managed` account settings are read-only, as Amazon Web Services manages
         // such on the customer's behalf" (`Setting$type`) — so disabling one is refused
         // for the same reason writing one is: nobody but Amazon Web Services sets it.
@@ -182,12 +180,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "If this field is omitted, the setting is changed only for the authenticated
-        // user" — the one identity this emulator authenticates every request as. "If you
+        // user" — the principal the credential this request was signed with speaks for
+        // ([`crate::service::authorization::calling_principal`]). "If you
         // specify the root user, it disables the account setting for all users, roles,
         // and the root user of the account", which is what the store's defaults map
-        // holds — and a principal other than the caller's own is one only the account's
-        // root user may disable
+        // holds — and WHOSE settings a request may name at all is the rule the member states
         // ([`crate::state::account_setting_principal_refusal`]).
+        let caller = crate::service::authorization::calling_principal(&*self.engine, ctx);
         let principal_arn = match input.principal_arn.as_deref() {
             Some(arn) if !crate::state::is_principal_arn(arn) => {
                 return Err(DeleteAccountSettingErrorModeled::InvalidParameterException(
@@ -198,7 +197,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
             Some(arn) => {
-                if let Some(message) = crate::state::account_setting_principal_refusal(arn) {
+                if let Some(message) =
+                    crate::state::account_setting_principal_refusal(&caller, arn)
+                {
                     return Err(DeleteAccountSettingErrorModeled::InvalidParameterException(
                         InvalidParameterException {
                             message: Some(message),
@@ -208,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 arn.to_string()
             }
-            None => crate::state::caller_identity_arn(),
+            None => caller.arn.clone(),
         };
 
         // `setting`: "The account setting for the specified principal ARN" — the one

@@ -32,10 +32,10 @@
 //! 0..1440`) allows to its published maximum.
 //!
 //! Every wait here is on the CONDITION a transition makes true, re-read until it holds: no
-//! assertion is about how long anything took. The declared window itself is not waited out —
-//! a row whose deployment has to get PAST it drives the clock that completion is owed by
-//! (`appconfig_workflow::bring_the_schedule_forward`), because the bake keeps the minutes the
-//! caller declared (`state::bake_duration`).
+//! assertion is about how long anything took. The window itself is not raced — a row whose
+//! deployment has to get PAST it drives the clock that completion is owed by
+//! (`appconfig_workflow::bring_the_schedule_forward`), because the window ends at an instant of
+//! its own (`state::bake_duration`).
 
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
@@ -224,9 +224,9 @@ async fn a_monitored_deployment_settles_and_both_rollback_entries_name_its_cause
         )
         .await;
 
-        // A row nothing condemns has to get PAST the window the caller declared, and that
-        // window keeps its declared minutes, so the row drives the clock the completion is
-        // owed by rather than waiting those minutes out. A row its monitors condemn is owed
+        // A row nothing condemns has to get PAST the window AppConfig monitors it over, and
+        // that window ends at an instant of its own, so the row drives the clock the completion
+        // is owed by rather than racing it. A row its monitors condemn is owed
         // its rollback INSIDE the window, so it waits for that condition instead.
         if row.rolled_back_by.is_none() {
             bring_the_schedule_forward(
@@ -396,7 +396,7 @@ async fn a_bake_deadline_falls_due_whether_or_not_the_environment_is_monitored()
             &router, &case, &application, &environment, &profile, &strategy, &version,
         )
         .await;
-        // The declared window keeps its declared minutes (`state::bake_duration`), so the row
+        // The window ends at an instant of its own (`state::bake_duration`), so the row
         // drives the clock its end is owed by rather than waiting those minutes out; the
         // transition itself stays the service's.
         bring_the_schedule_forward(

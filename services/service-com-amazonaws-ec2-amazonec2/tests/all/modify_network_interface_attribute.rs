@@ -1205,7 +1205,9 @@ async fn ena_express_is_configured_on_the_attachment_and_refused_without_one() {
         );
     }
 
-    // ENA Express is a setting of the ATTACHMENT, so an interface nothing holds has none.
+    // ENA Express is a setting of the ATTACHMENT, so an interface nothing holds has none, which
+    // EC2 refuses with its own fixed sentence under `OperationNotPermitted` — the code it
+    // answers when the resource exists but an attribute on it forbids the action.
     let case = "an interface nothing holds";
     let unattached = create_interface(&router, case, &subnet_id, &[]).await;
     let (status, body) = modify(
@@ -1216,9 +1218,10 @@ async fn ena_express_is_configured_on_the_attachment_and_refused_without_one() {
     .await;
     let (code, message) = refused(case, status, &body, 400);
     assert_eq!(
-        code, INVALID_PARAMETER_COMBINATION,
-        "case {case:?}: expected {INVALID_PARAMETER_COMBINATION}, got {code} with message \
-         {message:?}"
+        (code.as_str(), message.as_str()),
+        ("OperationNotPermitted", "Interface is not attached"),
+        "case {case:?}: expected EC2's refusal for an interface nothing holds, got {code} with \
+         message {message:?}"
     );
 }
 

@@ -433,8 +433,9 @@ fn is_price(reported: Option<f64>, expected: f64) -> bool {
 
 /// The rows the catalog publishes after this table's family, each with the
 /// platform it is sold on: the memory-optimized family, published in its
-/// dual-stack Linux/Unix column and then its dual-stack Windows column, whose
-/// figures the sibling suite `bundle_plan_families.rs` pins.
+/// dual-stack Linux/Unix column, then its dual-stack Windows column, then its
+/// IPv6-only Linux/Unix column, whose figures the sibling suite
+/// `bundle_plan_families.rs` pins.
 ///
 /// SOURCE: the memory-optimized bundle ids a recorded `GetBundles` answer reports,
 /// in the order it reports them — after every column of the family above.
@@ -453,6 +454,13 @@ const LATER_FAMILY_ROWS: &[(&str, &str)] = &[
     ("m_8xlarge_win_1_0", WINDOWS),
     ("m_12xlarge_win_1_0", WINDOWS),
     ("m_16xlarge_win_1_0", WINDOWS),
+    ("m_large_ipv6_1_0", LINUX_UNIX),
+    ("m_xlarge_ipv6_1_0", LINUX_UNIX),
+    ("m_2xlarge_ipv6_1_0", LINUX_UNIX),
+    ("m_4xlarge_ipv6_1_0", LINUX_UNIX),
+    ("m_8xlarge_ipv6_1_0", LINUX_UNIX),
+    ("m_12xlarge_ipv6_1_0", LINUX_UNIX),
+    ("m_16xlarge_ipv6_1_0", LINUX_UNIX),
 ];
 
 #[tokio::test]

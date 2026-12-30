@@ -423,10 +423,7 @@ fn wait_until_active(
 
 #[test]
 fn eks_refuses_a_security_group_outside_the_vpc_the_cluster_sits_in() {
-    std::thread::Builder::new()
-        .name("eks-security-group-vpc".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-security-group-vpc", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -805,8 +802,5 @@ fn eks_refuses_a_security_group_outside_the_vpc_the_cluster_sits_in() {
                  cluster, got {}",
                 settled.text
             );
-        })
-        .expect("spawn the eks security-group-vpc thread")
-        .join()
-        .expect("the eks security-group-vpc thread");
+    });
 }

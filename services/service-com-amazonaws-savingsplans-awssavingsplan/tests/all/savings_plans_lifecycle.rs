@@ -491,15 +491,14 @@ async fn offering_search_pages_the_catalog() {
             );
             let results = answer.list("searchResults");
             next = answer.cursor();
-            // The search carries the cursor to resume at only while matches
-            // remain past the page it served, so the answer that exhausts them
-            // ends the walk.
+            // The search carries the cursor to resume at whenever the page it
+            // served came back full, so the walk ends on the first short page.
             if pages == 0 {
                 assert_eq!(
                     next.is_some(),
-                    catalog.len() > page_size,
-                    "case page size {page_size}: a first answer carries a cursor only while \
-                     matches remain past its page ({} offerings in the catalog), got {next:?}",
+                    catalog.len() >= page_size,
+                    "case page size {page_size}: a first answer carries a cursor exactly when its \
+                     page came back full ({} offerings in the catalog), got {next:?}",
                     catalog.len()
                 );
             }

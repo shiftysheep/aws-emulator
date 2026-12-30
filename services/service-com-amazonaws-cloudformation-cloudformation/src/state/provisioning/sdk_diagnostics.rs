@@ -803,6 +803,25 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         SdkDiagnostic::Proxied,
     ),
     ("iam", "Iam", SdkDiagnostic::Attempts),
+    // The IAM Identity Center IDENTITY STORE's SDK names it `Identitystore` — that model's own
+    // `sdkId` (`identitystore`, `smithy_query(query="service_info")` on that service's model)
+    // with its initial capitalised, which is the client name its SDK carries and is neither the
+    // `IdentityStore` its resource types are spelled with nor the signing name as it stands.
+    // The shape is the ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::IdentityStore::Group` whose declared display name the store already holds a group
+    // under carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__identitystore.deploy-identitystore-group-duplicate-display-name-\
+    // rejected`, whose reason reads `Resource handler returned message: "Resource of type
+    // 'AWS::IdentityStore::Group' with identifier '<the service's sentence> (Service:
+    // Identitystore, Status Code: 400, Request ID: …) (SDK Attempt Count: …)' already exists."
+    // (RequestToken: …, HandlerErrorCode: AlreadyExists)`). The two resource types this emulator
+    // provisions over this signing name are both that service's
+    // ([`crate::state::provisioning::identitystore_resources`]).
+    (
+        crate::state::provisioning::identitystore_resources::IDENTITYSTORE_SIGNING_NAME,
+        "Identitystore",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS IoT SiteWise's SDK names it `IoTSiteWise` — that model's own `sdkId`
     // (`smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` its resource types are spelled with, so the name is neither its

@@ -861,9 +861,8 @@ async fn an_add_naming_no_dataset_is_the_modelled_not_found() {
     }
 }
 
-/// A replayed `clientToken` adds the batch ONCE: the second request answers the ids the
-/// first minted and the working copy grows once, while a request carrying a different
-/// token adds its own batch.
+/// A replayed `clientToken` adds the batch ONCE: the second request adds nothing and
+/// reports nothing added, while a request carrying a different token adds its own batch.
 #[tokio::test]
 async fn a_replayed_client_token_adds_the_batch_once() {
     let emulator = Emulator::new();
@@ -895,14 +894,14 @@ async fn a_replayed_client_token_adds_the_batch_once() {
     );
     assert_eq!(
         replay.example_ids(),
-        minted,
-        "case {case:?}: the replay answers the ids the first request minted, got {:?}",
+        Vec::<String>::new(),
+        "case {case:?}: the replay added nothing, so it reports no example ids, got {:?}",
         replay.example_ids()
     );
     assert_eq!(
         replay.number("addedCount"),
         3,
-        "case {case:?}: the replay reports the batch it added once, got {}",
+        "case {case:?}: the replay reports the count the batch that token carried added, got {}",
         replay.body["addedCount"]
     );
 
@@ -941,35 +940,25 @@ async fn a_replayed_client_token_adds_the_batch_once() {
         read.body["exampleCount"]
     );
 
-    // The SAME token against a different dataset is a different request too: a replay
-    // answers only for the dataset the token's own batch went to, so this one appends to
-    // the dataset it names rather than reporting the other dataset's ids.
-    let case = "a replayed token against another dataset";
+    // The SAME token against a different dataset is a DIFFERENT request under one token,
+    // which is the modelled conflict: the token already stands for the batch that went to
+    // the first dataset, so it cannot stand for this one too.
+    let case = "the same token against another dataset";
     let elsewhere = emulator
         .settled_dataset(case, "other_replayed_set", SCHEMA_TYPES[1], 1)
         .await;
     let crossed = emulator.add_examples(&elsewhere, &body).await;
     assert_eq!(
-        crossed.status, 202,
-        "case {case:?}: expected HTTP 202, got {} and body {}",
+        crossed.status, 409,
+        "case {case:?}: expected HTTP 409 for a token already served for another request, \
+         got {} and body {}",
         crossed.status, crossed.body
     );
-    assert_eq!(
-        crossed.text("datasetId"),
-        elsewhere,
-        "case {case:?}: the add reports the dataset the request named, got {}",
-        crossed.text("datasetId")
-    );
-    // An `ExampleId` addresses an example of ONE dataset, so the ids this dataset
-    // recorded the batch under are checked for being its own and distinct from each
-    // other; they are the identities the batch carries, which another dataset holding
-    // the same scenarios legitimately records them under too.
-    assert_minted_ids(case, &crossed.example_ids(), 3, &BTreeSet::new());
     let read = emulator.get_dataset(&elsewhere).await;
     assert_eq!(
         read.number("exampleCount"),
-        4,
-        "case {case:?}: the batch was appended to the dataset it named, got {}",
+        1,
+        "case {case:?}: the refused add appended nothing, got {}",
         read.body["exampleCount"]
     );
 }

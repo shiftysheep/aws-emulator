@@ -61,7 +61,13 @@ const QUIET_WINDOW: Duration = Duration::from_secs(10);
 /// The handler the stack deploys: for each record it is handed it reads the object the event
 /// named through the AWS SDK the runtime supplies, then SIGNS an index request of its own and
 /// sends it to the domain endpoint its configuration carries.
-const INDEXING_HANDLER: &str = r#"
+///
+/// `pub(crate)` because the suite that drives this same pipeline OUTSIDE the default Region
+/// deploys the same handler ([`crate::search_pipeline_runs_outside_the_default_region`]): one
+/// handler, deployed twice, rather than a second copy that can drift from this one — and one copy
+/// of its source in the binary this crate links. Its contract is the two environment variables it
+/// reads, `SEARCH_ENDPOINT` and `SEARCH_INDEX`, beside the `AWS_REGION` the runtime supplies.
+pub(crate) const INDEXING_HANDLER: &str = r#"
 import json
 import os
 import urllib.request

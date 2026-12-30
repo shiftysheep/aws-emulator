@@ -97,6 +97,7 @@ const fn active_query_count(class: &'static str) -> Metric {
         class,
         resource: "ActiveQueryCount",
         usage_type: "Resource",
+        resource_id: None,
     }
 }
 

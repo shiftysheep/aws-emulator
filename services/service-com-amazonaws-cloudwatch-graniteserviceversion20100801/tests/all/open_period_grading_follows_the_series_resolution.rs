@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH period a reading of a metric series lands in, and whether that period may be graded
-//! before it closes.
+//! WHICH period a reading of a metric series lands in, and whether the period the clock is in is
+//! graded.
 //!
 //! ONE rule, asserted over a table: **the granularity a reading is STORED at decides which period
 //! of an alarm's grid it falls in — "Setting this to 1 specifies this metric as a high-resolution
@@ -9,21 +9,22 @@
 //! Setting this to 60 specifies this metric as regular resolution, which CloudWatch stores at
 //! 1-minute resolution."
 //! (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`) — and it decides
-//! nothing about WHEN that period is graded: the period the clock is in is still being published
-//! into, so an evaluation withholds it whatever resolution the series is stored at, and the alarm
-//! reports the verdict over the periods that have CLOSED.**
+//! nothing about WHEN that period is graded: a sliding window's range advances with the evaluation,
+//! so the period the clock is in is graded over what has been published into it whatever resolution
+//! the series is stored at.**
 //!
 //! A period is one bucket of observations — "CloudWatch aggregates all data points with time
 //! stamps that fall within each one-hour period"
 //! (`smithy_query(query="doc",shape="GetMetricStatistics")`) — so a regular-resolution reading
 //! stands for the whole minute it was published in while a high-resolution one stands for its own
-//! second, and the two land in different windows of a sub-minute grid. Neither of them is graded
-//! while the window it landed in is open.
+//! second, and the two land in different windows of a sub-minute grid. Either of them is graded by
+//! the evaluation whose rolling range has advanced into the window it landed in, which for the
+//! window the clock is in is the next one to run.
 //!
 //! What each row asserts, therefore, is both halves: the window `GetMetricStatistics` reports the
 //! breaching reading in ("aggregates data points based on the length of the period that you
-//! specify"), which is the resolution's doing, and the state the alarm reports while that window is
-//! the open one, which is not.
+//! specify"), which is the resolution's doing, and the state the alarm reports over that window
+//! while it is the open one, which is not.
 //!
 //! The rows differ along what the rule generalises over: the resolutions the series holds (regular
 //! only, high only, and both at once), how wide the alarm's period is against them (a sub-minute
@@ -60,9 +61,10 @@ const THRESHOLD: f64 = 15_000.0;
 const REGULAR_RESOLUTION: i32 = 60;
 const HIGH_RESOLUTION: i32 = 1;
 
-/// How many of the periods BEFORE the open one a row leaves a reading in: enough that the window
-/// the evaluation grades while it withholds the open period holds a real datapoint of its own, so
-/// the state it then reports was decided over data rather than over a missing-data arm.
+/// How many of the periods BEFORE the open one a row leaves a reading in: enough that the windows
+/// behind the open one hold a real datapoint of their own, so a verdict reached over them would be
+/// one decided over data rather than over a missing-data arm — which is what tells the window the
+/// alarm graded apart from the ones before it.
 const CLOSED_PERIODS_PUBLISHED: i64 = 3;
 
 /// How much of the period the clock is in a row needs ahead of it, in seconds: enough for its
@@ -266,9 +268,9 @@ async fn read_windows(
 }
 
 /// RULE: the resolution a reading is stored at decides which period it lands in, and the period the
-/// clock is in is withheld whatever that resolution is.
+/// clock is in is graded over what it holds whatever that resolution is.
 #[tokio::test]
-async fn the_resolution_places_the_reading_and_the_open_period_is_withheld_regardless() {
+async fn the_resolution_places_the_reading_and_the_open_period_is_graded_regardless() {
     for row in ROWS {
         let router = build_router();
         let period = f64::from(row.period);
@@ -308,15 +310,14 @@ async fn the_resolution_places_the_reading_and_the_open_period_is_withheld_regar
         let reported = alarm["MetricAlarms"][0].clone();
         let state = reported["StateValue"].as_str().unwrap_or_default();
         assert_eq!(
-            state, "OK",
-            "case {:?}: with a breaching reading in the period the clock is in and the periods \
-             before it inside the threshold, expected the alarm to report OK (the open period not \
-             being graded), got {state:?} with {:?}",
+            state, "ALARM",
+            "case {:?}: with a breaching reading in the period the clock is in, expected the alarm \
+             to report ALARM (that period being graded as it stands), got {state:?} with {:?}",
             row.case,
             reported["StateReason"].as_str().unwrap_or_default(),
         );
 
-        // ...and the breaching reading IS in the store, in the window the resolution it was stored
+        // ...and the breaching reading is in the store in the window the resolution it was stored
         // at puts it in: what the state above says is which period the ALARM graded, not whether
         // the publish landed or where.
         let windows = read_windows(&router, row, read_from, at + period).await;

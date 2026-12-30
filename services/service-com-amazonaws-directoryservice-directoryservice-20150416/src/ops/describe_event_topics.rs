@@ -192,16 +192,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let topics = crate::state::SnsTopics::read(&*self.engine);
 
         // "If this member is null, associations for all Directory IDs are returned" —
-        // and an id that names no stored directory is reported rather than answered
-        // with an empty list.
+        // and a value this account was NEVER issued is reported rather than answered
+        // with an empty list. An id whose directory this account HELD and has since deleted is
+        // not such a value: the listing is served and reports that directory's associations,
+        // which is none, because they went with its record
+        // ([`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::resolves_directory_id`]).
         let event_topics = match input.directory_id.as_ref() {
             Some(directory_id) => {
-                let directory = store.directories.get(directory_id).ok_or_else(|| {
-                    DescribeEventTopicsErrorModeled::EntityDoesNotExistException(
-                        crate::state::refusal(crate::state::no_such_directory(directory_id)),
-                    )
-                })?;
-                directory.event_topic_list(wanted.as_ref(), &topics)
+                if !store.resolves_directory_id(directory_id) {
+                    return Err(
+                        DescribeEventTopicsErrorModeled::EntityDoesNotExistException(
+                            crate::state::refusal(crate::state::no_such_directory(directory_id)),
+                        )
+                        .into(),
+                    );
+                }
+                store
+                    .directories
+                    .get(directory_id)
+                    .map(|directory| directory.event_topic_list(wanted.as_ref(), &topics))
+                    .unwrap_or_default()
             }
             None => store
                 .directories_in_creation_order()

@@ -154,11 +154,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(denied);
         }
-        // The account-global registry catalog record is written in the ONE Region this API
-        // performs its actions in, like every other action of this service: a request
-        // signed for any other Region is refused at the front door, ahead of the model's
-        // own input validation and of this handler (`crate::service`'s `region_gate`), so
-        // nothing here reads the Region.
+        // The account-global registry catalog record is written at the PRIMARY front door of
+        // this API alone, unlike its other actions, which are performed at either front door
+        // it publishes: a request whose Region does not perform this one is refused at the
+        // front door, ahead of the model's own input validation and of this handler
+        // (`crate::service`'s `region_gate`), so nothing here reads the Region.
         // Request metadata is used for the audit record only: the catalog this call
         // replaces is the one of the single registry this emulator serves.
         let caller_akid = ::engine::extract_akid(&ctx.parts().headers);

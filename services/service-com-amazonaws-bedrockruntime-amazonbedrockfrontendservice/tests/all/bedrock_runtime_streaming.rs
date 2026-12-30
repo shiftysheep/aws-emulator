@@ -623,18 +623,17 @@ async fn converse_stream_frames_the_turn_converse_serves() {
             "case {case:?}: expected stopReason {expected_stop:?}, got {}",
             by_name("messageStop")
         );
-        // The cap is a ceiling: only a cap too small for the shortest
-        // completion cuts the turn off, and the `messageStop` frame reports that
-        // the same way the unary call does.
-        let shortest = i64::from(state::count_text_tokens(state::EMULATED_COMPLETION_FLOOR));
+        // The cap is a ceiling: a turn generation ran into it spends it in full, and the
+        // `messageStop` frame reports that the same way the unary call does.
+        let served_tokens = i64::from(state::count_text_tokens(&expected_text));
         let expected_for_cap = match row.max_tokens {
-            Some(cap) if cap < shortest => "max_tokens",
+            Some(cap) if served_tokens == cap => "max_tokens",
             _ => "end_turn",
         };
         assert_eq!(
             expected_stop, expected_for_cap,
             "case {case:?}: expected stopReason {expected_for_cap:?} for maxTokens={:?} \
-             against a {shortest}-token shortest completion, got {expected_stop:?}",
+             against a turn of {served_tokens} served token(s), got {expected_stop:?}",
             row.max_tokens
         );
 

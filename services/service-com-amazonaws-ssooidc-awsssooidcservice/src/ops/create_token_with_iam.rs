@@ -390,6 +390,7 @@ enum StoredGrant {
 fn presented_grant(
     store: &crate::state::ComAmazonawsSsooidcAwsssooidcserviceState,
     input: &CreateTokenWithIAMInput,
+    now: SystemTime,
 ) -> Result<PresentedGrant, CreateTokenWithIAMError> {
     match input.grant_type.as_str() {
         st::GRANT_TYPE_REFRESH_TOKEN => {
@@ -400,7 +401,11 @@ fn presented_grant(
             else {
                 return Err(invalid_request(st::DESCRIPTION_REFRESH_TOKEN_REQUIRED));
             };
-            if !store.refresh_tokens.contains_key(refresh_token) {
+            // A grant belongs to the registration it was issued under, and a registration
+            // past its own expiry holds nothing: the record resolves to nothing from that
+            // instant, whether or not the reclaim that frees it has run
+            // (`st::ComAmazonawsSsooidcAwsssooidcserviceState::live_refresh_grant`).
+            if store.live_refresh_grant(refresh_token, now).is_none() {
                 return Err(invalid_grant(st::DESCRIPTION_INVALID_REFRESH_TOKEN));
             }
             Ok(PresentedGrant::RefreshToken(refresh_token.to_string()))
@@ -415,8 +420,9 @@ fn presented_grant(
             };
             // "The value of the subject token must be an access token issued by
             // IAM Identity Center to a different client or application", so the
-            // exchange is built on an access token this service persisted.
-            if !store.access_tokens.contains_key(subject_token) {
+            // exchange is built on an access token this service persisted — and one
+            // whose own registration is still live, for the reason above.
+            if store.live_access_token(subject_token, now).is_none() {
                 return Err(invalid_grant(st::DESCRIPTION_INVALID_SUBJECT_TOKEN));
             }
             Ok(PresentedGrant::TokenExchange(subject_token.to_string()))
@@ -536,7 +542,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lock is RELEASED before any of them is read — this service reads other
         // services' state and none of them reads this one, which is the only lock order
         // taken — and re-taken to mint.
-        let grant = match presented_grant(&store, &input)? {
+        let grant = match presented_grant(&store, &input, now)? {
             PresentedGrant::JwtBearer(assertion) => {
                 drop(store);
                 return self.exchange_assertion(&input, &assertion, &region, now, &state);
@@ -552,8 +558,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not know has no OAuth grant configured at all, which is an invalid
         // grant and not a bad credential — the request carries no credential to
         // reject. The registrations `RegisterClient` mints are this service's only
-        // client registry.
-        let Some(client) = store.clients.get(&input.client_id).cloned() else {
+        // client registry, and a registration is in it only while its own expiry is
+        // still ahead: the instant `clientSecretExpiresAt` states is when "the clientId
+        // and clientSecret will become invalid", so from then on this `clientId` names
+        // no client here at all — whether or not the reclaim that drops the record has
+        // happened to run since ([`st::ComAmazonawsSsooidcAwsssooidcserviceState::live_client`]).
+        let Some(client) = store.live_client(&input.client_id, now).cloned() else {
             return Err(invalid_grant(st::DESCRIPTION_INVALID_GRANT));
         };
         // The registration's `grantTypes` is NOT an entitlement gate: it states the
@@ -647,7 +657,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The access token the exchange spends was resolved before the
                 // client registry was read; it is read again here to answer from
                 // its own record.
-                let Some(subject) = store.access_tokens.get(subject_token).cloned() else {
+                let Some(subject) = store.live_access_token(subject_token, now).cloned() else {
                     return Err(invalid_grant(st::DESCRIPTION_INVALID_SUBJECT_TOKEN));
                 };
                 if subject.is_expired(now) {

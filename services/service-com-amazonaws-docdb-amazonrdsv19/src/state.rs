@@ -2316,10 +2316,12 @@ pub fn engine_version_description(version: &str) -> String {
 /// publishes differs between the versions of this engine, so the member is left absent
 /// rather than invented.
 ///
-/// `DBEngineDescription` is left absent too: the recorded engine-version record of THIS view
-/// of the door carries no such element, and the one description it does carry is the
-/// version's ([`engine_version_description`]). A member the door does not render is not
-/// published because the model declares it.
+/// `DBEngineDescription` is left absent too: the recorded engine-version record of this engine
+/// carries no such element, and the one description it does carry is the version's
+/// ([`engine_version_description`]). A member the door does not render is not published because
+/// the model declares it — and the Amazon RDS view of the same door leaves it absent on a
+/// record of this engine for that reason too, so one record is published whichever view
+/// answers.
 pub fn engine_version_to_shape(version: &str) -> DBEngineVersion {
     let exportable = exportable_log_types(version);
     let capabilities = ::service_common::docdb_engine_catalog::VERSION_CAPABILITIES;

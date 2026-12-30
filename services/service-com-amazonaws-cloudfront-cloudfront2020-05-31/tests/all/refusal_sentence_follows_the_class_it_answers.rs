@@ -22,7 +22,8 @@
 //!    of either.
 //!
 //! 2. **A route addressed by a public key `Id` reports the identifier it cannot READ for a value
-//!    that CLAIMS a namespace of the letter mint a public key does not own, and the key that is
+//!    that CLAIMS a namespace of the letter mint a public key does not own, and for one this
+//!    account really HOLDS another kind's record under, and the key that is
 //!    ABSENT for every other value the store holds no key under.** `GetPublicKey`,
 //!    `GetPublicKeyConfig`, `UpdatePublicKey` and `DeletePublicKey` take an `Id` that is a plain
 //!    `string` `@httpLabel` with no `@pattern` and no `@length` and model `AccessDenied` (403) and
@@ -30,16 +31,18 @@
 //!    conditions and the MESSAGE is the whole of what tells them apart. A public key is issued its
 //!    identifier under a namespace letter of its own over a body of the issued width; the UUID this
 //!    service's other mint keys its key groups and its policy kinds by claims no namespace of that
-//!    letter mint, so such a value is carried through to the key store and names the record of the
-//!    kind it WAS issued for and no key — a lookup that misses — whichever record of that mint, if
-//!    any, this account holds under it.
+//!    letter mint, so what says a key could never have answered to such a value is the record it
+//!    NAMES — an identifier this service issued names exactly one resource — while one no record of
+//!    this account answers to is the key store's to answer for.
 //!
 //! The rows span what each rule generalises over: for the first, the PATH the name arrives by (the
 //! association's parameter, the create's document, the update's document) and the FORM of the name
 //! (a subdomain, a deeper name, a wildcard and a zone apex), with the certificate statement that
 //! serves no name stated explicitly and left out; for the second, the KIND the submitted identifier was really
-//! issued for (a key group this account minted here, a cache policy AWS publishes to every
-//! account, and a UUID nobody was ever issued), each driven through all four operations addressed
+//! issued for (a key group this account minted here, which the route reports it cannot read, a
+//! cache policy AWS publishes to every
+//! account, and a UUID nobody was ever issued, which the key store answers for), each driven
+//! through all four operations addressed
 //! by a public key `Id`, with the boundary either side — a value written as a public
 //! key's own identifier that was never minted, and a value of no mint of this service at all,
 //! which are the key store's to answer for in the same sentence, beside a value written under
@@ -298,12 +301,14 @@ async fn update_key(router: &MultiServiceRouter, id: &str, body: &str, if_match:
 }
 
 /// RULE 2: a value written as the UUID this service's other mint keys its records by claims no
-/// namespace of the mint a public key's own identifier is issued from, so every route addressed by
-/// a public key `Id` resolves it against the KEY STORE and reports the key that is ABSENT, whether
-/// or not a record of that mint stands under it — as it does for a value written as a public key's
-/// own identifier and for one of no mint of this service at all.
+/// namespace of the mint a public key's own identifier is issued from, so what settles the sentence
+/// is the RECORD: a value this account really holds another kind's record under NAMES that record,
+/// which is the identifier the route reports it cannot read, while a value of that form no record
+/// of this ACCOUNT answers to — one AWS publishes to every account among them — is resolved against
+/// the KEY STORE and reported ABSENT, as a value written as a public key's
+/// own identifier and one of no mint of this service at all are.
 #[tokio::test]
-async fn a_public_key_route_resolves_the_other_mints_form_against_the_key_store() {
+async fn a_public_key_route_reads_the_other_mints_form_against_the_records_it_names() {
     let router = emulator();
 
     // The one key the account holds: the positive control, and the record every refusal below
@@ -377,7 +382,7 @@ async fn a_public_key_route_resolves_the_other_mints_form_against_the_key_store(
         (
             "a key group id this account really holds".to_string(),
             group_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the id AWS publishes for a managed cache policy".to_string(),

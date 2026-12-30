@@ -364,6 +364,9 @@ async fn resolve<Eng: Send + Sync + 'static>(
         // The concurrent states that state is nested inside, as the parked record
         // kept them: the continuation re-enters them to reach it.
         frames: task.frames.clone(),
+        // And the variables that were in scope there, which the states from the job's
+        // outcome on read ([`asl::ParkedJob::variables`]).
+        variables: task.variables.clone(),
         outstanding,
         outcome,
         entered_event_id: entered_at,

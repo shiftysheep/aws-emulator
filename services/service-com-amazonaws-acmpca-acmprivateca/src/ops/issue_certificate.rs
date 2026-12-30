@@ -263,6 +263,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // measured over the work itself — from here, where the request has arrived, to the
         // instant the issuance is complete.
         let requested_at = ::std::time::Instant::now();
+        // What the `ApiPassthrough` asks the certificate to carry is judged on the REQUEST,
+        // before the CA it is addressed to is resolved: a passthrough naming one extension
+        // twice, or a subject naming its entity both ways, describes no one certificate, so
+        // it is refused as the request-validation fault it is
+        // ([`crate::state::passthrough_extensions_fault`]).
+        validate_api_passthrough(input.api_passthrough.as_ref())?;
         // The issuance itself holds the store, so it is performed by the method below and
         // the guard is released with it; what comes back is the certificate's ARN, the CRL
         // the CA owes object storage and the CA that completed the issuance, each delivered
@@ -669,6 +675,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<
             certificate: issued_body,
         })
     }
+}
+
+/// What the `ApiPassthrough` a request carries asks the certificate to carry, held to the
+/// rules an extension set and a subject are held to wherever this service takes one.
+///
+/// Both faults are in what the passthrough ITSELF states — an extension named twice, a
+/// subject naming its entity both ways — so both are refused by the request-validation stage,
+/// in its own error code, before the CA the request names is resolved. The content is judged
+/// whether or not the template the request names applies it: a passthrough that describes no
+/// one certificate is a request this service does not serve, and "an APIPassthrough or
+/// APICSRPassthrough template variant must be selected, or else this parameter is ignored"
+/// (`IssueCertificateRequest$ApiPassthrough`) says which VALUES reach the certificate, not
+/// which requests are accepted.
+fn validate_api_passthrough(
+    passthrough: Option<&ApiPassthrough>,
+) -> Result<(), IssueCertificateError> {
+    if let Some(rule) = crate::state::passthrough_extensions_fault(passthrough) {
+        return Err(IssueCertificateError::validation(rule));
+    }
+    if passthrough
+        .and_then(|passthrough| passthrough.subject.as_ref())
+        .is_some_and(crate::state::subject_states_both_attribute_kinds)
+    {
+        return Err(invalid_args(crate::state::MIXED_SUBJECT_MESSAGE));
+    }
+    Ok(())
 }
 
 /// "One or more of the specified arguments was not valid.", naming the member and the

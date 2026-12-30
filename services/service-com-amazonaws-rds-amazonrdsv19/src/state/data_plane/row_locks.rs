@@ -67,6 +67,15 @@ pub fn lock_wait_limit(facts: &SessionFacts) -> Option<Duration> {
             .and_then(|value| value.trim().parse().ok())
             .filter(|milliseconds| *milliseconds > 0)
             .map(Duration::from_millis),
+        // SQL Server's `LOCK_TIMEOUT`, in MILLISECONDS, which a session sets for itself: "a
+        // value of -1 (default) indicates no time-out period", so a session that sets none
+        // waits as long as its statement may.
+        EngineWire::Tds => facts
+            .setting("lock_timeout")
+            .and_then(|value| value.trim().parse::<i64>().ok())
+            .filter(|milliseconds| *milliseconds > 0)
+            .and_then(|milliseconds| u64::try_from(milliseconds).ok())
+            .map(Duration::from_millis),
     }
 }
 
@@ -86,6 +95,9 @@ pub fn held_by_another_transaction(wire: EngineWire, table: &str) -> EngineError
         EngineWire::Postgres => {
             format!("could not obtain lock on row in relation \"{table}\"")
         }
+        // SQL Server answers a lock it could not take at once under the same condition as a
+        // wait that ran out, in that one sentence of its own (error 1222).
+        EngineWire::Tds => SQLSERVER_LOCK_TIMEOUT_MESSAGE.to_string(),
     };
     EngineError::new(EngineErrorKind::LockNotAvailable, message)
 }
@@ -97,16 +109,30 @@ pub fn the_wait_ran_out(wire: EngineWire) -> EngineError {
     let message = match wire {
         EngineWire::MySql => "Lock wait timeout exceeded; try restarting transaction",
         EngineWire::Postgres => "canceling statement due to lock timeout",
+        EngineWire::Tds => SQLSERVER_LOCK_TIMEOUT_MESSAGE,
     };
     EngineError::new(EngineErrorKind::LockWaitTimeout, message)
 }
 
-/// And what the one transaction of a waiting CYCLE the engine breaks is told.
+/// SQL Server's own sentence for a lock the statement could not take inside its `LOCK_TIMEOUT`
+/// (error 1222), which is fixed text.
+const SQLSERVER_LOCK_TIMEOUT_MESSAGE: &str = "Lock request time out period exceeded.";
+
+/// And what the one transaction of a waiting CYCLE the engine breaks is told. `session` is the
+/// id of the session whose transaction was ended, which SQL Server names in its own sentence.
 #[must_use]
-pub fn the_cycle_was_broken(wire: EngineWire) -> EngineError {
+pub fn the_cycle_was_broken(wire: EngineWire, session: u32) -> EngineError {
     let message = match wire {
-        EngineWire::MySql => "Deadlock found when trying to get lock; try restarting transaction",
-        EngineWire::Postgres => "deadlock detected",
+        EngineWire::MySql => {
+            "Deadlock found when trying to get lock; try restarting transaction".to_string()
+        }
+        EngineWire::Postgres => "deadlock detected".to_string(),
+        // SQL Server names the process whose transaction it chose as the victim and what to do
+        // about it (error 1205).
+        EngineWire::Tds => format!(
+            "Transaction (Process ID {session}) was deadlocked on lock resources with another \
+             process and has been chosen as the deadlock victim. Rerun the transaction."
+        ),
     };
     EngineError::new(EngineErrorKind::Deadlock, message)
 }

@@ -153,9 +153,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; everything this read answers from is the
-        // Extension's cache, reached through the engine held on `self`.
-        let _ = ctx;
+        // `ctx` says which Region's AppConfig the Extension's poll reads; everything this
+        // read answers with comes from the cache that poll fills.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetFlagErrorModeled::InternalServerException(
                 super::types::cache_unreachable(),
@@ -167,6 +166,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.application.as_str(),
             input.environment.as_str(),
             input.configuration.as_str(),
+        );
+        // The Extension's own poll of AWS AppConfig, brought up to whatever the clock has
+        // already made due before the cache is read ([`crate::state::extension_poll`]) — the
+        // same poll `GetConfiguration` brings up, so the two reads answer from one cache.
+        crate::state::extension_poll::polled(
+            &*self.engine,
+            &key,
+            &::service_com_amazonaws_appconfig_amazonappconfig::state::request_region(ctx.parts()),
+            ::std::time::SystemTime::now(),
         );
         // A request that sent no context is evaluated against an EMPTY context rather
         // than skipping evaluation: a rule that reads a context key simply does not

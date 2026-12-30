@@ -8,8 +8,8 @@
 //! states the principal that grant NAMED, and nothing else. `PutPermission$Principal` is
 //! modelled `@length(min: 1, max: 12)` with `@pattern ^(\d{12}|\*)$`
 //! (`smithy_query(query="shape", shape="Principal")`), so the value is a bare 12-digit
-//! account id or the wildcard — and the statement reports exactly that principal in the
-//! spelling a policy store writes it in: a named account as that account's ROOT ARN
+//! account id or the wildcard — and the statement reports exactly that principal, as it was
+//! supplied: a named account as the bare ID it carried
 //! under the `AWS` principal type, the wildcard as the bare
 //! string the policy language writes "every
 //! principal" as. The consequence this suite pins is the one a client depends on: every
@@ -40,22 +40,23 @@ const PUT_EVENTS_ACTION: &str = "events:PutEvents";
 /// The only value of `Principal` that is not a 12-digit account id, per its modelled pattern.
 const WILDCARD: &str = "*";
 
-/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the spelling a policy
-/// store writes a whole account in; written out here so a case can assert the reported policy
-/// states this for the id the grant named.
+/// `arn:aws:iam::<account id>:root` — an account's root ARN, the spelling this service must NOT
+/// expand a granted account id into; written out here so a case can assert the reported policy
+/// carries no such value.
 fn account_root_arn(account_id: &str) -> String {
     format!("arn:aws:iam::{account_id}:root")
 }
 
 /// The account id a stated `AWS` principal names, or `None` for a value that names no whole
-/// account: the wildcard is answered as itself, and an account's root ARN as the 12 decimal
+/// account: the wildcard is answered as itself, and an account is named by the 12 decimal
 /// digits it carries — the two values a grant of `PutPermission$Principal`
 /// (`@pattern ^(\d{12}|\*)$`) can ever produce.
 fn the_account_named(value: &str) -> Option<String> {
     if value == WILDCARD {
         return Some(WILDCARD.to_string());
     }
-    ::service_common::iam_policy_principals::root_arn_account(value).map(ToString::to_string)
+    let digits = value.len() == 12 && value.chars().all(|character| character.is_ascii_digit());
+    digits.then(|| value.to_string())
 }
 
 /// Install one grant, which must be accepted.
@@ -118,7 +119,7 @@ async fn reported_principals(
 }
 
 /// Assert `principal` is a principal element a grant of `expected` produces: the wildcard as
-/// the bare string, or that account's root ARN under `AWS` — and in either case a value that
+/// the bare string, or that account's own id under `AWS` — and in either case a value that
 /// names the account the grant named and no other.
 fn assert_principal_form(case: &str, principal: &Value, expected: &str) {
     let stated = if expected == WILDCARD {
@@ -134,13 +135,13 @@ fn assert_principal_form(case: &str, principal: &Value, expected: &str) {
             panic!("case {case:?}: expected an account under AWS, got {principal}")
         });
         assert_eq!(
-            named,
-            account_root_arn(expected),
-            "case {case:?}: expected the root ARN of the account the grant named, got {named:?}"
+            named, expected,
+            "case {case:?}: expected the id of the account the grant named, got {named:?}"
         );
         assert_ne!(
-            named, expected,
-            "case {case:?}: expected that account's root ARN rather than the bare account id"
+            named,
+            account_root_arn(expected),
+            "case {case:?}: expected the bare account id rather than that account's root ARN"
         );
         named.to_string()
     };
@@ -154,7 +155,7 @@ fn assert_principal_form(case: &str, principal: &Value, expected: &str) {
 }
 
 /// RULE: every principal a bus policy this service assembled reports names the account its
-/// grant named, in the spelling a policy store writes a whole account in — over every
+/// grant named, by the id that grant supplied — over every
 /// account id the pattern admits, over the wildcard, after a re-grant under a held statement
 /// id, and after the document a client read is submitted back whole.
 #[tokio::test]

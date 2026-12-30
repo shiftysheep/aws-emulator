@@ -261,6 +261,20 @@ const EXPECTED: &[Expected] = &[
         publishes_product_url: true,
         publishes_license_url: true,
     },
+    // The FIRST-PARTY image of the same product: its own entry, with the group,
+    // links and floor this service publishes for the image it offers itself —
+    // which is why one product is two rows rather than one.
+    Expected {
+        blueprint_id: "wordpress_ls_1_0",
+        blueprint_type: "app",
+        name: "WordPress",
+        group: "wordpress_ls",
+        platform: "LINUX_UNIX",
+        is_active: true,
+        min_power: 0,
+        publishes_product_url: true,
+        publishes_license_url: true,
+    },
     Expected {
         blueprint_id: "lamp_8_bitnami",
         blueprint_type: "app",

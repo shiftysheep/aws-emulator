@@ -23,6 +23,24 @@ use super::*;
 /// same order as the DB cluster allowance a group's members are drawn from.
 pub const DB_CLUSTER_GROUP_QUOTA_PER_REGION: usize = 40;
 
+/// How many member DB clusters one DB cluster group of this emulator holds.
+///
+/// `DBClusterGroupMemberMembershipQuotaExceeded` has no number published for it either — the
+/// fault states only that "the DB cluster group already has the maximum number of member DB
+/// clusters" — and this is the per-group cap this store keeps a group's member list under. Of
+/// the same order as the DB cluster allowance the members are drawn from
+/// ([`DB_CLUSTER_GROUP_QUOTA_PER_REGION`]).
+pub const MAX_MEMBER_CLUSTERS_PER_DB_CLUSTER_GROUP: usize = 16;
+
+/// The range an upgrade wave is held to: `DBClusterGroupUpgradeWave` publishes "Constraints:
+/// Must be a value from 1 to 10", on the member that ADDS a cluster to a group and on the
+/// `ModifyDBCluster` member that moves it later alike.
+pub const DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE: ::std::ops::RangeInclusive<i32> = 1..=10;
+
+/// `AddDBClusterToDBClusterGroupMessage$DBClusterGroupUpgradeWave`: "Default: 1" — the wave a
+/// cluster joins a group in where the request names none.
+pub const DEFAULT_DB_CLUSTER_GROUP_UPGRADE_WAVE: i32 = 1;
+
 /// `DBClusterGroup$Status` while Amazon RDS is creating the group: "`creating` - Amazon RDS
 /// is creating the DB cluster group".
 pub const DB_CLUSTER_GROUP_STATUS_CREATING: &str = "creating";
@@ -209,6 +227,81 @@ pub fn db_cluster_group_already_deleting_message(identifier: &str, status: &str)
 pub fn db_cluster_group_not_available_for_modification_message(status: &str) -> String {
     format!("DB cluster group isn't available for modification with status {status}.")
 }
+
+/// What a request that would put one more member in a full DB cluster group is refused with.
+///
+/// The statement the modelled fault itself carries, in the voice this front door words its
+/// refusals in ([`DB_CLUSTER_GROUP_ALREADY_EXISTS_MESSAGE`] and the rest: what Aurora can't do,
+/// then the state of affairs that blocks it), with the allowance this service holds a group to
+/// in place of the number AWS publishes for none.
+pub fn db_cluster_group_member_quota_message() -> String {
+    format!(
+        "Aurora can't add the DB cluster to the cluster group because the cluster group already \
+         has the maximum number of member DB clusters. The member DB cluster quota is \
+         {MAX_MEMBER_CLUSTERS_PER_DB_CLUSTER_GROUP}."
+    )
+}
+
+/// What an add addressed to a DB cluster that is already a member of a DB cluster group is
+/// refused with.
+///
+/// A DB cluster belongs to at most one group — its envelope reports ONE
+/// `DBClusterGroupIdentifier` — so a second add names a membership this service cannot hold.
+/// Like every other sentence this front door words a DB cluster group refusal with, it states
+/// what Aurora can't do and the state of affairs that blocks it, and interpolates NOTHING: it
+/// names neither the cluster nor the group, so a caller matching on the sentence reads one text
+/// rather than one per identifier, and no identifier is disclosed.
+pub const CLUSTER_ALREADY_IN_A_CLUSTER_GROUP_MESSAGE: &str =
+    "Aurora can't add the DB cluster to the cluster group because the DB cluster is already a \
+     member of a cluster group.";
+
+/// What a remove addressed to a DB cluster the named group does not hold is refused with.
+///
+/// Membership is the GROUP's own member list, so a cluster that is not among its members is a
+/// value the call cannot be made with, whatever else is true of it: a cluster of the account
+/// that was never added and a reference that resolves to no cluster at all are both reported as
+/// "not found in" the cluster group rather than as a resource that is not there. Worded as this
+/// service words the same refusal for a cluster a GLOBAL DATABASE does not hold
+/// ([`cluster_not_in_global_cluster_message`]) — the one other collection of DB clusters this
+/// front door serves — with this collection's own resource kind in it.
+///
+/// `named` is the DB cluster the REQUEST carried, in the spelling it wrote, and `group` the
+/// group identifier it carried, as in that sibling.
+pub fn cluster_not_in_db_cluster_group_message(named: &str, group: &str) -> String {
+    format!("Cluster {named} is not found in cluster group {group}")
+}
+
+/// What an add whose cluster runs another engine than the group is refused with: "the DB cluster
+/// must use the same database engine as the DB cluster group". Fixed text, for the reason above.
+pub const CLUSTER_ENGINE_DIFFERS_FROM_CLUSTER_GROUP_MESSAGE: &str =
+    "Aurora can't add the DB cluster to the cluster group because the DB cluster doesn't use the \
+     same database engine as the cluster group.";
+
+/// What an add whose cluster retains fewer days of automated backups than the group is refused
+/// with: the cluster's "backup retention period must be at least the backup retention period of
+/// the DB cluster group". Fixed text, for the reason above.
+pub const CLUSTER_BACKUP_RETENTION_BELOW_CLUSTER_GROUP_MESSAGE: &str =
+    "Aurora can't add the DB cluster to the cluster group because the backup retention period of \
+     the DB cluster is shorter than the backup retention period of the cluster group.";
+
+/// What an add whose cluster would be maintained inside the group's backup window is refused
+/// with: "the DB cluster's maintenance window can't overlap the backup window of the DB cluster
+/// group". Fixed text, for the reason above.
+pub const CLUSTER_WINDOW_OVERLAPS_CLUSTER_GROUP_BACKUP_WINDOW_MESSAGE: &str =
+    "Aurora can't add the DB cluster to the cluster group because the maintenance window of the \
+     DB cluster overlaps the backup window of the cluster group.";
+
+/// What a delete of a DB cluster that is still a member of a DB cluster group is refused with.
+///
+/// A member leaves its group with `RemoveDBClusterFromDBClusterGroup` — after which "the DB
+/// cluster continues to run as a standalone DB cluster" — before it can be deleted, so a delete
+/// that would leave the group holding a cluster this store no longer has is refused. Worded as
+/// this model words the same refusal for a cluster that still holds DB instances
+/// ([`CLUSTER_STILL_HAS_MEMBERS_MESSAGE`]), because it is that same front door answering: what
+/// cannot be deleted, then the precondition that blocks it, naming neither the cluster nor the
+/// group, so neither identifier is disclosed.
+pub const CLUSTER_STILL_IN_A_CLUSTER_GROUP_MESSAGE: &str =
+    "Cluster can't be deleted. It's still a member of a DB cluster group.";
 
 /// The most `TagSpecifications` entries one request may carry.
 ///
@@ -423,10 +516,16 @@ pub struct DbClusterGroupRecord {
     pub routing_endpoint: Option<RoutingEndpointRecord>,
     /// `DBClusterGroupCreateTime`: "the time when the DB cluster group was created".
     pub create_time: ::aws_smithy_types::DateTime,
-    /// The ARNs of the member DB clusters, in the order they joined:
-    /// `AddDBClusterToDBClusterGroup` is what adds one, so a group this create has just made
-    /// has none.
-    pub member_cluster_arns: Vec<String>,
+    /// The member DB clusters, in the order they joined: `AddDBClusterToDBClusterGroup` is
+    /// what adds one, so a group this create has just made has none. Bounded by
+    /// [`MAX_MEMBER_CLUSTERS_PER_DB_CLUSTER_GROUP`].
+    ///
+    /// The membership is held HERE and nowhere else — a member DB cluster reports the group it
+    /// belongs to by this list being read when the cluster is projected
+    /// ([`ComAmazonawsRdsAmazonrdsv19State::cluster_group_membership_of`]), the way a cluster's
+    /// own members are read off the DB instance records — so a cluster and its group cannot
+    /// disagree about whether it is in the group.
+    pub members: Vec<DbClusterGroupMemberRecord>,
     /// `TagList`: the tags `CreateDBClusterGroup$Tags` assigned to the group.
     pub tags: Vec<Tag>,
     /// The tags `CreateDBClusterGroup$TagSpecifications` assigned to "resources associated
@@ -450,6 +549,43 @@ pub struct DbClusterGroupRecord {
     /// The engine-version upgrade a modify staged and the clock has not applied yet; see
     /// [`PendingClusterGroupUpgrade`].
     pub pending_engine_version: Option<PendingClusterGroupUpgrade>,
+}
+
+/// One member DB cluster of a DB cluster group: the cluster it is, and the UPGRADE WAVE it
+/// holds in the group.
+///
+/// `DBClusterGroupUpgradeWave` is "the upgrade wave to assign to the DB cluster in the DB
+/// cluster group … Amazon RDS upgrades its member DB clusters in waves, in ascending order of
+/// wave number": the wave is a property of the MEMBERSHIP rather than of the cluster — a
+/// cluster that belongs to no group has none, which is what its envelope reports by carrying
+/// no wave at all — so it is held beside the ARN that names the member.
+#[derive(Debug, Clone)]
+pub struct DbClusterGroupMemberRecord {
+    /// `DBClusterGroupMember$DBClusterArn`: "the Amazon Resource Name (ARN) for the DB
+    /// cluster", which is how the group names a member rather than by an identifier a rename
+    /// could move.
+    pub cluster_arn: String,
+    /// The member's upgrade wave, within [`DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE`]:
+    /// [`DEFAULT_DB_CLUSTER_GROUP_UPGRADE_WAVE`] where the add named none, and whatever
+    /// `ModifyDBCluster` moved it to later ("to change the wave later, use ModifyDBCluster").
+    pub upgrade_wave: i32,
+}
+
+/// What a MEMBER DB cluster reports about the DB cluster group it belongs to: the group's
+/// identifier and the member's own upgrade wave, both "returned only for a DB cluster that
+/// belongs to a DB cluster group".
+///
+/// Read off the GROUP's record when the cluster is projected
+/// ([`ComAmazonawsRdsAmazonrdsv19State::cluster_group_membership_of`]), never copied onto the
+/// cluster: a copy would still name a group the remove took the cluster out of.
+#[derive(Debug, Clone)]
+pub struct ClusterGroupMembership {
+    /// `DBCluster$DBClusterGroupIdentifier`: "the identifier of the DB cluster group that the
+    /// DB cluster belongs to".
+    pub group_identifier: String,
+    /// `DBCluster$DBClusterGroupUpgradeWave`: "the upgrade wave of the DB cluster in its DB
+    /// cluster group".
+    pub upgrade_wave: i32,
 }
 
 /// An engine-version upgrade `ModifyDBClusterGroup` accepted and the clock has yet to apply.
@@ -479,6 +615,28 @@ impl DbClusterGroupRecord {
     /// Whether the group is in the one status another request can be taken in.
     pub fn is_available(&self) -> bool {
         self.status == DB_CLUSTER_GROUP_STATUS_AVAILABLE
+    }
+
+    /// The membership this group holds for the DB cluster whose ARN is `cluster_arn`, or
+    /// `None` where that cluster is not one of its members.
+    pub fn member(&self, cluster_arn: &str) -> Option<&DbClusterGroupMemberRecord> {
+        self.members
+            .iter()
+            .find(|member| member.cluster_arn == cluster_arn)
+    }
+
+    /// The membership above, for a caller that is about to CHANGE the member's upgrade wave.
+    pub fn member_mut(&mut self, cluster_arn: &str) -> Option<&mut DbClusterGroupMemberRecord> {
+        self.members
+            .iter_mut()
+            .find(|member| member.cluster_arn == cluster_arn)
+    }
+
+    /// Whether the group already holds every member it can
+    /// ([`MAX_MEMBER_CLUSTERS_PER_DB_CLUSTER_GROUP`]), which is the modelled
+    /// `DBClusterGroupMemberQuotaExceededFault`.
+    pub fn is_full(&self) -> bool {
+        self.members.len() >= MAX_MEMBER_CLUSTERS_PER_DB_CLUSTER_GROUP
     }
 
     /// The tags the create assigned to the ASSOCIATED resource whose ARN resource type is
@@ -665,10 +823,10 @@ impl DbClusterGroupRecord {
             }),
             tag_list: Some(self.tags.clone()),
             db_cluster_group_members: Some(
-                self.member_cluster_arns
+                self.members
                     .iter()
-                    .map(|arn| DBClusterGroupMember {
-                        db_cluster_arn: Some(arn.clone()),
+                    .map(|member| DBClusterGroupMember {
+                        db_cluster_arn: Some(member.cluster_arn.clone()),
                     })
                     .collect(),
             ),
@@ -698,6 +856,48 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         ))
     }
 
+    /// The DB cluster group of `region` whose member list holds `cluster_arn`, or `None` for a
+    /// cluster that belongs to none.
+    ///
+    /// The ONE question every caller asks about a cluster's membership — the add that refuses a
+    /// second one, the remove and the delete that is blocked by it, and the projection that
+    /// reports it — so none of them can read the membership differently.
+    pub fn db_cluster_group_of_member(
+        &self,
+        region: &str,
+        cluster_arn: &str,
+    ) -> Option<&DbClusterGroupRecord> {
+        self.db_cluster_groups_in(region)
+            .into_iter()
+            .find(|group| group.member(cluster_arn).is_some())
+    }
+
+    /// The KEY of the DB cluster group of `region` whose member list holds `cluster_arn`, for a
+    /// caller that is about to change that membership.
+    pub fn db_cluster_group_key_of_member(
+        &self,
+        region: &str,
+        cluster_arn: &str,
+    ) -> Option<RegionalKey> {
+        let group = self.db_cluster_group_of_member(region, cluster_arn)?;
+        Some((group.region.clone(), group.identifier.clone()))
+    }
+
+    /// What the cluster whose ARN is `cluster_arn` reports about the DB cluster group it
+    /// belongs to ([`ClusterGroupMembership`]), and `None` for a cluster that belongs to none.
+    pub fn cluster_group_membership_of(
+        &self,
+        region: &str,
+        cluster_arn: &str,
+    ) -> Option<ClusterGroupMembership> {
+        let group = self.db_cluster_group_of_member(region, cluster_arn)?;
+        let member = group.member(cluster_arn)?;
+        Some(ClusterGroupMembership {
+            group_identifier: group.identifier.clone(),
+            upgrade_wave: member.upgrade_wave,
+        })
+    }
+
     /// Materialise the transitions the DB cluster groups of `region` owe at `now`, and drop
     /// the records whose pending change was their removal.
     ///
@@ -721,7 +921,14 @@ impl ComAmazonawsRdsAmazonrdsv19State {
             // new version.
             if let Some(engine_version) = group.due_engine_version_upgrade(now) {
                 group.pending_engine_version = None;
-                upgraded.push((group.member_cluster_arns.clone(), engine_version));
+                upgraded.push((
+                    group
+                        .members
+                        .iter()
+                        .map(|member| member.cluster_arn.clone())
+                        .collect(),
+                    engine_version,
+                ));
             }
             if group.settle(now) {
                 gone.push(key.clone());
@@ -1013,7 +1220,7 @@ mod tests {
             create_time: ::aws_smithy_types::DateTime::from_secs_f64(
                 now_as_wire_timestamp().as_secs_f64() - row.created_days_ago * A_DAY,
             ),
-            member_cluster_arns: Vec::new(),
+            members: Vec::new(),
             tags: Vec::new(),
             associated_resource_tags: ::std::collections::BTreeMap::new(),
             pending_status: None,

@@ -230,6 +230,81 @@ async fn repeating_a_removal_answers_the_same_success_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn untag_resource_without_tag_keys_is_refused_as_an_incomplete_request() {
+    let router = emulator();
+    let arn = create_monitor(
+        &router,
+        json!({ "MonitorName": "untag-no-keys", "Tags": { "Env": "dev", "Team": "net" } }),
+    )
+    .await;
+
+    // The route the model binds for this operation is addressed whatever the query string,
+    // so a request that leaves the required `tagKeys` parameter out reaches the operation
+    // and is refused as the incomplete request it is. The rows differ along the FORM the
+    // query takes, which is what the rule generalises over.
+    for (case, query) in [
+        ("no query string at all", String::new()),
+        ("an empty query string", "?".to_string()),
+        ("another parameter instead", "?tags=Env".to_string()),
+        (
+            "the parameter named in the wrong case",
+            "?TagKeys=Env".to_string(),
+        ),
+    ] {
+        let (status, refused) = call(
+            &router,
+            "DELETE",
+            &format!("/tags/{}{query}", label(&arn)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {refused}"
+        );
+        assert_eq!(
+            refused["message"],
+            json!("Missing required request parameters: [tagKeys]"),
+            "case {case:?}: expected the parameter to be named, got {refused}"
+        );
+
+        // The refusal removed nothing: the monitor still carries every key.
+        let (status, listed) = call(&router, "GET", &tags_path(&arn), None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ListTagsForResource expected 200, got {status} with {listed}"
+        );
+        assert_eq!(
+            listed["Tags"],
+            json!({ "Env": "dev", "Team": "net" }),
+            "case {case:?}: a refused removal must change nothing, got {listed}"
+        );
+    }
+
+    // A request that DOES carry the parameter is served, so the refusal above is about the
+    // absent parameter and not about the route.
+    let (status, removed) = call(&router, "DELETE", &untag_path(&arn, &["Env"]), None).await;
+    assert_eq!(
+        status, 204,
+        "with the parameter: expected 204, got {status} with {removed}"
+    );
+
+    // A path no route of this model binds is still answered as the request for an operation
+    // nobody has written, so this refusal did not broaden the catch-all.
+    let (status, unknown) = call(
+        &router,
+        "DELETE",
+        &format!("/tags/{}/keys", label(&arn)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 501,
+        "an unbound path: expected 501, got {status} with {unknown}"
+    );
+}
+
+#[tokio::test]
 async fn untag_resource_refuses_an_arn_no_monitor_carries() {
     let router = emulator();
     create_monitor(&router, json!({ "MonitorName": "real-monitor" })).await;

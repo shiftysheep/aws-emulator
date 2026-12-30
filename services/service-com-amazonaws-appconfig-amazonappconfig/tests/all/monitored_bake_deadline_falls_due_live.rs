@@ -25,39 +25,25 @@
 //! none, one, and several of AppConfig's published bound of five — and what they show, every
 //! one of them reporting the deployment well or one of several alarming inside the window.
 //!
-//! The declared window keeps the minutes the caller asked for (`state::bake_duration`), so a
-//! row shortens it by re-dating the deployment
-//! (`appconfig_workflow::bring_the_schedule_forward`) rather than waiting those minutes out,
-//! and leaves the last span of it running. Every wait here is on the CONDITION a transition
-//! makes true, re-read until it holds; no assertion is about how long anything took.
+//! Nothing here touches the deployment's record: the rows start a deployment and then only
+//! READ it, so every stage between the start and the settlement is one the service's own clock
+//! reached. Every wait is on the CONDITION a transition makes true, re-read until it holds; no
+//! assertion is about how long anything took, and the instants the settled record reports are
+//! read off that record rather than off the clock the test ran on.
 
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_appconfig_amazonappconfig::state;
-
 use crate::appconfig_workflow::{
-    bring_the_schedule_forward, create_application, create_profile, json_call,
-    TERMINAL_DEPLOYMENT_STATES,
+    create_application, create_profile, json_call, TERMINAL_DEPLOYMENT_STATES,
 };
 use crate::deployment_wire_fidelity::member;
 use crate::monitored_deployment_rollback::{
     emulator, environment_state, environment_with_monitors, event_types, given_alarm, given_role,
-    given_strategy, hold_alarms, host, start, APPCONFIG_PRINCIPAL, BAKE_IN_MINUTES, STATE_ALARM,
-    STATE_OK,
+    given_strategy, hold_alarms, host, start, APPCONFIG_PRINCIPAL, STATE_ALARM, STATE_OK,
 };
-
-/// How much of the declared window a row leaves RUNNING: the span still ahead of the
-/// deployment once the row has stopped touching its record.
-///
-/// Generous enough that the read which finds the window still running is not racing the host —
-/// the end of the window is this whole span away from that read however slowly the host got to
-/// it — and short enough that the row does not wait the declared minute out. The rollout stage
-/// the deployment's own schedule owes before the window (`state::STAGE_DURATION`) is left ahead
-/// of it too, so the span actually left running is this one plus that stage.
-const LEFT_RUNNING: Duration = Duration::from_secs(6);
 
 /// A generous ceiling on the WAIT for a deployment to settle, not a statement about the span
 /// any stage takes: one that has not settled by here is one nothing is moving.
@@ -126,7 +112,7 @@ const ROWS: &[Row] = &[
 /// while its monitors report it well, ROLLED_BACK as soon as one of them does not.
 #[tokio::test]
 async fn the_service_crosses_the_bake_deadline_while_the_caller_only_reads() {
-    let (router, engine) = emulator();
+    let (router, _engine) = emulator();
     let role = given_role(&router, "deadline-live-monitor", APPCONFIG_PRINCIPAL).await;
     let application = create_application(&router, "bake-deadline-live").await;
     let profile = create_profile(&router, &application, "deadline-live").await;
@@ -163,23 +149,9 @@ async fn the_service_crosses_the_bake_deadline_while_the_caller_only_reads() {
             &router, case, &application, &environment, &profile, &strategy, &version,
         )
         .await;
-        // The declared minutes are not waited out: every span of the window but the last is
-        // brought forward, and that last span is left for the service's clock to reach. A
-        // deployment its monitors condemn is owed its rollback from INSIDE the window anyway,
-        // so the row that is rolled back is not re-dated at all.
-        if !row.alarming {
-            bring_the_schedule_forward(
-                &engine,
-                case,
-                &application,
-                &environment,
-                number,
-                state::bake_duration(BAKE_IN_MINUTES).saturating_sub(LEFT_RUNNING),
-            );
-        }
-
-        // Nothing is settled yet, and nothing below drives the clock: from here the reads only
-        // look, and the service is what takes the deployment past the end of the window.
+        // Nothing is settled yet, and nothing below touches the record: from here the reads
+        // only look, and the service is what takes the deployment through its stages and past
+        // the end of the window.
         let in_flight = read(&router, case, &application, &environment, number).await;
         let reported = member(&in_flight, "State")
             .as_str()
@@ -187,33 +159,14 @@ async fn the_service_crosses_the_bake_deadline_while_the_caller_only_reads() {
             .to_string();
         assert!(
             !TERMINAL_DEPLOYMENT_STATES.contains(&reported.as_str()),
-            "case {case:?}: the window the strategy declared is still running, so the \
-             deployment is not settled yet, got {reported:?} in {in_flight}"
+            "case {case:?}: the stages the service paces are still ahead of this deployment, so \
+             it is not settled yet, got {reported:?} in {in_flight}"
         );
         assert!(
             member(&in_flight, "CompletedAt").is_null(),
             "case {case:?}: a deployment still inside its window has not completed, got \
              {in_flight}"
         );
-        if !row.alarming {
-            // Its rollout is over and the window it is monitored over is not.
-            assert_eq!(
-                reported, "BAKING",
-                "case {case:?}: a deployment whose rollout is over and whose declared window \
-                 is still running reports the bake stage, got {in_flight}"
-            );
-            assert_eq!(
-                member(&in_flight, "PercentageComplete").as_f64(),
-                Some(100.0),
-                "case {case:?}: a baking deployment has reached every target, got {in_flight}"
-            );
-            assert!(
-                event_types(case, &in_flight)
-                    .iter()
-                    .any(|event| event == BAKE_TIME_STARTED),
-                "case {case:?}: the deployment logs the bake stage it entered, got {in_flight}"
-            );
-        }
 
         let settled = settled(&router, case, &application, &environment, number, &held).await;
         let state = member(&settled, "State")
@@ -242,6 +195,25 @@ async fn the_service_crosses_the_bake_deadline_while_the_caller_only_reads() {
             "case {case:?}: only a deployment that COMPLETED reports when it completed, got \
              {settled}"
         );
+        if !row.alarming {
+            // The window it was monitored over is on its record: the bake stage it entered
+            // once its rollout had reached every target, and a completion the service reached
+            // AFTER that stage rather than inside the call that started the deployment — the
+            // log is newest first, so the completion standing before the bake entry is what
+            // says which of them the service reached last.
+            let bake = log.iter().position(|event| event == BAKE_TIME_STARTED);
+            let completion = log.iter().position(|event| event == DEPLOYMENT_COMPLETED);
+            assert!(
+                matches!((completion, bake), (Some(completion), Some(bake)) if completion < bake),
+                "case {case:?}: the deployment entered the bake stage and completed after it, \
+                 got {log:?}"
+            );
+            assert_eq!(
+                member(&settled, "PercentageComplete").as_f64(),
+                Some(100.0),
+                "case {case:?}: a completed deployment reached every target, got {settled}"
+            );
+        }
         let left = environment_state(&router, case, &application, &environment).await;
         assert_eq!(
             left, row.leaves_the_environment,

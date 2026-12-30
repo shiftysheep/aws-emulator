@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcore-amazon
 pub struct CompleteResourceTokenAuthInput {
     pub user_identifier: UserIdentifier,
     pub session_uri: String,
+    pub completion_code: Option<String>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcore#UserIdentifier")]

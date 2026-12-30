@@ -14,16 +14,15 @@
 //!   MALFORMED member: the modelled `ValidationException` (HTTP 400) with
 //!   [`INVALID_COMMAND_EXECUTION_TARGET_MESSAGE`], which both operations answer.
 //! * A value that IS an ARN but names no device of the CALLER's own account — another
-//!   account's or another partition's ARN, another service's, another IoT resource type's or
-//!   a `thing/` ARN whose name no `/things/{thingName}` request could address — names no
-//!   device, so it names no command execution either. NEITHER operation models an
-//!   access-denied error
+//!   account's ARN, another service's, another IoT resource type's or a `thing/` ARN whose
+//!   name no `/things/{thingName}` request could address — names no device, so it names no
+//!   command execution either. NEITHER operation models an access-denied error
 //!   (`smithy_query(query="operation",operation="GetCommandExecution,DeleteCommandExecution")`),
-//!   and neither answers one: the REPORT answers its modelled not-found for the `executionId`
-//!   it was asked about, and the REMOVAL — which models no not-found either — has nothing to
-//!   remove and answers the modelled success. What the value is refused for is therefore a
-//!   statement about the MEMBER and nothing else; where the resource is is the operation's
-//!   own answer, taken from the errors it models.
+//!   so what each answers is read off the errors it models and off the layer that judges it:
+//!   the REPORT answers its modelled not-found for the `executionId` it was asked about,
+//!   while the REMOVAL — authorized against the device it would delete from — is refused in
+//!   front of the request's own shape, by the layer that answers an authorization decision
+//!   (`crate::service::command_execution_target`).
 //!
 //! What the account HOLDS of the device a well-formed ARN names is the other half of the
 //! question ([`command_execution_device`]): the thing REGISTRY holding a thing of that name,

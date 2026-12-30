@@ -332,55 +332,83 @@ async fn a_document_member_outside_its_published_count_is_refused_as_that_docume
     }
 }
 
+/// One row of the table: the parameters the request states for the member it is about, the
+/// member the sentence must name, and the value it must state for it.
+type PathMemberRow = (
+    &'static [(&'static str, &'static str)],
+    &'static str,
+    &'static str,
+);
+
 /// RULE: every member of a Reachability Analyzer path whose value is outside the rule its own
 /// modelled shape publishes is refused in that surface's one sentence — `<Member> (<value>) is
 /// not valid`, with the member named as the REQUEST paths it — rather than as a model-constraint
 /// clause about the bound it missed.
 ///
+/// WHICH member the sentence names is the member the request carried the value as part of: a
+/// port range a filter scopes an end by is a structure of two ends, so a port of one is an
+/// ENDPOINT of the range rather than a parameter of its own, and the sentence names the range and
+/// states the whole of it — `FilterPortRange(fromPort=<from>, toPort=<to>)` — including the end
+/// that is inside the published bound. The path's own destination port is a port of the request
+/// and is named as itself.
+///
 /// The rows span the kinds of member that rule covers and the ways a value is outside it: the
 /// protocol the path is analyzed for (outside its catalog), the port its destination is reached
 /// on (past either end of the published range), and the ports either filter scopes an end by
-/// (each bound of each range), which the request paths through the filter they sit in.
+/// (each bound of each range, past either end of that range), which the request paths through
+/// the filter they sit in.
 #[tokio::test]
 async fn every_member_of_a_path_states_the_surfaces_own_sentence() {
-    // (the parameter as the request spells it, the member the sentence names, the value)
-    let rows: [(&str, &str, &str); 7] = [
-        ("Protocol", "Protocol", "icmp"),
-        ("DestinationPort", "DestinationPort", "65536"),
-        ("DestinationPort", "DestinationPort", "-1"),
+    // (the parameters the row states, the member the sentence names, the value it states)
+    let rows: [PathMemberRow; 7] = [
+        (&[("Protocol", "icmp")], "Protocol", "icmp"),
+        (&[("DestinationPort", "65536")], "DestinationPort", "65536"),
+        (&[("DestinationPort", "-1")], "DestinationPort", "-1"),
         (
-            "FilterAtSource.SourcePortRange.FromPort",
-            "FilterAtSource.SourcePortRange.FromPort",
-            "70000",
+            &[
+                ("FilterAtSource.SourcePortRange.FromPort", "70000"),
+                ("FilterAtSource.SourcePortRange.ToPort", "70010"),
+            ],
+            "FilterAtSource.SourcePortRange",
+            "FilterPortRange(fromPort=70000, toPort=70010)",
         ),
         (
-            "FilterAtSource.DestinationPortRange.ToPort",
-            "FilterAtSource.DestinationPortRange.ToPort",
-            "65536",
+            &[
+                ("FilterAtSource.DestinationPortRange.FromPort", "1024"),
+                ("FilterAtSource.DestinationPortRange.ToPort", "65536"),
+            ],
+            "FilterAtSource.DestinationPortRange",
+            "FilterPortRange(fromPort=1024, toPort=65536)",
         ),
         (
-            "FilterAtDestination.SourcePortRange.ToPort",
-            "FilterAtDestination.SourcePortRange.ToPort",
-            "-2",
+            &[
+                ("FilterAtDestination.SourcePortRange.FromPort", "0"),
+                ("FilterAtDestination.SourcePortRange.ToPort", "-2"),
+            ],
+            "FilterAtDestination.SourcePortRange",
+            "FilterPortRange(fromPort=0, toPort=-2)",
         ),
         (
-            "FilterAtDestination.DestinationPortRange.FromPort",
-            "FilterAtDestination.DestinationPortRange.FromPort",
-            "99999",
+            &[(
+                "FilterAtDestination.DestinationPortRange.FromPort",
+                "99999",
+            )],
+            "FilterAtDestination.DestinationPortRange",
+            "FilterPortRange(fromPort=99999, toPort=null)",
         ),
     ];
 
-    for (parameter, member, value) in rows {
-        let case = format!("CreateNetworkInsightsPath with {parameter}={value:?}");
+    for (stated, member, value) in rows {
+        let case = format!("CreateNetworkInsightsPath with {stated:?}");
         let mut params = vec![
             param("ClientToken", "token-for-a-refused-path"),
             param("Source", "eni-0123456789abcdef0"),
             param("Destination", "eni-0fedcba9876543210"),
-            param(parameter, value),
         ];
+        params.extend(stated.iter().map(|(name, stated)| param(name, stated)));
         // Every row but the protocol row carries a protocol the catalog publishes, so the member
         // the row is about is the only one left at fault.
-        if parameter != "Protocol" {
+        if !stated.iter().any(|(name, _)| *name == "Protocol") {
             params.push(param("Protocol", "tcp"));
         }
         assert_refusal(

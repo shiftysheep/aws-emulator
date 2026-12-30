@@ -532,9 +532,10 @@ async fn a_policy_an_entity_still_relates_to_is_not_deleted() {
 }
 
 /// RULE: an ARN in AWS's own managed-policy namespace (`arn:aws:iam::aws:policy/…`)
-/// names a policy AWS owns, which an account cannot delete, so such an ARN is an
-/// out-of-range value for this parameter — `InvalidInput` (HTTP 400) — and the catalog
-/// entry is untouched.
+/// names a policy AWS owns rather than one of this account's, and a delete of a policy
+/// outside the caller's own account is an AUTHORIZATION failure — `AccessDenied` (HTTP
+/// 403) carrying the fixed sentence that states the rule and nothing of the request — and
+/// the catalog entry is untouched.
 ///
 /// The rows are entries of the AWS Managed Policy Reference this crate's catalog
 /// carries (`state::AWS_MANAGED_POLICIES`, cross-read by
@@ -544,6 +545,11 @@ async fn a_policy_an_entity_still_relates_to_is_not_deleted() {
 #[tokio::test]
 async fn an_aws_managed_policy_is_not_deleted_by_the_account() {
     let router = router();
+
+    // The whole message, written out here rather than read from the implementation: what
+    // this suite pins is the sentence AWS answers, which names neither the policy nor the
+    // account.
+    const OUTSIDE_THE_ACCOUNT: &str = "Cannot delete policies outside your own account.";
 
     // (the ARN, whether this emulator's catalog carries that entry).
     let cases: [(&str, bool); 4] = [
@@ -559,19 +565,24 @@ async fn an_aws_managed_policy_is_not_deleted_by_the_account() {
     for (policy_arn, carried) in cases {
         let (status, body) = call(&router, "DeletePolicy", &[("PolicyArn", policy_arn)]).await;
         assert_eq!(
-            status, 400,
-            "case {policy_arn:?}: expected DeletePolicy 400 for an AWS-owned policy, \
+            status, 403,
+            "case {policy_arn:?}: expected DeletePolicy 403 for a policy outside the account, \
              got {status}: {body}"
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {policy_arn:?}: expected the modelled awsQuery code, got {body}"
+            "AccessDenied",
+            "case {policy_arn:?}: expected the authorization code, got {body}"
         );
         let message = element(&body, "Message");
+        assert_eq!(
+            message, OUTSIDE_THE_ACCOUNT,
+            "case {policy_arn:?}: expected {OUTSIDE_THE_ACCOUNT:?}, got {message:?}"
+        );
         assert!(
-            message.contains(policy_arn),
-            "case {policy_arn:?}: the refusal must name the policy it refuses, got {message:?}"
+            !message.contains(policy_arn),
+            "case {policy_arn:?}: the sentence is fixed text, so it names no policy, got \
+             {message:?}"
         );
 
         // A carried entry still reads back: the refused delete removed nothing from

@@ -1556,6 +1556,14 @@ pub struct NetworkInterfaceSpec {
     /// (`NetworkInterfaceIpv6Address$IsPrimaryIpv6`), which only a request that asked for it
     /// gets.
     pub primary_ipv6: bool,
+    /// "A connection tracking specification for the network interface"
+    /// (`CreateNetworkInterfaceRequest$ConnectionTrackingSpecification`) as the interface
+    /// REPORTS it (`NetworkInterface$ConnectionTrackingConfiguration`), with every timeout held
+    /// to its documented range by the one reading of that specification
+    /// ([`requested_connection_tracking`]). `None` for an interface created without one, which
+    /// is what leaves it reporting no configuration of its own — only a later
+    /// `ModifyNetworkInterfaceAttribute` then gives it one.
+    pub connection_tracking: Option<ConnectionTrackingConfiguration>,
     /// The tags the create asked for.
     pub tags: Vec<Tag>,
 }
@@ -1780,8 +1788,10 @@ impl ComAmazonawsEc2Amazonec2State {
             attachment: spec.attachment,
             availability_zone: Some(spec.availability_zone),
             availability_zone_id: Some(spec.availability_zone_id),
-            // Set only by a request that carries a connection tracking specification.
-            connection_tracking_configuration: None,
+            // The timeouts the create's own connection tracking specification asked for, held
+            // to their documented ranges before this writer was called; `None` for an interface
+            // created without one, which only a later modify then gives a configuration.
+            connection_tracking_configuration: spec.connection_tracking,
             // AWS reports an empty description rather than none for an interface created
             // without one, which is also what a `description` filter compares against.
             description: Some(spec.description),

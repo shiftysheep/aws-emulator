@@ -5,17 +5,17 @@
 //!
 //! Each row is one headword and the word each language writes for it, in the
 //! column order [`TABLE`] states. A headword a column has no word for is left
-//! EMPTY there rather than filled with a guess: a word with no entry is carried
-//! through as it was written (see the module docs of
-//! [`super::bilingual`]), which is what the lexicon not holding a word has to
-//! mean.
+//! EMPTY there rather than filled with a guess.
 //!
 //! The rows are the words everyday prose is made of — the determiners,
 //! pronouns, prepositions and conjunctions that carry a sentence, the verb forms
 //! English writes most often, and the nouns and adjectives of ordinary
 //! description — plus the closed sets a date is written with (the months, the
-//! weekdays, the first ten cardinals and ordinals). A word outside them has no
-//! entry, and a text carrying one is answered with that word where it stood.
+//! weekdays, the first ten cardinals and ordinals). A word of a text written in
+//! another FORM of one of them — an inflection, or one of the words English
+//! derives from a headword — reaches that headword's row through
+//! [`super::bilingual`] and [`super::derivation`] rather than needing a row of
+//! its own.
 //!
 //! Singulars are what the table holds: the regular plural of each language is a
 //! rule rather than a row ([`super::bilingual::Plural`]), and only an IRREGULAR

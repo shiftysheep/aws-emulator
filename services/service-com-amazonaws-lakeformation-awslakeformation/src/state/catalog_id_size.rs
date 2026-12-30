@@ -97,7 +97,9 @@ const CATALOG_IDENTIFIER_MEMBERS: [&str; 3] = [CATALOG_ID_MEMBER, "TableCatalogI
 /// the request stated at each: the member list
 /// [`super::blank_members::resource_identifier_members`] reads off the model, narrowed to the
 /// members that name a catalog.
-fn resource_catalog_identifiers(resource: &Resource) -> Vec<(&'static str, Option<&str>)> {
+pub(crate) fn resource_catalog_identifiers(
+    resource: &Resource,
+) -> Vec<(&'static str, Option<&str>)> {
     super::blank_members::resource_identifier_members(resource)
         .into_iter()
         .filter(|(member, _)| CATALOG_IDENTIFIER_MEMBERS.contains(member))

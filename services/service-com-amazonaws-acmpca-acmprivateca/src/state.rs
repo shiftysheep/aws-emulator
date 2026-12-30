@@ -39,6 +39,7 @@ mod key_material;
 mod managed_enrolment;
 mod managed_issuance;
 mod multi_region;
+mod passthrough_extensions;
 mod service_affiliation;
 mod paging;
 pub use paging::*;
@@ -57,6 +58,7 @@ pub use key_material::*;
 pub use managed_enrolment::*;
 pub use managed_issuance::*;
 pub use multi_region::*;
+pub use passthrough_extensions::*;
 pub use service_affiliation::*;
 
 use std::collections::{HashMap, HashSet};
@@ -1742,11 +1744,22 @@ pub fn reported_revocation_configuration(
 /// enabled CRL configuration conversely needs the bucket it is written to and the period
 /// it expires after, and the two members that decide where its distribution point extension
 /// points cannot both be set: "This configuration cannot be enabled with a custom CNAME set."
-/// (`CrlDistributionPointExtensionConfiguration$OmitExtension`.)
+/// (`CrlDistributionPointExtensionConfiguration$OmitExtension`.) A CNAME either mechanism
+/// publishes is a bare host: "In a CRL or OCSP configuration, the value of a CNAME parameter
+/// must not include a protocol prefix such as 'http://' or 'https://'."
+/// (`CreateCertificateAuthorityRequest$RevocationConfiguration`.)
 pub fn revocation_configuration_fault(
     revocation: Option<&RevocationConfiguration>,
 ) -> Option<RevocationConfigurationFault> {
     let revocation = revocation?;
+    // "In a CRL or OCSP configuration, the value of a CNAME parameter must not include a
+    // protocol prefix such as 'http://' or 'https://'."
+    // (`CreateCertificateAuthorityRequest$RevocationConfiguration`.) The rule is about the
+    // VALUE a CNAME member carries, so it holds under either member and whether or not the
+    // mechanism carrying it is enabled.
+    if let Some(fault) = custom_cname_fault(revocation) {
+        return Some(fault);
+    }
     if let Some(crl) = revocation.crl_configuration.as_ref() {
         if crl.enabled {
             // The bucket the CRLs are published to is a member the configuration's own
@@ -1835,6 +1848,61 @@ pub fn revocation_configuration_fault(
 /// the name a refusal of the request-validation stage states for it.
 pub const CRL_BUCKET_MEMBER: &str = "s3BucketName";
 
+/// Why a CNAME either revocation mechanism publishes is not a usable one, or `None` when
+/// both are.
+///
+/// A CNAME is "an alias for the CRL distribution point" (`CrlConfiguration$CustomCname`) and
+/// the host "injected into certificates being validated by the Online Certificate Status
+/// Protocol" (`OcspConfiguration$OcspCustomCname`): both are stamped into issued certificates
+/// as the HOST of a URI this service builds, so a value that carries a URI scheme of its own
+/// would be published as an address no relying party can resolve. The rule is the one the
+/// member documents — "the value of a CNAME parameter must not include a protocol prefix such
+/// as 'http://' or 'https://'" — and a scheme is what `<scheme>://` spells, whichever protocol
+/// it names.
+fn custom_cname_fault(
+    revocation: &RevocationConfiguration,
+) -> Option<RevocationConfigurationFault> {
+    let crl = revocation
+        .crl_configuration
+        .as_ref()
+        .and_then(|crl| crl.custom_cname.as_deref());
+    if crl.is_some_and(carries_a_protocol_prefix) {
+        return Some(RevocationConfigurationFault::UnusableMember(
+            CRL_CNAME_WITH_A_PROTOCOL_MESSAGE,
+        ));
+    }
+    let ocsp = revocation
+        .ocsp_configuration
+        .as_ref()
+        .and_then(|ocsp| ocsp.ocsp_custom_cname.as_deref());
+    if ocsp.is_some_and(carries_a_protocol_prefix) {
+        return Some(RevocationConfigurationFault::UnusableMember(
+            OCSP_CNAME_WITH_A_PROTOCOL_MESSAGE,
+        ));
+    }
+    None
+}
+
+/// Whether `value` names a protocol ahead of the host: the `<scheme>://` a URI opens with.
+fn carries_a_protocol_prefix(value: &str) -> bool {
+    value.contains("://")
+}
+
+/// What this service answers an `OcspCustomCname` that carries a protocol prefix.
+///
+/// Fixed text for the class, worded as Amazon Web Services Private CA words it: it names the
+/// member's kind and the prefix kind, and nothing of the request — no host, bucket or ARN —
+/// is interpolated.
+pub const OCSP_CNAME_WITH_A_PROTOCOL_MESSAGE: &str =
+    "The OCSP custom CNAME was invalid. Please do not include a protocol (e.g. \"http://\") in \
+     the CNAME.";
+
+/// The same sentence for the CRL configuration's own CNAME member, which the rule covers
+/// identically ("In a CRL or OCSP configuration…").
+pub const CRL_CNAME_WITH_A_PROTOCOL_MESSAGE: &str =
+    "The CRL custom CNAME was invalid. Please do not include a protocol (e.g. \"http://\") in \
+     the CNAME.";
+
 /// What is wrong with a submitted `RevocationConfiguration`, as the STAGE that refuses it.
 ///
 /// The two stages answer a caller differently, so which one a rule belongs to is part of
@@ -1853,6 +1921,10 @@ pub enum RevocationConfigurationFault {
     /// Two members the configuration cannot state together, with the sentence saying which
     /// published rule they broke.
     ConflictingMembers(&'static str),
+    /// A member whose VALUE is not one the configuration can carry, with the sentence saying
+    /// which published rule it broke. Refused by the same stage as the two above: the fault
+    /// is in what the configuration itself states, and the sentence repairs it on its own.
+    UnusableMember(&'static str),
     /// Members that cannot hold together, with the sentence saying which rule they broke.
     Unserviceable(String),
 }
@@ -3478,6 +3550,47 @@ mod oid {
         ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.19");
 }
 
+/// The object identifier `text` names, or `None` when it names none.
+///
+/// The ONE place this service turns caller-supplied text into an object identifier: every
+/// member that carries one — a subject's custom attribute type, a certificate policy, a key
+/// purpose, a general name's type, a custom extension, an access method — is read through
+/// here, so one rule decides what a caller may name.
+///
+/// An object identifier is a sequence of arcs, each a non-negative integer, written with a
+/// full stop between them. Two shapes of the text are refused HERE rather than by the decoder
+/// the identifier is built with, because that decoder's arcs are 32-bit and it computes with
+/// them unchecked: an arc too large to be one, and a first pair whose single encoded
+/// subidentifier (`40 * first + second`, X.690 section 8.19.4) would be. A value refused here
+/// names no attribute, policy, purpose or extension, which is what the caller that read it is
+/// answered for.
+pub fn parse_object_identifier(text: &str) -> Option<ObjectIdentifier> {
+    let mut arcs = text.split('.');
+    let root = arcs.next().and_then(arc_value)?;
+    let second = arcs.next().and_then(arc_value)?;
+    // "The number of subidentifiers […] shall be one less than the number of object
+    // identifier components", the first of which is `40 * first + second`: the root arcs the
+    // encoding admits are 0, 1 and 2, and the arc under 0 or 1 is one of the forty that
+    // subidentifier leaves room for.
+    if root > 2 || (root < 2 && second >= 40) {
+        return None;
+    }
+    u32::try_from(u64::from(root) * 40 + u64::from(second)).ok()?;
+    for arc in arcs {
+        arc_value(arc)?;
+    }
+    ObjectIdentifier::new(text).ok()
+}
+
+/// One dotted component of an object identifier as the arc it names: decimal digits that fit
+/// an arc, and nothing else — no sign, no spacing, and no empty component.
+fn arc_value(arc: &str) -> Option<u32> {
+    if arc.is_empty() || !arc.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    arc.parse::<u32>().ok()
+}
+
 /// The X.509 certificate `der` carries (RFC 5280 section 4.1), or `None` when it is not one
 /// — what `MalformedCertificateException` answers.
 pub fn parse_x509_certificate(der: &[u8]) -> Option<Certificate> {
@@ -3820,7 +3933,7 @@ fn subject_name(subject: &ASN1Subject) -> Option<Name> {
         rdns.push(relative_distinguished_name(attribute, value)?);
     }
     for attribute in subject.custom_attributes.iter().flatten() {
-        let custom = ObjectIdentifier::new(&attribute.object_identifier).ok()?;
+        let custom = parse_object_identifier(&attribute.object_identifier)?;
         rdns.push(relative_distinguished_name(custom, &attribute.value)?);
     }
     Some(Name::from(RdnSequence(rdns)))
@@ -3845,6 +3958,30 @@ fn relative_distinguished_name(
 pub fn subject_is_empty(subject: &ASN1Subject) -> bool {
     distinguished_name(subject).is_empty()
 }
+
+/// Whether `subject` names its entity BOTH by the attribute types the shape declares members
+/// for and by object identifiers of the caller's own.
+///
+/// "Contains a sequence of one or more X.500 relative distinguished names (RDNs), each of
+/// which consists of an object identifier (OID) and a value" (`ASN1Subject$CustomAttributes`),
+/// beside the members the shape declares for the standard attribute types: the two are
+/// alternative ways of naming ONE entity, and a subject states its name one way. A subject
+/// that states no custom attribute, or whose custom attribute list is empty, names its entity
+/// the standard way whatever else it carries.
+pub fn subject_states_both_attribute_kinds(subject: &ASN1Subject) -> bool {
+    let custom = subject
+        .custom_attributes
+        .as_deref()
+        .is_some_and(|attributes| !attributes.is_empty());
+    custom && !subject_attributes(subject).is_empty()
+}
+
+/// What this service answers a subject that states both kinds of attribute.
+///
+/// Fixed text for the class, as Amazon Web Services Private CA words it: it names the two
+/// kinds and nothing of the request.
+pub const MIXED_SUBJECT_MESSAGE: &str =
+    "Subject can either have standard attributes or custom attributes but not both.";
 
 /// The key family a `KeyAlgorithm` or a `SigningAlgorithm` member belongs to, or `None`
 /// for a value neither enum declares.

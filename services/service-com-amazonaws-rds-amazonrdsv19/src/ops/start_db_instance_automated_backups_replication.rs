@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // data that reaches the store, so it is bounded where it enters the handler, exactly
         // as every other create of this service bounds the same member.
         let tags = input.tags.unwrap_or_default();
-        crate::state::check_tags(&tags).map_err(
+        crate::state::check_created_tags(&tags, crate::state::tag_key_origin(ctx)).map_err(
             StartDBInstanceAutomatedBackupsReplicationError::invalid_parameter_value,
         )?;
         // `PreSignedUrl` carries the signed cross-Region request this call would make on the

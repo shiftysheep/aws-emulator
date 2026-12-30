@@ -141,6 +141,7 @@ fn dialect_of(wire: EngineWire) -> Box<dyn Dialect> {
     match wire {
         EngineWire::Postgres => Box::new(PostgreSqlDialect {}),
         EngineWire::MySql => Box::new(MySqlDialect {}),
+        EngineWire::Tds => Box::new(::sqlparser::dialect::MsSqlDialect {}),
     }
 }
 

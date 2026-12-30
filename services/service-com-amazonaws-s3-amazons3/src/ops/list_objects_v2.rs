@@ -363,7 +363,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             super::types::LIST_OBJECTS_V2_INPUT_SCHEMA,
         ) {
             let (argument, message) =
-                crate::state::max_keys_refusal(crate::state::MaxKeysListing::V2, fault);
+                crate::state::max_keys_refusal(crate::state::MaxKeysListing::Objects, fault);
             return Err(crate::scaffolded::Scaffolded::invalid_argument(
                 argument,
                 Some(&value),

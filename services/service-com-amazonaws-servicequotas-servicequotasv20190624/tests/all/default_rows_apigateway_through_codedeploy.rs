@@ -372,6 +372,7 @@ const PUBLISHED_ROWS: &[Published] = &[
             class: "DDL",
             resource: "ActiveQueryCount",
             usage_type: "Resource",
+            resource_id: None,
         }),
     },
     Published {

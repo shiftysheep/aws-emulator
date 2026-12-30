@@ -490,7 +490,7 @@ fn configure_trail(
         })?;
     let record = match located {
         crate::state::TrailForMutation::Found(record) => record,
-        // The shadow copy this Region holds of a trail homed in another answers the one
+        // A trail this call resolves but another Region homes answers the one
         // sentence the service words for this error class
         // (`crate::state::invalid_home_region_message`): the Region this call was made
         // in, and the Region the trail lives in.

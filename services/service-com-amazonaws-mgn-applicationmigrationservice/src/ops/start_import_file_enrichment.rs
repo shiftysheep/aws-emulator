@@ -387,10 +387,9 @@ const TARGET_BUCKET_OWNER_MEMBER: &str = "s3BucketTarget.s3BucketOwner";
 /// Run the enrichment: read the import file `source` points at, place every server row's
 /// private address in a subnet of the account, and store the enriched file at `target`.
 ///
-/// Answers what the job DID — the hash of the bytes the object store took and how many rows
-/// were placed, or the one detail that says why nothing was stored. Every outcome is grounded
-/// in what another service ANSWERED: the object store about each object, Amazon EC2 about the
-/// account's subnets.
+/// Answers what the job DID — the hash of the bytes the object store took, or the one detail
+/// that says why nothing was stored. Every outcome is grounded in what another service
+/// ANSWERED: the object store about each object, Amazon EC2 about the account's subnets.
 ///
 /// Call it with NO state guard held — it awaits.
 async fn enrich(
@@ -438,7 +437,7 @@ async fn enrich(
     // Which subnets the account HAS is Amazon EC2's answer, asked once for the whole file so
     // every row of one enrichment is placed against the same network.
     let subnets = crate::state::ec2_subnets::account_subnets(ctx, region).await;
-    let (enriched, unplaced) = place(&rows, &subnets);
+    let enriched = place(&rows, &subnets);
 
     let Some(file) = crate::state::import_file_enrichment_sheet::write_sheet(&enriched) else {
         return crate::state::EnrichmentOutcome::Unstored {
@@ -447,7 +446,7 @@ async fn enrich(
     };
     let hash = crate::state::enriched_file_hash(file.as_bytes());
     if deliver(ctx, region, target, file).await {
-        crate::state::EnrichmentOutcome::Enriched { hash, unplaced }
+        crate::state::EnrichmentOutcome::Enriched { hash }
     } else {
         crate::state::EnrichmentOutcome::Unstored {
             detail: crate::state::unwritable_target_detail(target),
@@ -455,8 +454,7 @@ async fn enrich(
     }
 }
 
-/// The enriched rows `rows` become against `subnets`, with how many of them carry the remark
-/// that no subnet covers their address.
+/// The enriched rows `rows` become against `subnets`.
 ///
 /// A row whose address falls inside a subnet of the account carries that subnet's id and no
 /// remark; a row whose address no subnet covers carries the remark and no subnet, because a
@@ -466,14 +464,10 @@ async fn enrich(
 fn place(
     rows: &[crate::state::import_file_enrichment_sheet::SourceServerRow],
     subnets: &[crate::state::ec2_subnets::AccountSubnet],
-) -> (
-    Vec<crate::state::import_file_enrichment_sheet::EnrichedRow>,
-    usize,
-) {
+) -> Vec<crate::state::import_file_enrichment_sheet::EnrichedRow> {
     use crate::state::import_file_enrichment_sheet::{unmatched_subnet_remark, EnrichedRow};
 
     let mut enriched: Vec<EnrichedRow> = Vec::new();
-    let mut unplaced = 0usize;
     for row in rows {
         // A blank line of the file is about no server, so it enriches nothing.
         if row.is_blank() {
@@ -494,13 +488,12 @@ fn place(
                 row.subnet_id = subnet_id.to_string();
             }
             None => {
-                unplaced = unplaced.saturating_add(1);
                 row.remarks = unmatched_subnet_remark(&row.private_ip);
             }
         }
         enriched.push(row);
     }
-    (enriched, unplaced)
+    enriched
 }
 
 /// Read the import file `source` names through this emulator's own Amazon S3, answering what

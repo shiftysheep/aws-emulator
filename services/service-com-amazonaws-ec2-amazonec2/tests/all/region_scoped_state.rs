@@ -39,11 +39,17 @@ const REGIONS: [&str; 3] = ["us-east-1", "us-west-2", "eu-west-1"];
 /// which Region holds it.
 const AMI: &str = "ami-0123456789abcdef0";
 
-/// A CURRENT-generation instance type, which every Availability Zone of a Region offers —
-/// AWS's "Previous generation instances" page is what classifies a family, and a family it
-/// does not list is installed wherever a Region has capacity
-/// (`ec2::state::offered_instance_types`).
+/// A CURRENT-generation instance type, which every Availability Zone of a Region offers
+/// except one AWS has stopped extending ([`CONSTRAINED_ZONES`]) — AWS's "Previous generation
+/// instances" page is what classifies a family, and a family it does not list is installed
+/// wherever a Region still has room (`ec2::state::offered_instance_types`).
 const EVERYWHERE_TYPE: &str = "m5.large";
+
+/// The Availability Zones AWS publishes a REDUCED offering set for: a zone it has stopped
+/// extending keeps the hardware already installed in it and gets none of the newer kind, so
+/// its published set names none of the families built on the AWS Nitro System while the
+/// Xen-hypervisor families beside them are still offered there.
+const CONSTRAINED_ZONES: [&str; 1] = ["us-east-1e"];
 
 /// One call that must succeed, as its body.
 async fn ok(
@@ -442,26 +448,37 @@ async fn a_region_the_account_has_not_enabled_refuses_every_request() {
 // ---------------------------------------------------------------------------
 
 /// `DescribeInstanceTypeOfferings(LocationType='availability-zone')` reports a STRICT SUBSET
-/// of a Region's zones for a previous-generation instance type, and every zone for a current
-/// generation one — so the offerings boundary a capacity-aware client falls back over
-/// exists.
+/// of a Region's zones for an instance type the hardware of some zone lacks, and every zone
+/// for one every zone has — so the offerings boundary a capacity-aware client falls back
+/// over exists.
 ///
-/// The rows cross the Regions of [`REGIONS`] with instance types of both generations, none
-/// of which shares a family with another.
+/// Which zone lacks which type is a fact of the hardware installed in that zone: a family AWS
+/// has retired was never installed in the Region's NEWEST zone, and a zone AWS has stopped
+/// extending ([`CONSTRAINED_ZONES`]) got none of the families built on the AWS Nitro System.
+/// So a current generation can be missing from a zone too, and the expectation below is
+/// computed from those two published facts rather than written out.
+///
+/// The rows cross the Regions of [`REGIONS`] with instance types either side of both
+/// boundaries — retired and current, Nitro and Xen — none of which shares a family with
+/// another.
 #[tokio::test]
 async fn an_instance_type_is_offered_in_some_zones_of_a_region_and_not_others() {
     let (router, _engine) = super::ec2_query::emulator();
 
-    // (the instance type, whether every zone of a Region offers it)
-    let rows: [(&str, bool); 5] = [
+    // (the instance type, whether AWS still lists its family as current generation, whether it
+    // is built on the AWS Nitro System)
+    let rows: [(&str, bool, bool); 6] = [
         // Previous generation, so the Region's newest zone — built after AWS retired the
         // family — does not offer it.
-        ("m1.small", false),
-        ("c3.large", false),
-        ("m2.4xlarge", false),
-        // Current generation, offered in every zone.
-        (EVERYWHERE_TYPE, true),
-        ("c6g.medium", true),
+        ("m1.small", false, false),
+        ("c3.large", false, false),
+        ("m2.4xlarge", false, false),
+        // Previous generation AND Nitro, so neither the newest zone nor a constrained one
+        // offers it.
+        ("a1.metal", false, true),
+        // Current generation on the Nitro System: every zone but a constrained one.
+        (EVERYWHERE_TYPE, true, true),
+        ("c6g.medium", true, true),
     ];
 
     for region in REGIONS {
@@ -469,7 +486,7 @@ async fn an_instance_type_is_offered_in_some_zones_of_a_region_and_not_others() 
             .into_iter()
             .map(|zone| zone.zone_name)
             .collect();
-        for (instance_type, everywhere) in rows {
+        for (instance_type, current_generation, nitro) in rows {
             let case = format!("{instance_type} in {region}");
             let mut params = vec![(
                 "LocationType".to_string(),
@@ -478,22 +495,22 @@ async fn an_instance_type_is_offered_in_some_zones_of_a_region_and_not_others() 
             params.extend(filters(&[("instance-type", &[instance_type])]));
             let body = ok(&router, &case, region, "DescribeInstanceTypeOfferings", &params).await;
             let offered = elements(&body, "location");
-            if everywhere {
-                assert_eq!(
-                    offered, zones,
-                    "case {case:?}: a current-generation type is offered in every zone, got \
-                     {offered:?}"
-                );
-            } else {
-                assert!(
-                    !offered.is_empty() && offered.len() < zones.len(),
-                    "case {case:?}: expected a strict subset of {zones:?}, got {offered:?}"
-                );
-                assert!(
-                    offered.iter().all(|zone| zones.contains(zone)),
-                    "case {case:?}: every offering is in a zone of the Region, got {offered:?}"
-                );
-            }
+            let expected: Vec<String> = zones
+                .iter()
+                .filter(|zone| current_generation || Some(*zone) != zones.last())
+                .filter(|zone| !nitro || !CONSTRAINED_ZONES.contains(&zone.as_str()))
+                .cloned()
+                .collect();
+            assert_eq!(
+                offered, expected,
+                "case {case:?}: expected the zones whose hardware has the type, {expected:?}, \
+                 got {offered:?}"
+            );
+            assert!(
+                !offered.is_empty(),
+                "case {case:?}: a type a Region is offered has at least one zone, got \
+                 {offered:?}"
+            );
         }
     }
 }

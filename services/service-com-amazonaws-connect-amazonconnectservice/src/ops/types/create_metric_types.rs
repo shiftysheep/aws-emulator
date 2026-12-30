@@ -19,6 +19,8 @@ pub struct CreateMetricInput {
     pub metric_calculation: MetricCalculation,
     pub unit: String,
     pub status: Option<String>,
+    pub related_event_sources: Option<Vec<RelatedEventSource>>,
+    pub primary_event_source: Option<String>,
     pub client_token: Option<String>,
     pub description: Option<String>,
     pub positive_trend_indicator: Option<String>,

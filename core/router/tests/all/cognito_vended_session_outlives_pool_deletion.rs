@@ -494,10 +494,10 @@ fn read_is_refused(
 
 #[test]
 fn a_vended_session_reads_on_after_its_pool_is_torn_down() {
-    std::thread::Builder::new()
-        .name("cognito-vended-session-outlives-pool-deletion".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "cognito-vended-session-outlives-pool-deletion",
+        BOOT_STACK_SIZE,
+        || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             // ON: whether the credential a read presents is one this emulator still holds is
@@ -690,8 +690,6 @@ fn a_vended_session_reads_on_after_its_pool_is_torn_down() {
                     &role_name,
                 );
             }
-        })
-        .expect("spawn the vended-session pool-teardown thread")
-        .join()
-        .expect("a vended session must outlive the teardown of the pool that vended it");
+        },
+    );
 }

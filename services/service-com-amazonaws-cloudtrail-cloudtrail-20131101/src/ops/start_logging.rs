@@ -206,10 +206,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartLogging<Eng>
         })?;
         let mut store = state.lock();
 
-        // Logging is turned on in the trail's own Region: the shadow copy a
-        // multi-Region trail has here is addressable but cannot be driven from here,
-        // and a trail this Region does not hold at all — a single-Region trail
-        // elsewhere, whichever form its identifier was written in — is unknown here
+        // Logging is turned on in the trail's own Region: a trail this call resolves
+        // but another Region homes — pinned by its own ARN, or the shadow copy a
+        // multi-Region trail has here — cannot be driven from here, and an identifier
+        // resolving to no trail at all is unknown here
         // (`crate::state::write_target`).
         let located = store
             .resolve_for_mutation(&input.name, &region)

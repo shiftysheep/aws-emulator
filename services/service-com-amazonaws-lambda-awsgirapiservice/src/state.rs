@@ -4957,13 +4957,14 @@ pub use function_configuration::*;
 mod durable_execution_arn;
 pub use durable_execution_arn::*;
 
-/// What DURABILITY fixes about a function — the property no update may introduce, and the
-/// asynchronous-invocation destination such a function does not take; see the module's own
-/// header.
+/// What DURABILITY fixes about a function — the property no update may introduce, the
+/// asynchronous-invocation destination such a function does not take, and the deprecated
+/// invocation entry point it is not invoked through; see the module's own header.
 mod durable_function_support;
 pub use durable_function_support::{
-    durable_config_addition_refusal, durable_destination_refusal,
+    durable_config_addition_refusal, durable_destination_refusal, durable_invoke_async_refusal,
     DURABLE_CONFIG_NOT_ADDABLE_MESSAGE, DURABLE_DESTINATION_UNSUPPORTED_MESSAGE,
+    DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE,
 };
 
 /// The settings a function the CREATE configures for DURABLE EXECUTION starts at — the

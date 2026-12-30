@@ -13,7 +13,9 @@
 //! share: which resource an ARN names, and how a tag set is reported. The account's
 //! discovery configuration — the singleton the discovery operations read and write —
 //! lives in [`discovery`]; the APIs discovery finds for the sources it names — read from
-//! the front-door plane that owns each resource serving one — live in [`api_inventory`].
+//! the front-door plane that owns each resource serving one — live in [`api_inventory`],
+//! and the Managed APIs a promotion makes of them — the resource an API page documents —
+//! live in [`managed_apis`].
 //! The portal — the resource that publishes the documentation of
 //! the products it includes — lives in [`portals`], which also owns the forms of its
 //! identifiers, the domains the service assigns it and the resolution an included-product
@@ -22,6 +24,7 @@
 
 mod api_inventory;
 mod discovery;
+mod managed_apis;
 mod pages;
 mod portal_preview;
 mod portals;
@@ -31,6 +34,7 @@ mod tagging;
 
 pub use api_inventory::*;
 pub use discovery::*;
+pub use managed_apis::*;
 pub use pages::*;
 pub use portal_preview::*;
 pub use portals::*;
@@ -144,8 +148,8 @@ pub const NEXT_TOKEN_NOT_ISSUED_MESSAGE: &str =
 /// identity here: no record carries an owner discriminator, because there is no second
 /// account whose resources could be reached. Growth is bounded by [`MAX_PRODUCTS`],
 /// which `CreateProduct` enforces, and released by `DeleteProduct`; a product's own
-/// pages are bounded by [`MAX_PAGES_PER_PRODUCT`] and its tags by
-/// [`MAX_TAGS_PER_RESOURCE`].
+/// pages are bounded by [`MAX_PAGES_PER_PRODUCT`], its API pages by
+/// [`MAX_API_PAGES_PER_PRODUCT`] and its tags by [`MAX_TAGS_PER_RESOURCE`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsApiportalApiportalcontrolserviceState {
     /// Products, keyed by `productId`. A `BTreeMap` keeps one deterministic order for
@@ -168,6 +172,13 @@ pub struct ComAmazonawsApiportalApiportalcontrolserviceState {
     /// reason. Product pages live in the [`Product`] record that owns them, so the
     /// counter — the one thing they share across products — lives here.
     pub next_product_page_seq: u64,
+    /// Monotonic counter behind every `productApiPageId` this service mints, for the
+    /// same reason and in the same place as the product page's.
+    pub next_product_api_page_seq: u64,
+    /// The account's Managed APIs, keyed by `managedApiId` — the account-level resource
+    /// an API page documents, which a product associates to become one of its members
+    /// ([`Product::member_managed_api_ids`]).
+    pub managed_apis: BTreeMap<String, ManagedApi>,
     /// The account's discovery configuration, the singleton described in
     /// [`DiscoveryConfiguration`].
     ///
@@ -188,6 +199,12 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
     pub fn next_product_page_sequence(&mut self) -> u64 {
         self.next_product_page_seq += 1;
         self.next_product_page_seq
+    }
+
+    /// The next value of the API page id counter. Unique for the life of the store.
+    pub fn next_product_api_page_sequence(&mut self) -> u64 {
+        self.next_product_api_page_seq += 1;
+        self.next_product_api_page_seq
     }
 
     /// The next value of the portal id counter. Unique for the life of the store.
@@ -256,6 +273,75 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
             .pages
             .get_mut(product_page_id)
             .ok_or(PRODUCT_PAGE_NOT_FOUND_MESSAGE)
+    }
+
+    /// The API page `/products/{productId}/apipages/{productApiPageId}` names, or the
+    /// message naming the FIRST resource of that path this store cannot resolve — the
+    /// same order [`Self::product_page`] reads the other page collection in.
+    pub fn product_api_page(
+        &self,
+        product_id: &str,
+        product_api_page_id: &str,
+    ) -> Result<&ProductApiPage, &'static str> {
+        self.product(product_id)?
+            .api_pages
+            .get(product_api_page_id)
+            .ok_or(PRODUCT_API_PAGE_NOT_FOUND_MESSAGE)
+    }
+
+    /// The same resolution for an operation that writes the API page it resolves.
+    pub fn product_api_page_mut(
+        &mut self,
+        product_id: &str,
+        product_api_page_id: &str,
+    ) -> Result<&mut ProductApiPage, &'static str> {
+        self.product_mut(product_id)?
+            .api_pages
+            .get_mut(product_api_page_id)
+            .ok_or(PRODUCT_API_PAGE_NOT_FOUND_MESSAGE)
+    }
+
+    /// Remove the API page that path names, answering the record that was removed, or the
+    /// message naming the first resource of the path that does not resolve — the same
+    /// order [`Self::product_api_page`] reads it in.
+    pub fn remove_product_api_page(
+        &mut self,
+        product_id: &str,
+        product_api_page_id: &str,
+    ) -> Result<ProductApiPage, &'static str> {
+        self.product_mut(product_id)?
+            .remove_api_page(product_api_page_id)
+            .ok_or(PRODUCT_API_PAGE_NOT_FOUND_MESSAGE)
+    }
+
+    /// The Managed API `managed_api_id` names AS A MEMBER of the product
+    /// `product_id` names, or the message naming the first of the two this store cannot
+    /// resolve.
+    ///
+    /// A page "documents a Managed API in a product", and that Managed API "must already
+    /// be associated with the product" (`smithy_query(query="doc",
+    /// shape="CreateProductApiPageRequest", member="managedApiId")`), so the resolution
+    /// is scoped to the product's own membership: an id naming no Managed API of this
+    /// account, and one naming a Managed API the product has not associated, both name
+    /// nothing this product can document.
+    pub fn associated_managed_api(
+        &self,
+        product_id: &str,
+        managed_api_id: &str,
+    ) -> Result<&ManagedApi, &'static str> {
+        let product = self.product(product_id)?;
+        if !product.has_member_managed_api(managed_api_id) {
+            return Err(MANAGED_API_NOT_FOUND_MESSAGE);
+        }
+        self.managed_apis
+            .get(managed_api_id)
+            .ok_or(MANAGED_API_NOT_FOUND_MESSAGE)
+    }
+
+    /// Persist a Managed API of this account.
+    pub fn insert_managed_api(&mut self, managed_api: ManagedApi) {
+        self.managed_apis
+            .insert(managed_api.managed_api_id.clone(), managed_api);
     }
 
     /// Remove the page that path names, answering the record that was removed, or the

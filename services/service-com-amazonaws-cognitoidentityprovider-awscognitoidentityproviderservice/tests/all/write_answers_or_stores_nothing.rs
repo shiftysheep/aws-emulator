@@ -258,7 +258,7 @@ async fn every_initiation_is_answered_and_only_a_served_one_stores_a_recovery() 
             answer: Answer::Refusal {
                 code: FEATURE_UNAVAILABLE,
                 message: "The following feature is not available for the LITE pricing tier \
-                          configured: Point In Time Recovery"
+                          configured: Point-In-Time Recovery"
                     .to_string(),
             },
         },
@@ -274,14 +274,17 @@ async fn every_initiation_is_answered_and_only_a_served_one_stores_a_recovery() 
             },
         },
         InitiationRow {
+            // A point the Plus plan recovers to and the Essentials plan does not:
+            // the obstacle is the pool's PLAN, which is the class the model gives a
+            // feature a pool's current plan does not include.
             case: "a recovery point past the Essentials plan's one-day recovery period",
             body: json!({
                 "UserPoolId": &window,
                 "RestoreTimestamp": unix_seconds(now - (DAY + HOUR)),
             }),
             answer: Answer::Refusal {
-                code: INVALID_PARAMETER,
-                message: OUTSIDE_THE_RECOVERY_PERIOD.to_string(),
+                code: FEATURE_UNAVAILABLE,
+                message: NEEDS_THE_PLUS_PLAN.to_string(),
             },
         },
         InitiationRow {
@@ -424,6 +427,15 @@ const OUTSIDE_THE_RECOVERY_PERIOD: &str =
     "The recovery point must be at least 15 minutes in the past and within the recovery period \
      of your user pool feature plan: up to 1 day in the past with the Essentials feature plan, \
      or up to 14 days in the past with the Plus feature plan.";
+
+/// The sentence a `FeatureUnavailableInTierException` carries for a recovery point
+/// further back than the pool's own feature plan recovers, which a dearer plan does:
+/// "with the Essentials feature plan, you can recover your user pool to a point in time
+/// up to 1 day in the past. With the Plus feature plan, you can recover up to 14 days in
+/// the past" (`InitiatePointInTimeRecovery`).
+const NEEDS_THE_PLUS_PLAN: &str =
+    "Point-in-time recovery to a restore point older than 24 hours requires the PLUS pricing \
+     tier.";
 
 /// The sentence an `InvalidParameterException` carries for a recovery point before the
 /// pool itself existed: "The recovery point ... can't be earlier than the creation time

@@ -253,7 +253,50 @@ pub(crate) async fn create_job(
     call(router, "POST", "/v1/jobs", Some(body)).await
 }
 
-/// Put the data set `data_set_id` into the `Origin` a job of `job_type` needs of it.
+/// Every `Type` the model admits paired with the `AssetType` a data set must carry for a
+/// job of that type to be admitted against it.
+///
+/// Source: the model's `Type` enum read against its `AssetType` enum
+/// (`smithy_query(query="shape", shape="Type,AssetType")`) — each import and the S3 data
+/// access create produce an asset of exactly one of those kinds, and the exports read the
+/// asset that IS a data object, the Amazon S3 snapshot. The handler's own
+/// `REQUIRED_ASSET_TYPE_FOR_TYPE` table states the same pairing; it is written out again
+/// here so these tests state it independently, and
+/// `every_job_type_the_model_admits_is_paired_here` pins its keys against the model's own
+/// `Type` catalog so neither can drift.
+pub(crate) const REQUIRED_ASSET_TYPE_BY_JOB_TYPE: &[(&str, &str)] = &[
+    ("CREATE_S3_DATA_ACCESS_FROM_S3_BUCKET", "S3_DATA_ACCESS"),
+    ("EXPORT_ASSETS_TO_S3", "S3_SNAPSHOT"),
+    ("EXPORT_ASSET_TO_SIGNED_URL", "S3_SNAPSHOT"),
+    ("EXPORT_REVISIONS_TO_S3", "S3_SNAPSHOT"),
+    (
+        "IMPORT_ASSETS_FROM_LAKE_FORMATION_TAG_POLICY",
+        "LAKE_FORMATION_DATA_PERMISSION",
+    ),
+    (
+        "IMPORT_ASSETS_FROM_REDSHIFT_DATA_SHARES",
+        "REDSHIFT_DATA_SHARE",
+    ),
+    ("IMPORT_ASSETS_FROM_S3", "S3_SNAPSHOT"),
+    ("IMPORT_ASSET_FROM_API_GATEWAY_API", "API_GATEWAY_API"),
+    ("IMPORT_ASSET_FROM_SIGNED_URL", "S3_SNAPSHOT"),
+];
+
+/// The `AssetType` [`REQUIRED_ASSET_TYPE_BY_JOB_TYPE`] pairs `job_type` with. A `Type` the
+/// table does not pair is a fault of the table rather than a default, so it panics instead
+/// of assuming one.
+pub(crate) fn required_asset_type(job_type: &str) -> &'static str {
+    REQUIRED_ASSET_TYPE_BY_JOB_TYPE
+        .iter()
+        .find(|(value, _)| *value == job_type)
+        .map(|(_, asset_type)| *asset_type)
+        .unwrap_or_else(|| {
+            panic!("case {job_type}: this suite's table pairs no AssetType with that Type")
+        })
+}
+
+/// Put the data set `data_set_id` into the `Origin` AND the `AssetType` a job of
+/// `job_type` needs of it.
 ///
 /// A `Type` whose work only one side of a data set can do is admitted only for a data
 /// set carrying the matching `Origin`: taking whole revisions out to Amazon S3 is what
@@ -263,7 +306,11 @@ pub(crate) async fn create_job(
 /// grant or an AWS Marketplace subscription), so the test writes that `Origin` through
 /// the shared engine, the way `event_actions.rs` does. A data set the store does not
 /// hold is left alone: a job naming one is refused for naming it.
-pub(crate) fn align_data_set_origin(
+///
+/// A `Type` also works on assets of ONE kind, so the data set's `AssetType` has to be the
+/// one [`required_asset_type`] pairs with it; a suite driving every job type against ONE
+/// data set writes that pairing the same way.
+pub(crate) fn align_data_set_for_job(
     engine: &Arc<engine::InMemoryEngine>,
     data_set_id: &str,
     job_type: &str,
@@ -273,10 +320,27 @@ pub(crate) fn align_data_set_origin(
         _ => dataexchange::state::ORIGIN_OWNED,
     };
     set_data_set_origin(engine, data_set_id, origin);
+    set_data_set_asset_type(engine, data_set_id, required_asset_type(job_type));
+}
+
+/// Put the data set `data_set_id` into `asset_type`, whatever it was created as — the
+/// other write behind [`align_data_set_for_job`], and what lets a table drive a job type
+/// against every value the model's `AssetType` admits. A data set the store does not hold
+/// is left alone.
+pub(crate) fn set_data_set_asset_type(
+    engine: &Arc<engine::InMemoryEngine>,
+    data_set_id: &str,
+    asset_type: &str,
+) {
+    let state = dataexchange::state::service_state(&**engine).expect("the dataexchange store");
+    let mut store = state.lock();
+    if let Some(data_set) = store.data_sets.get_mut(data_set_id) {
+        data_set.asset_type = asset_type.to_string();
+    }
 }
 
 /// Put the data set `data_set_id` into `origin`, whatever it was created as — the one
-/// write behind [`align_data_set_origin`], and what lets a table drive a job type
+/// write behind [`align_data_set_for_job`], and what lets a table drive a job type
 /// against BOTH values the model's `Origin` admits. A data set the store does not hold
 /// is left alone.
 pub(crate) fn set_data_set_origin(
@@ -315,7 +379,7 @@ async fn create_then_get_round_trips_every_job_type() {
 
     for (index, case) in job_cases(&data_set_id, &revision_id).into_iter().enumerate() {
         let label = case.job_type;
-        align_data_set_origin(&engine, &data_set_id, case.job_type);
+        align_data_set_for_job(&engine, &data_set_id, case.job_type);
         // Rows differ along the job type, the details member and — so the echo is
         // exercised both ways — whether an asset configuration was asked for.
         let configuration = match index % 2 {
@@ -614,7 +678,7 @@ async fn a_job_naming_an_absent_resource_is_not_found() {
     ));
 
     for (label, job_type, details, resource_type) in rows {
-        align_data_set_origin(&engine, &data_set_id, job_type);
+        align_data_set_for_job(&engine, &data_set_id, job_type);
         let before = stored_jobs(&engine);
         let refused = create_job(&router, job_type, details, None).await;
         assert_eq!(
@@ -675,7 +739,7 @@ async fn a_job_adding_assets_to_a_finalized_revision_conflicts() {
 
     for case in job_cases(&data_set_id, &revision_id) {
         let label = case.job_type;
-        align_data_set_origin(&engine, &data_set_id, case.job_type);
+        align_data_set_for_job(&engine, &data_set_id, case.job_type);
         let answer = create_job(
             &router,
             case.job_type,
@@ -805,7 +869,7 @@ async fn caller_sized_detail_lists_are_bounded() {
     ];
 
     for (job_type, member, details) in rows {
-        align_data_set_origin(&engine, &data_set_id, job_type);
+        align_data_set_for_job(&engine, &data_set_id, job_type);
         let accepted = create_job(
             &router,
             job_type,
@@ -1004,7 +1068,7 @@ async fn reading_a_job_changes_nothing() {
 
     for case in job_cases(&data_set_id, &revision_id) {
         let label = case.job_type;
-        align_data_set_origin(&engine, &data_set_id, case.job_type);
+        align_data_set_for_job(&engine, &data_set_id, case.job_type);
         let created = create_job(
             &router,
             case.job_type,
@@ -1089,7 +1153,7 @@ async fn list_jobs_pages_the_stored_jobs_newest_first() {
     let mut here: Vec<String> = Vec::new();
     let mut elsewhere: Vec<String> = Vec::new();
     for case in job_cases(&data_set_id, &revision_id) {
-        align_data_set_origin(&engine, &data_set_id, case.job_type);
+        align_data_set_for_job(&engine, &data_set_id, case.job_type);
         let created = create_job(
             &router,
             case.job_type,
@@ -1105,7 +1169,7 @@ async fn list_jobs_pages_the_stored_jobs_newest_first() {
         here.push(created.string("Id"));
     }
     for case in job_cases(&other_data_set, &other_revision) {
-        align_data_set_origin(&engine, &other_data_set, case.job_type);
+        align_data_set_for_job(&engine, &other_data_set, case.job_type);
         let created = create_job(
             &router,
             case.job_type,
@@ -1213,7 +1277,7 @@ async fn listing_jobs_changes_nothing() {
     let (router, engine) = harness();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "stable-listings").await;
     for case in job_cases(&data_set_id, &revision_id) {
-        align_data_set_origin(&engine, &data_set_id, case.job_type);
+        align_data_set_for_job(&engine, &data_set_id, case.job_type);
         let created = create_job(
             &router,
             case.job_type,
@@ -1343,7 +1407,7 @@ async fn export_encryption_is_refused_unless_its_type_and_key_agree() {
     // Rows differ along the encryption itself and along WHICH export carries it: the
     // one whose details name assets, and the one whose details name whole revisions.
     for job_type in ["EXPORT_ASSETS_TO_S3", "EXPORT_REVISIONS_TO_S3"] {
-        align_data_set_origin(&engine, &data_set_id, job_type);
+        align_data_set_for_job(&engine, &data_set_id, job_type);
         for row in encryption_cases() {
             let case = format!("{job_type} with {}", row.case);
             let mut detail = match job_type {
@@ -1598,6 +1662,9 @@ async fn a_revision_export_is_admitted_only_for_an_entitled_data_set() {
         for case in job_cases(&data_set_id, &revision_id) {
             let label = format!("{} against an {origin} data set", case.job_type);
             set_data_set_origin(&engine, &data_set_id, origin);
+            // The other property of the data set a job type is keyed to is held at the
+            // one this type works on, so each row varies only in `Origin`.
+            set_data_set_asset_type(&engine, &data_set_id, required_asset_type(case.job_type));
             let before = stored_jobs(&engine);
             let answer = create_job(
                 &router,
@@ -1648,4 +1715,154 @@ async fn a_revision_export_is_admitted_only_for_an_entitled_data_set() {
             }
         }
     }
+}
+
+/// Every `AssetType` the model admits, IN THE ORDER THE MODEL DECLARES THEM
+/// (`smithy_query(query="shape", shape="AssetType")`). The generated
+/// `crate::ops::types::ASSET_TYPE_VALUES` is the same set, sorted, which
+/// `every_asset_type_the_model_admits_is_a_row_here` pins this list against.
+const ASSET_TYPES_IN_MODEL_ORDER: &[&str] = &[
+    "S3_SNAPSHOT",
+    "REDSHIFT_DATA_SHARE",
+    "API_GATEWAY_API",
+    "S3_DATA_ACCESS",
+    "LAKE_FORMATION_DATA_PERMISSION",
+];
+
+/// RULE: this suite's `AssetType` catalog is the model's own, so the rows below span
+/// every kind of data set a job can be pointed at.
+#[test]
+fn every_asset_type_the_model_admits_is_a_row_here() {
+    let generated = dataexchange::ops::types::ASSET_TYPE_VALUES;
+    assert_eq!(
+        ASSET_TYPES_IN_MODEL_ORDER.len(),
+        generated.len(),
+        "case AssetType catalog: this suite lists {} values but the model has {}: \
+         {generated:?}",
+        ASSET_TYPES_IN_MODEL_ORDER.len(),
+        generated.len()
+    );
+    for asset_type in ASSET_TYPES_IN_MODEL_ORDER {
+        assert!(
+            generated.contains(asset_type),
+            "case {asset_type}: expected a value of the model's AssetType, which holds \
+             {generated:?}"
+        );
+    }
+}
+
+/// RULE: this suite's Type -> AssetType pairing covers every `Type` the model admits, so
+/// a job type the model gains later cannot be assumed to work on some default kind of data
+/// set — here or at any `align_data_set_for_job` call site.
+#[test]
+fn every_job_type_the_model_admits_is_paired_here() {
+    let generated = dataexchange::ops::types::TYPE_VALUES;
+    assert_eq!(
+        REQUIRED_ASSET_TYPE_BY_JOB_TYPE.len(),
+        generated.len(),
+        "case Type catalog: this suite pairs {} job types but the model has {}: {generated:?}",
+        REQUIRED_ASSET_TYPE_BY_JOB_TYPE.len(),
+        generated.len()
+    );
+    for job_type in generated {
+        let paired = required_asset_type(job_type);
+        assert!(
+            dataexchange::ops::types::ASSET_TYPE_VALUES.contains(&paired),
+            "case {job_type}: expected the paired {paired:?} to be a value of the model's \
+             AssetType"
+        );
+    }
+}
+
+/// RULE: a job's `Type` does its work on assets of ONE kind, and a data set's
+/// `AssetType` is the kind of asset its revisions hold, so `CreateJob` is admitted only
+/// for a data set of the kind the requested `Type` works on; pointed at a data set of any
+/// other kind it is refused with the modelled 400 `ValidationException` naming the stored
+/// asset type, the requested job type and the one that type requires, and records no job —
+/// so a later `ListJobs` on that revision reports only the admitted ones.
+#[tokio::test]
+async fn a_job_is_admitted_only_for_a_data_set_of_the_asset_type_it_works_on() {
+    let (router, engine) = harness();
+    let (data_set_id, revision_id) =
+        data_set_with_revision(&router, "asset-type-compatibility").await;
+
+    // Rows: every `Type` a request can carry against EVERY value the model's `AssetType`
+    // admits, so the refusal is shown to be keyed to the pair rather than to the job type
+    // or the asset type alone.
+    let mut admitted: Vec<String> = Vec::new();
+    for asset_type in ASSET_TYPES_IN_MODEL_ORDER {
+        for case in job_cases(&data_set_id, &revision_id) {
+            let label = format!("{} against a {asset_type} data set", case.job_type);
+            // The data set's `Origin` is held at the one this job type needs, so each row
+            // varies only in `AssetType`.
+            align_data_set_for_job(&engine, &data_set_id, case.job_type);
+            set_data_set_asset_type(&engine, &data_set_id, asset_type);
+            let before = stored_jobs(&engine);
+            let answer = create_job(
+                &router,
+                case.job_type,
+                json!({ case.member: case.detail }),
+                None,
+            )
+            .await;
+            let required = required_asset_type(case.job_type);
+            if *asset_type == required {
+                assert_eq!(
+                    answer.status, 201,
+                    "case {label}: expected 201, got {} body {:?}",
+                    answer.status, answer.body
+                );
+                assert_eq!(
+                    stored_jobs(&engine),
+                    before + 1,
+                    "case {label}: expected the admitted job to be recorded"
+                );
+                admitted.push(answer.string("Id"));
+            } else {
+                assert_eq!(
+                    answer.status, 400,
+                    "case {label}: expected 400, got {} body {:?}",
+                    answer.status, answer.body
+                );
+                assert_eq!(
+                    answer.error.as_deref(),
+                    Some("ValidationException"),
+                    "case {label}: expected ValidationException, got {:?}",
+                    answer.error
+                );
+                assert_eq!(
+                    answer.string("Message"),
+                    format!(
+                        "Cannot create job with incompatible asset type. The given data set's \
+                         asset type: {asset_type} does not match the required asset type for a \
+                         {} job: {required}.",
+                        case.job_type
+                    ),
+                    "case {label}: expected the incompatibility sentence, got {:?}",
+                    answer.member("Message")
+                );
+                assert_eq!(
+                    stored_jobs(&engine),
+                    before,
+                    "case {label}: expected a refused CreateJob to record no job"
+                );
+            }
+        }
+    }
+
+    // Exactly the admitted jobs reached the revision: a refusal left nothing behind for a
+    // reader to find.
+    let (listed, _) = list_jobs(
+        &router,
+        &format!("?dataSetId={data_set_id}&revisionId={revision_id}"),
+    )
+    .await;
+    let mut expected: Vec<String> = admitted.clone();
+    expected.reverse();
+    assert_eq!(
+        listed.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+        expected,
+        "case the revision's jobs: expected only the admitted jobs, newest first, got \
+         {listed:?}"
+    );
 }

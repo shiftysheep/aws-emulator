@@ -1274,6 +1274,15 @@ impl Provisioner {
             Self::EksIdentityProviderConfig => {
                 create_eks_identity_provider_config(ctx, region, resource, propagated).await
             }
+            // A capability is taggable the same way: `tags` is a member of `CreateCapability`,
+            // so the tags CloudFormation gives the resource reach Amazon EKS on the call that
+            // creates it. A certificate authority is not: that append takes the cluster and
+            // nothing else, so there is no tag set to carry
+            // ([`eks_capabilities::create_eks_certificate_authority`]).
+            Self::EksCapability => create_eks_capability(ctx, region, resource, propagated).await,
+            Self::EksCertificateAuthority => {
+                create_eks_certificate_authority(ctx, region, resource).await
+            }
             Self::ApiGatewayDomainName => {
                 create_apigateway_domain_name(ctx, region, resource, propagated).await
             }

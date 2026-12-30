@@ -249,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .contains_key(&input.bundle_name)
             {
                 return Err(CreateConfigurationBundleErrorModeled::ConflictException(
-                    crate::state::configuration_bundle_name_conflict(&input.bundle_name),
+                    crate::state::configuration_bundle_name_conflict(),
                 )
                 .into());
             }
@@ -331,7 +331,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .contains_key(&input.bundle_name)
         {
             return Err(CreateConfigurationBundleErrorModeled::ConflictException(
-                crate::state::configuration_bundle_name_conflict(&input.bundle_name),
+                crate::state::configuration_bundle_name_conflict(),
             )
             .into());
         }

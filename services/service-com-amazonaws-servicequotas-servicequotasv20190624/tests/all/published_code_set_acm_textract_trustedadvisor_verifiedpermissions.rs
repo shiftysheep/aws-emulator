@@ -60,10 +60,9 @@ fn rows() -> Vec<PublishedRow> {
         // acm — the DOMAIN VALIDATIONS of one ACME endpoint: a counted plane, so it is metered
         // by that plane's resource count over the five-minute window those counts are published
         // on rather than by an operation's call count, and its sentence names the plane alone.
-        // The `Resource` dimension is the series this catalog publishes the plane's count
-        // under: the recorded listing states the metric's namespace, name, statistic, class and
-        // usage type, which is what this row is pinned for, while the series name itself is the
-        // catalog's own and is replaced the moment it can be sourced.
+        // The series is counted PER ENDPOINT, so it names the endpoint the count is read for
+        // beside the series name: the recorded listing states the metric's namespace, name,
+        // statistic, class, usage type, series name and scoped resource.
         published_row(
             "acm",
             "L-69D109B1",
@@ -72,7 +71,10 @@ fn rows() -> Vec<PublishedRow> {
         )
         .describe("The maximum number of ACME domain validations per ACME endpoint.")
         .period(5, "MINUTE")
-        .metered(resource_count(ACM_USAGE_SERVICE, "AcmeDomainValidation")),
+        .metered(
+            resource_count(ACM_USAGE_SERVICE, "AcmeDomainValidationsPerAcmeEndpoint")
+                .scoped_to("acme-endpoint/{endpointId}"),
+        ),
         // The NONCE request an ACME endpoint serves for a public CA: a rate, so the one-second
         // window and that operation's call count, with the certificate authority named in the
         // row's own name and in its sentence.
@@ -246,14 +248,15 @@ fn rows() -> Vec<PublishedRow> {
         )
         .describe("The maximum number of GetPolicy requests per second per policy store."),
         // The POLICY TEMPLATES of one policy store: a counted plane of the same service,
-        // published with neither window nor series.
+        // published with neither window nor series, whose sentence words the plane as the
+        // recorded listing states it rather than as the row's own name does.
         published_row(
             "verifiedpermissions",
             "L-97BDA0CF",
             "Policy templates per policy store",
             40.0,
         )
-        .describe("The maximum number of policy templates per policy store."),
+        .describe("The maximum number of policy templates in a policy store."),
     ]
 }
 

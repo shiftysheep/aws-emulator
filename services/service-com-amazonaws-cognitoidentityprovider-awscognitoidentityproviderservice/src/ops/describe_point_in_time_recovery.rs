@@ -183,6 +183,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let pool = guard
             .pool(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+
+        // The plan-gated feature boundary of this family, asked BEFORE the
+        // recovery is looked up: a pool on a plan that serves no point-in-time
+        // recovery holds none to look up, so the obstacle reported is the plan
+        // rather than a `RestoreId` that could never have resolved
+        // ([`crate::state::feature_plan_refusal`]).
+        if let Some(message) = crate::state::feature_plan_refusal(
+            &pool.user_pool_tier,
+            crate::state::ESSENTIALS_USER_POOL_TIER,
+            crate::state::POINT_IN_TIME_RECOVERY_FEATURE,
+        ) {
+            return Err(feature_unavailable_in_tier(message));
+        }
         let restoration = pool
             .restoration(&input.restore_id)
             .ok_or_else(|| restoration_not_found(&input.restore_id))?;
@@ -207,6 +220,17 @@ fn restoration_not_found(restore_id: &str) -> DescribePointInTimeRecoveryError {
     DescribePointInTimeRecoveryErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(crate::state::restoration_not_found_message(restore_id)),
     })
+    .into()
+}
+
+/// This operation's `FeatureUnavailableInTierException` for a pool whose feature
+/// plan does not include point-in-time recovery, carrying `message`.
+fn feature_unavailable_in_tier(message: String) -> DescribePointInTimeRecoveryError {
+    DescribePointInTimeRecoveryErrorModeled::FeatureUnavailableInTierException(
+        FeatureUnavailableInTierException {
+            message: Some(message),
+        },
+    )
     .into()
 }
 

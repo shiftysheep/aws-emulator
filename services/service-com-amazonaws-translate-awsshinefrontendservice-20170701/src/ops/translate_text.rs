@@ -8,8 +8,9 @@
 //!
 //! The translation is read out of this service's bilingual lexicons, word by
 //! word: a word is answered as the target language's word for it, and a word
-//! neither the request's terminology nor the lexicon holds is carried through
-//! as it was written rather than answered as something it is not. A language
+//! written in another form of a lexicon's headword — an inflection, or one of
+//! the words English derives from a headword — is answered through that
+//! headword rather than written back in the language it arrived in. A language
 //! PAIR this service cannot translate is refused with the modelled
 //! `UnsupportedLanguagePairException` (HTTP 400) naming that pair, which is the
 //! one refusal this operation has for a pair it does not serve. Everything

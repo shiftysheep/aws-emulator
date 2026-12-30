@@ -242,10 +242,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created in — so the page counts, the cursors and the filters all operate
         // over this endpoint's own set and not over every Region's.
         let (matching, token_key) = {
-            let mut store = state.lock();
-            // Same clock-owed settle as GetConnection: a page must not report
-            // `deleting` for a connection whose `deleted` was already due.
-            store.materialise_due_transitions(::std::time::Instant::now());
+            // Same clock-owed settle as GetConnection, in the one accessor that makes
+            // it: a page must not report `deleting` for a connection whose `deleted`
+            // was already due.
+            let store = crate::state::settled_store(&state, ::std::time::Instant::now());
             let matching: Vec<(String, ConnectionSummary)> = store
                 .connections_in(&region)
                 .map(|(id, stored)| (id, &stored.connection))

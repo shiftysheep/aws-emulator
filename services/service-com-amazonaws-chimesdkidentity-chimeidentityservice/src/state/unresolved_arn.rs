@@ -211,12 +211,20 @@ fn forbidden_decision() -> UnresolvedDecision {
 /// THE statement of the rule: which class and which `Code` an ARN this service holds no live
 /// resource under earns, for each reason it can hold none.
 ///
-/// Every caller of this rule — the operations addressed by an ARN of their own
-/// ([`unresolved_refusal`]) and the three generic tagging routes
-/// ([`super::tagging_arn::tagging_arn_refusal`], which also PUBLISHES it on a delete) —
-/// reads the class and the code from here and only wraps them in its own reporting enum, so
-/// a tagging call and a describe/update/delete cannot answer the same unresolvable ARN with
-/// different `Code`s.
+/// Every caller of this rule reads the class and the code from here and only wraps them in
+/// its own reporting enum, so a tagging call, a describe/update/delete and the record a
+/// SIBLING of this family serves off one of this service's ARNs cannot answer the same
+/// unresolvable ARN with different `Code`s. There are three groups of them:
+///
+/// * the operations addressed by an ARN of their own ([`unresolved_refusal`]);
+/// * the family's three generic tagging routes
+///   ([`super::tagging_arn::tagging_arn_refusal`]);
+/// * the PUBLICATION of the same verdict in the family's shared tag directory, which this
+///   service makes in each of the three directions that directory's owner-side protocol has
+///   (see [`super::tagging_arn`]'s header): as it is MOUNTED and from every CREATE it states,
+///   per resource KIND, the refusal an ARN of that kind naming none of the resources it holds
+///   earns ([`super::tagging_arn::absent_resource_refusal`]), and every DELETE withdraws the
+///   one ARN it has just stopped holding ([`super::tagging_arn::withdrawal_for`]).
 ///
 /// The one part that differs between callers is the sentence an ABSENT resource earns, so it
 /// is the parameter: the operations addressed by an ARN name the resource the ARN was
@@ -292,7 +300,7 @@ fn unresolved_arn_decision(
 }
 
 /// The verdict for a call ADDRESSED BY `bot_arn`, the ARN of an `AppInstanceBot` — the one
-/// resource of this service whose own operations do not report whether it is there.
+/// resource of this service whose own operations never say whether it is there.
 ///
 /// A request whose addressed resource is a bot of an app instance that this store holds no
 /// bot under is one the caller is not allowed to make: it is answered with the modelled

@@ -2233,7 +2233,11 @@ fn accepted() -> RtResponse {
 /// A failure of the endpoint itself, in this service's `restJson1` error envelope: the
 /// `__type` a client branches on, the header the protocol carries it in, and a sentence
 /// that quotes nothing from the request.
-fn aws_error(status: u16, code: &str, message: &str) -> RtResponse {
+///
+/// `pub(super)` because it is this service's ONE rendering of an error answered outside the
+/// framework's own refusal channel: [`super::client_token`] answers the idempotency-token
+/// conflict through it, so no seam of this service can shape that envelope differently.
+pub(super) fn aws_error(status: u16, code: &str, message: &str) -> RtResponse {
     let mut answer = json_response(status, &json!({"__type": code, "message": message}));
     answer
         .headers_mut()

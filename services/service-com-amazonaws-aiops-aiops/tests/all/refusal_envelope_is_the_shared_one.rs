@@ -14,8 +14,12 @@
 //! - the FRAMEWORK-rendered half — the centralized constraint walk refusing a scalar
 //!   member and a map value on `CreateInvestigationGroup`;
 //! - the HANDLER-stated half — the map-KEY rule no boundary applies (`TagResource` and
-//!   `CreateInvestigationGroup`) and the page-token rule the model does not express
-//!   (`ListInvestigationGroups`).
+//!   `CreateInvestigationGroup`).
+//!
+//! A pagination token a listing cannot resume from is NOT one of the rows: that refusal
+//! is the pagination layer's own report of the token rather than a clause about a member
+//! that broke a published constraint, so it states no clause for an envelope to wrap
+//! (`tests/all/pagination_token_refusal_wording.rs` owns its wording).
 //!
 //! Each half is driven with ONE violated constraint and with TWO, which is what the
 //! envelope generalises over: how many clauses there are, the count word that states that
@@ -86,11 +90,6 @@ const TOPIC_KEY_REQUIREMENTS: &[&str] = &[
     "Member must have length greater than or equal to 20",
     "Member must satisfy regular expression pattern: arn:.*",
 ];
-
-/// The requirement clause a refused `nextToken` is worded with: the token is opaque, so
-/// the only requirement it can state is where a valid one comes from.
-const NEXT_TOKEN_REQUIREMENT: &str =
-    "Member must be a pagination token returned by a previous ListInvestigationGroups call";
 
 /// The error code every row below is refused with.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
@@ -387,15 +386,6 @@ async fn a_handler_stated_refusal_and_a_boundary_refusal_share_one_validation_en
             uri: format!("/tags/{}", label(&arn)),
             body: Some(json!({ "tags": { "bad key!": "v" } })),
             clauses: vec![map_key_clause("tags", TAG_KEY_REQUIREMENTS)],
-        },
-        Case {
-            name: "ListInvestigationGroups with a token no page handed out",
-            path: Path::HandlerStated,
-            region: REGION,
-            method: "GET",
-            uri: "/investigationGroups?nextToken=not-a-token".to_string(),
-            body: None,
-            clauses: vec![member_clause("nextToken", NEXT_TOKEN_REQUIREMENT)],
         },
         Case {
             name: "CreateInvestigationGroup breaking both maps' key shapes",

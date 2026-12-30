@@ -85,7 +85,7 @@ type PublishedRecord = (
 /// type says the value is; the domain of a numeric one is published as `<low>-<high>`. An entry
 /// the published list pins NO value for carries no `ParameterValue` at all, which the `value`
 /// column states as `None`.
-const PUBLISHED: [PublishedRecord; 9] = [
+const PUBLISHED: [PublishedRecord; 10] = [
     (
         "audit_logs",
         "4.0.0",
@@ -129,13 +129,23 @@ const PUBLISHED: [PublishedRecord; 9] = [
         ENGINE_SOURCE,
     ),
     (
+        "planner_version",
+        "8.0.0",
+        "dynamic",
+        "float",
+        "1.0,2.0,3.0",
+        Some("3.0"),
+        "Planner version to execute the query",
+        PUBLISHED_SOURCE,
+    ),
+    (
         "profiler",
         "4.0.0",
         "dynamic",
         "string",
         "enabled,disabled",
         Some("disabled"),
-        "Enables database profiler.",
+        "Enables profiling for slow operations",
         PUBLISHED_SOURCE,
     ),
     (
@@ -145,7 +155,7 @@ const PUBLISHED: [PublishedRecord; 9] = [
         "float",
         "0.0-1.0",
         Some("1.0"),
-        "Fraction of slow operations that should be profiled or logged.",
+        "Sampling rate for logged operations",
         PUBLISHED_SOURCE,
     ),
     (

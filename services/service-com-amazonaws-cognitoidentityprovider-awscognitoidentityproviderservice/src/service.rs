@@ -211,10 +211,16 @@ mod hosted_ui;
 /// ([`user_import_csv`]).
 mod user_import_csv;
 
-/// Whether the Region a request reached HOLDS the user pool it names, decided in front
-/// of every operation that names one
-/// ([`region_scope::InTheReachedRegion`]).
+/// What the STORED user pool a request names decides about it before the operation runs:
+/// whether the Region the request reached holds that pool, and whether the pool accepts
+/// the write this call would make
+/// ([`region_scope::AsTheAddressedPoolStands`]).
 mod region_scope;
+
+/// Whether an outstanding point-in-time recovery of a user pool PAUSES the write a call
+/// would make, which the gate above asks of the pool it has already resolved
+/// ([`recovery_write_pause::refusal_from`]).
+mod recovery_write_pause;
 
 /// Whether IAM lets a request perform the action it names, which is decided in front of
 /// every operation the model requires a SigV4 signature for

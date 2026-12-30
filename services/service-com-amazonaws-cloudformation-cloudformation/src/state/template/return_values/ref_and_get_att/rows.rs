@@ -47,6 +47,9 @@ mod lambda_function;
 mod braket;
 /// The AWS Support Authorization row, carried in a file of its own for the same reason.
 mod support_authz;
+/// The two IAM Identity Center identity-store rows, carried in a file of their own for the same
+/// reason.
+mod identity_store;
 
 // The four Clean Rooms COLLABORATION-CONTENT type names, under a short alias: the rows they
 // take live in a file of their own beside this one ([`super::cleanrooms_tables`]), whose own
@@ -1354,6 +1357,25 @@ pub(crate) fn return_values(
                 service_assigned_document(name, "Arn"),
             );
             (name.to_string(), attributes)
+        }
+        // "Ref returns the capability ARN"; Fn::GetAtt: Arn, Status, Version. A third type
+        // `super::provisioning` creates on a cluster in Amazon EKS itself, and every one of
+        // those values is one only that service can produce — the ARN it minted, which carries
+        // the identifier it drew for the capability, the status it brings the capability up
+        // through and the version of the software it installed — so each stands in until the
+        // create and the read that follows report what EKS really answered
+        // ([`crate::state::provisioner::eks_capabilities`];
+        // [`identity_is_service_assigned`] names this type for the ARN).
+        crate::state::provisioner::eks_capabilities::EKS_CAPABILITY => {
+            for attribute in ["Status", "Version"] {
+                attributes.insert(
+                    attribute.to_string(),
+                    service_assigned_document(name, attribute),
+                );
+            }
+            let arn = service_assigned_document(name, "Arn");
+            attributes.insert("Arn".to_string(), arn.clone());
+            (arn, attributes)
         }
         // "Ref returns the association ARN"; Fn::GetAtt: AssociationArn, AssociationId.
         // Amazon EKS ASSIGNS both — `CreatePodIdentityAssociation` takes the cluster, the
@@ -4955,6 +4977,13 @@ pub(crate) fn return_values(
         // terminology, whose rows live beside each other ([`translate`]).
         other if crate::state::provisioner::translate_resources::resource_of(other).is_some() => {
             translate::translate_return_values(other, region, name, attributes)
+        }
+        // The IAM Identity Center identity store's own control plane: the GROUP an
+        // `AWS::IdentityStore::Group` declares and the MEMBERSHIP an
+        // `AWS::IdentityStore::GroupMembership` declares, whose rows live beside each other
+        // ([`identity_store`]) rather than inline here.
+        IDENTITYSTORE_GROUP | IDENTITYSTORE_GROUP_MEMBERSHIP => {
+            identity_store::row(resource_type, properties, name, scope, budget, attributes)
         }
         _ => (name.to_string(), attributes),
     }

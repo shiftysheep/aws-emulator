@@ -43,12 +43,9 @@ const INVALID_BEARER: &str =
 /// The `Message` a value whose resource path names a CHANNEL is refused with where the
 /// member it arrived in needs an identity.
 const INVALID_CHANNEL_ARN: &str = "An invalid Channel ARN was supplied for the input parameter.";
-/// The `Message` a value that names no resource in this service's app-instance scope at all
-/// is refused with.
+/// The `Message` a value an identity-typed member cannot be read from is refused with,
+/// whatever else it names: the API words a sentence of its own for the CHANNEL kind alone.
 const INVALID_ARN: &str = "An invalid ARN was supplied for the input parameter.";
-/// The `Message` a value inside that scope that names the wrong kind is refused with.
-const INVALID_APP_INSTANCE_USER_ARN: &str =
-    "An invalid app instance user ARN was supplied for the input parameter.";
 
 /// Call `ListChannelMembershipsForAppInstanceUser`, which is bound to `GET
 /// /channels?scope=app-instance-user-memberships` with every other member in the query
@@ -542,9 +539,10 @@ async fn asking_about_another_identity_is_reserved_for_an_app_instance_administr
     }
 }
 
-/// RULE: an ARN-typed member whose value cannot name the KIND it addresses is refused on the
-/// input — the identity member with the modelled 400, the `x-amz-chime-bearer` header with
-/// the modelled 401 — before anything about a channel is decided.
+/// RULE: an ARN-typed member whose value cannot name the KIND it addresses is refused before
+/// anything about a channel is decided — the `x-amz-chime-bearer` header with the modelled
+/// 401, and the `AppInstanceUserArn` this listing is SCOPED to with the modelled 403, the one
+/// class this listing answers for an identity whose memberships it will not report.
 ///
 /// The rows span what such a value can name: a channel of this service, the app instance
 /// itself, another resource of this family, and an ARN outside this service's app-instance
@@ -558,11 +556,7 @@ async fn an_arn_that_names_the_wrong_kind_is_refused_on_the_input() {
 
     for (case, value, message) in [
         ("a channel of this service", channel.clone(), INVALID_CHANNEL_ARN),
-        (
-            "the app instance itself",
-            APP_INSTANCE.to_string(),
-            INVALID_APP_INSTANCE_USER_ARN,
-        ),
+        ("the app instance itself", APP_INSTANCE.to_string(), INVALID_ARN),
         (
             "another resource of this family",
             "arn:aws:chime:us-east-1:111122223333:meeting/m-1".to_string(),
@@ -576,13 +570,13 @@ async fn an_arn_that_names_the_wrong_kind_is_refused_on_the_input() {
     ] {
         let reply = list(&emulator, CREATOR, Some(&value), None, None).await;
         assert_eq!(
-            reply.status, 400,
-            "case {case:?}: an AppInstanceUserArn naming that must answer 400, got {} {:?}",
+            reply.status, 403,
+            "case {case:?}: an AppInstanceUserArn naming that must answer 403, got {} {:?}",
             reply.status, reply.body
         );
         assert_eq!(
             reply.error_code(),
-            "BadRequestException",
+            "ForbiddenException",
             "case {case:?}: wrong error code, body {:?}",
             reply.body
         );

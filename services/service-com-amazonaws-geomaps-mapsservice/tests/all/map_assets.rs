@@ -160,7 +160,7 @@ fn expected_asset_media_type(emulator: &Emulator, path: &str) -> String {
 
 /// The wire error code of a failed response: restJson1 carries it in
 /// `x-amzn-errortype` and in the body's `__type`.
-fn error_code(response: &http::Response<Bytes>) -> String {
+pub(crate) fn error_code(response: &http::Response<Bytes>) -> String {
     let from_header = header(response, "x-amzn-errortype");
     if !from_header.is_empty() {
         return from_header.rsplit('#').next().unwrap_or_default().to_string();
@@ -1551,7 +1551,7 @@ async fn static_maps_render_every_documented_framing() {
             "case {path:?}: the ETag must hash the body served"
         );
 
-        let (decoded_width, decoded_height, _) = decode_jpeg(path, response.body());
+        let (decoded_width, decoded_height, _) = decode_png(path, response.body());
         assert_eq!(
             (decoded_width, decoded_height),
             (width * ratio, height * ratio),

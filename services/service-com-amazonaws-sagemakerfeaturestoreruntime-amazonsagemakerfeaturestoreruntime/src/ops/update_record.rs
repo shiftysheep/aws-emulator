@@ -263,11 +263,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // A value outside the `TargetStore` enum would be read below as "not the
-        // OnlineStore" and silently turn the update into a no-op success. The boundary
-        // validator refuses an undeclared enum value first; this is the handler's own
-        // guard, against the model's own value list (`TARGET_STORE_VALUES`).
-        if let Some(message) = crate::state::undeclared_target_store(input.target_stores.as_ref()) {
+        // A `TargetStores` list no write can act on — one carrying a value outside the
+        // `TargetStore` enum, which would be read below as "not the OnlineStore", or an
+        // empty one, which names neither store — would silently turn the update into a
+        // no-op success. The boundary validator refuses both first; this is the handler's
+        // own guard, against the model's own value list (`TARGET_STORE_VALUES`) and the
+        // minimum length the list is modelled with.
+        if let Some(message) = crate::state::target_stores_refusal(input.target_stores.as_ref()) {
             return Err(validation(message));
         }
 
@@ -294,10 +296,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `Features` is modelled `len 1..` and refused at the boundary; read it
-        // fallibly all the same, so a handler reached with an empty list answers the
+        // fallibly all the same ([`crate::state::empty_list_refusal`], this crate's one
+        // statement of that rule), so a handler reached with an empty list answers the
         // modelled error instead of applying an update that changes nothing.
-        if input.features.is_empty() {
-            return Err(validation("Features must carry at least one FeatureValue"));
+        if let Some(message) =
+            crate::state::empty_list_refusal("Features", "FeatureValue", input.features.len())
+        {
+            return Err(validation(message));
         }
 
         // The rule every whole-record write of this plane reads a posted record by, applied

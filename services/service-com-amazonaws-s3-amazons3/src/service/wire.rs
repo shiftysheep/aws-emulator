@@ -2320,7 +2320,7 @@ pub(crate) fn rejected_max_directory_buckets(
 pub(crate) fn rejected_max_keys(
     parts: &::http::request::Parts,
     input_schema: &Schema,
-) -> Option<(String, crate::state::MaxKeysFault)> {
+) -> Option<(String, crate::state::IntegerArgumentFault)> {
     let value = bound_query_value(
         parts.uri.query().unwrap_or_default(),
         input_schema,

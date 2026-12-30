@@ -539,10 +539,7 @@ fn reported(log: &str, name: &str) -> Option<String> {
 /// identity neither feature binds resolves no credential at all.
 #[test]
 fn a_pods_program_calls_aws_as_the_role_its_identity_binds() {
-    std::thread::Builder::new()
-        .name("eks-pod-identity-inside".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-pod-identity-inside", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -943,8 +940,5 @@ fn a_pods_program_calls_aws_as_the_role_its_identity_binds() {
                 held, ALLOWED_PAYLOAD,
                 "the object the pods read must be the one the account wrote, got {held:?}"
             );
-        })
-        .expect("spawn the eks pod-identity-inside thread")
-        .join()
-        .expect("the eks pod-identity-inside thread");
+    });
 }

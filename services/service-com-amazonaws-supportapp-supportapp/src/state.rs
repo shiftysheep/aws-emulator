@@ -328,8 +328,9 @@ pub struct ComAmazonawsSupportappSupportappState {
     /// `RegisterSlackWorkspaceForOrganization`, removed by
     /// `DeleteSlackWorkspaceConfiguration` and bounded by
     /// [`MAX_SLACK_WORKSPACE_CONFIGURATIONS`]. It is the account's workspace registry:
-    /// a Slack channel configuration lives INSIDE a registered workspace, so a request to
-    /// ADD one whose `teamId` is absent here has no workspace to add it to (see
+    /// a Slack channel configuration lives INSIDE a registered workspace, so a request that
+    /// adds, changes or removes one whose `teamId` is absent here names no workspace to
+    /// write it in (see
     /// [`ComAmazonawsSupportappSupportappState::unregistered_workspace_conflict`]) and
     /// deleting a workspace takes that workspace's channel configurations with it (see
     /// [`ComAmazonawsSupportappSupportappState::remove_workspace_configuration`], which
@@ -371,7 +372,7 @@ impl ComAmazonawsSupportappSupportappState {
     /// The registry-presence rule itself, owned where the registry is owned: a workspace
     /// is registered to this account exactly when
     /// [`Self::slack_workspace_configurations`] holds its `teamId`. Every decision that
-    /// turns on it reads it from here — the channel-configuration create's
+    /// turns on it reads it from here — the channel-configuration writes'
     /// [`Self::unregistered_workspace_conflict`],
     /// `RegisterSlackWorkspaceForOrganization`'s member-account conflict and quota
     /// accounting, and the registry delete's own [`Self::remove_workspace_configuration`]
@@ -392,7 +393,7 @@ impl ComAmazonawsSupportappSupportappState {
     /// its own.
     ///
     /// A Slack channel configuration lives INSIDE a workspace registered to the account —
-    /// the create refuses one whose `teamId` the registry lacks
+    /// every channel-configuration write refuses one whose `teamId` the registry lacks
     /// ([`Self::unregistered_workspace_conflict`]) — so the cascade belongs to this rule
     /// too: keeping those configurations would leave the account holding configurations in
     /// a workspace it no longer has, a state no sequence of calls can otherwise reach, and
@@ -456,12 +457,10 @@ impl ComAmazonawsSupportappSupportappState {
     /// [`slack_channel_configuration_not_found`]. A caller lifts that message into its
     /// own operation's modelled error and adds nothing of its own.
     ///
-    /// An operation that acts on an existing configuration settles its answer HERE, on the
-    /// resource the request identifies: a pair this account holds nothing for is the miss
-    /// whatever the workspace registry holds for that `teamId`, because a workspace the
-    /// account has not registered holds no configuration of its own — deleting a workspace
-    /// takes its configurations with it ([`Self::slack_channel_configurations`]), so every
-    /// stored configuration is one of a registered workspace.
+    /// An operation that acts on an existing configuration reaches this lookup only once
+    /// the workspace the request names is one the account holds
+    /// ([`Self::unregistered_workspace_conflict`]), so the miss it reports is the answer
+    /// INSIDE that workspace: the channel the pair names was never configured in it.
     pub fn channel_configuration(
         &self,
         team_id: &str,
@@ -501,22 +500,22 @@ impl ComAmazonawsSupportappSupportappState {
         self.slack_channel_configurations.insert(key, configuration);
     }
 
-    /// Why a request that ADDS a Slack channel configuration to the
-    /// workspace `team_id` names must be refused with the modelled `ConflictException`,
-    /// or `None` when that workspace is registered to this account.
+    /// Why a request that WRITES a Slack channel configuration in the workspace `team_id`
+    /// names must be refused with the modelled `ConflictException`, or `None` when that
+    /// workspace is registered to this account.
     ///
-    /// `ConflictException`'s documentation names this condition first — "Add, update, or
-    /// delete a Slack channel configuration before you add a Slack workspace to your
-    /// Amazon Web Services account" — and it is the answer of the write that ADDS one: a
-    /// `teamId` absent from [`Self::slack_workspace_configurations`] has no workspace for a
-    /// channel configuration to be added to, so the create consults the registry before it
-    /// stores anything.
+    /// `ConflictException`'s documentation names this condition first, over all three of
+    /// those writes — "Add, update, or delete a Slack channel configuration before you add
+    /// a Slack workspace to your Amazon Web Services account" — so a `teamId` absent from
+    /// [`Self::slack_workspace_configurations`] names no workspace a channel configuration
+    /// of this account could be added to, changed in or removed from, and every one of the
+    /// three consults the registry here before it touches the channel map.
     ///
-    /// The two writes that act on a configuration that must already EXIST settle their
-    /// answer on the resource the request identifies instead
-    /// ([`Self::channel_configuration`], [`Self::remove_channel_configuration`]): a pair
-    /// the account holds nothing for is the miss, and an unregistered workspace holds no
-    /// configuration of its own, so there is nothing to change or remove either way.
+    /// It is therefore settled BEFORE the configuration a write identifies
+    /// ([`Self::channel_configuration`], [`Self::remove_channel_configuration`]): the miss
+    /// those report is the answer INSIDE a workspace the account holds, where a pair it has
+    /// no configuration for is a channel that was never configured, which is a different
+    /// thing to tell a caller than that the workspace itself was never added.
     pub fn unregistered_workspace_conflict(&self, team_id: &str) -> Option<String> {
         (!self.workspace_is_registered(team_id)).then(|| workspace_not_registered_message(team_id))
     }

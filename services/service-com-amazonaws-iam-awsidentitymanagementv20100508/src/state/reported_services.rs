@@ -627,6 +627,21 @@ pub fn unsupported_service_namespace(service_namespace: &str) -> String {
     format!("Service namepace {service_namespace} is either invalid or unsupported.")
 }
 
+/// The message a request to generate a last-accessed report for an ARN that names no
+/// resource such a report can be about is refused with — the `InvalidInputException`
+/// message, whose fixed text is `Invalid Entity Arn: ` and ` is not supported.` around the
+/// ARN the request supplied.
+///
+/// "The ARN of the IAM resource (user, group, role, or managed policy) used to generate
+/// information about when the resource was last used"
+/// (`GenerateServiceLastAccessedDetails$Arn`): an ARN this service reads but that names any
+/// OTHER resource type — an instance profile, a server certificate, an identity provider — is
+/// a resource the report does not cover, and the refusal reports the entity ARN as
+/// unsupported rather than describing the ARN grammar.
+pub fn unsupported_report_entity_arn(arn: &str) -> String {
+    format!("Invalid Entity Arn: {arn} is not supported.")
+}
+
 /// Every namespace of `service_namespaces` that no service of [`PUBLISHED_SERVICES`] is
 /// published under, in the order the request named them.
 ///

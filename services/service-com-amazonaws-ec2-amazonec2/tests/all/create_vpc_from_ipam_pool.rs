@@ -546,21 +546,21 @@ async fn a_pool_with_no_default_size_says_exactly_one_of_the_two_is_needed() {
 /// the locale is the only thing between the request and a block.
 #[tokio::test]
 async fn a_pool_that_does_not_allocate_in_this_region_serves_no_vpc() {
-    // (case, the Locale the pool is created with, the locale the refusal must name)
-    let rows: [(&str, Option<&str>, &str); 2] = [
-        (
-            "a top-level pool created with no locale",
-            None,
-            ec2::state::IPAM_POOL_LOCALE_NONE,
-        ),
+    // (case, the Locale the pool is created with, the sentence the refusal must word)
+    //
+    // The two causes read differently because they ARE different: a pool localed to another
+    // Region is simply not here, while a pool that names no locale is available in no Region in
+    // particular and so is no pool for a Region-bound resource to come out of at all.
+    let rows: [(&str, Option<&str>, bool); 2] = [
+        ("a top-level pool created with no locale", None, false),
         (
             "a pool whose locale is another Region of the same IPAM",
             Some(OTHER_REGION),
-            OTHER_REGION,
+            true,
         ),
     ];
 
-    for (case, locale, reported_locale) in rows {
+    for (case, locale, localed_elsewhere) in rows {
         let (router, _engine) = super::ec2_query::emulator();
         // The IPAM operates in both Regions, so the locale of the second row is one a pool may
         // name at all — what refuses the VPC is that it is not THIS Region.
@@ -607,12 +607,17 @@ async fn a_pool_that_does_not_allocate_in_this_region_serves_no_vpc() {
                 ec2::state::INVALID_PARAMETER_VALUE,
                 "case {case:?} with {form}: expected the parameter-value class, got {body}"
             );
+            let expected_message = if localed_elsewhere {
+                format!("The pool {pool_id} is not in the current Region {REGION}.")
+            } else {
+                format!(
+                    "The resource type vpc is not valid for pool {pool_id} with {none} locale.",
+                    none = ec2::state::IPAM_POOL_LOCALE_NONE,
+                )
+            };
             assert_eq!(
                 error_message(&body),
-                format!(
-                    "The resource type vpc is not valid for pool {pool_id} with \
-                     {reported_locale} locale."
-                ),
+                expected_message,
                 "case {case:?} with {form}: expected the sentence EC2 words for a pool that \
                  does not allocate here, got {body}"
             );

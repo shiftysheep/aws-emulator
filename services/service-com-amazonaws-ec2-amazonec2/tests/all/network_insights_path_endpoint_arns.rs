@@ -51,6 +51,11 @@ struct Row {
     source_type: Option<&'static str>,
     /// The same for the destination.
     destination_type: Option<&'static str>,
+    /// The address the source reaches the destination at
+    /// (`FilterAtSource.DestinationAddress`), for the row whose path names no destination
+    /// RESOURCE at all: a create names its destination one way or the other, and an address
+    /// names no resource to report an ARN of.
+    destination_address: Option<&'static str>,
 }
 
 /// The ARN of a resource of THIS account in the Region every call here is signed for:
@@ -98,6 +103,7 @@ fn rows() -> Vec<Row> {
             destination: Some("igw-0123456789abcdef0"),
             source_type: Some("instance"),
             destination_type: Some("internet-gateway"),
+            destination_address: None,
         },
         Row {
             case: "an interface pair, the kind the recorded call used",
@@ -105,6 +111,7 @@ fn rows() -> Vec<Row> {
             destination: Some("eni-0fedcba9876543210"),
             source_type: Some("network-interface"),
             destination_type: Some("network-interface"),
+            destination_address: None,
         },
         Row {
             case: "a short-form interface id, the other form EC2 has issued ids in",
@@ -112,6 +119,7 @@ fn rows() -> Vec<Row> {
             destination: Some("i-0fedcba9876543210"),
             source_type: Some("network-interface"),
             destination_type: Some("instance"),
+            destination_address: None,
         },
         Row {
             case: "a VPN gateway to a VPC endpoint",
@@ -119,6 +127,7 @@ fn rows() -> Vec<Row> {
             destination: Some("vpce-0123456789abcdef0"),
             source_type: Some("vpn-gateway"),
             destination_type: Some("vpc-endpoint"),
+            destination_address: None,
         },
         Row {
             case: "an endpoint service to a peering connection",
@@ -126,6 +135,7 @@ fn rows() -> Vec<Row> {
             destination: Some("pcx-0123456789abcdef0"),
             source_type: Some("vpc-endpoint-service"),
             destination_type: Some("vpc-peering-connection"),
+            destination_address: None,
         },
         Row {
             case: "a transit gateway to one of its attachments",
@@ -133,6 +143,7 @@ fn rows() -> Vec<Row> {
             destination: Some("tgw-attach-0123456789abcdef0"),
             source_type: Some("transit-gateway"),
             destination_type: Some("transit-gateway-attachment"),
+            destination_address: None,
         },
         Row {
             case: "a cross-account ARN as the source, which is reported unchanged",
@@ -140,6 +151,7 @@ fn rows() -> Vec<Row> {
             destination: Some("i-0123456789abcdef0"),
             source_type: None,
             destination_type: Some("instance"),
+            destination_address: None,
         },
         Row {
             case: "a cross-account ARN at both ends",
@@ -149,13 +161,16 @@ fn rows() -> Vec<Row> {
             ),
             source_type: None,
             destination_type: None,
+            destination_address: None,
         },
         Row {
-            case: "a source alone, so the path has no destination to name an ARN of",
+            case: "a destination named by address alone, so the path has no destination to name \
+                   an ARN of",
             source: "i-0123456789abcdef0",
             destination: None,
             source_type: Some("instance"),
             destination_type: None,
+            destination_address: Some("10.0.2.7"),
         },
     ]
 }
@@ -169,6 +184,9 @@ fn create_params(row: &Row, client_token: &str) -> Vec<Param> {
     ];
     if let Some(destination) = row.destination {
         params.push(param("Destination", destination));
+    }
+    if let Some(address) = row.destination_address {
+        params.push(param("FilterAtSource.DestinationAddress", address));
     }
     params
 }

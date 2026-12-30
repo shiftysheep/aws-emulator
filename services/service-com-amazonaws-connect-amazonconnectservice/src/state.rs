@@ -345,16 +345,18 @@ pub use metric_data_v2::{
     addressed_instance_refusal, filter_scope_refusal, grouping_keys_refusal, invalid_metric_name,
     metric_window as metric_window_v2,
     metrics_refusal as metrics_v2_refusal, request_digest as metric_v2_request_digest,
+    snapshot_metrics_refusal,
     AUTHORIZING_FILTER_KEYS, CHANNEL_KEY, DEFAULT_INTERVAL_PERIOD,
     FILTER_KEYS, FILTER_VALUES_MAXIMUM, FILTER_VALUES_PARAMETER, GROUPINGS_PARAMETER,
     GROUPING_KEYS, HISTORICAL_REACH, INSTANCE_RESOURCE_TYPE, INTERVAL_PARAMETER,
-    INTERVAL_WINDOW_MAXIMUM, METRICS_PARAMETER,
+    INTERVAL_RESULT_TYPE, INTERVAL_WINDOW_MAXIMUM, METRICS_PARAMETER,
     METRIC_IDS_MAXIMUM, METRIC_NAMES, METRICS_PER_REQUEST_MAXIMUM, NOT_EXISTS_COMPARISON, QUEUE_KEY,
-    SHORT_INTERVAL_WINDOW_MAXIMUM, SUBTYPE_KEY,
+    SHORT_INTERVAL_WINDOW_MAXIMUM, SNAPSHOT_METRIC_NAMES, SNAPSHOT_REACH, SNAPSHOT_RESULT_TYPE,
+    SNAPSHOT_TIMES_PARAMETER, START_TIME_PARAMETER, SUBTYPE_KEY,
 };
 pub use metric_data_v2::{
     MetricReportPage as MetricReportV2Page, MetricReportRequest as MetricReportV2Request,
-    ReportInterval,
+    ReportInterval, ReportTimes,
 };
 
 /// What the real-time metric endpoint reports — the metrics a request may ask for, the value each

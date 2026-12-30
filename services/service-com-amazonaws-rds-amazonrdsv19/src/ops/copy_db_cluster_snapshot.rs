@@ -240,6 +240,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the caller sized is bounded before any of it is kept.
         crate::state::check_tag_list(input.tags.as_ref())
             .map_err(CopyDBClusterSnapshotError::validation)?;
+        // The reserved namespaces bind the caller that named these tags: the copy's own
+        // `Tags`, not the keys it inherits from the source snapshot.
+        crate::state::check_reserved_tag_namespace(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(CopyDBClusterSnapshotError::invalid_parameter_value)?;
         // The identifier "is stored as a lowercase string", so the key folds the same way
         // every lookup does.
         let target_key = input

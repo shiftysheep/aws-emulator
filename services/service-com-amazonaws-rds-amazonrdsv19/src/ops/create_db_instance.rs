@@ -450,6 +450,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `Tags` are STORED on the instance, so the published tag bounds are checked before
+        // anything is stored, and the reserved namespaces `Tag$Key` and `Tag$Value` publish
+        // bind the caller that named them: a key or value under one refuses the whole request
+        // and creates no instance, while the in-process path a resource is provisioned for a
+        // stack on still carries the records AWS writes there itself
+        // ([`crate::state::check_created_tags`]).
+        crate::state::check_created_tags(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(CreateDBInstanceError::invalid_parameter_value)?;
+
         // A value this service can resolve for itself is resolved BEFORE anything is
         // stored, and before the duplicate-identifier check below: a request that is
         // wrong in its parameters is refused for the parameter, not for a conflict the

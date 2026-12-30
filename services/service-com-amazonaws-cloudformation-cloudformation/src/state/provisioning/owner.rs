@@ -89,6 +89,15 @@ impl Owner {
             // A policy statement carries no tags of its own: it is not a resource, so
             // CloudFormation propagates none to it.
             Self::LambdaPermission => lambda_permission::create(ctx, region, resource).await,
+            // A function URL takes no tags either: Lambda's tagging calls address FUNCTIONS,
+            // so there is no call that could carry a tag to one.
+            Self::LambdaUrl => lambda_url::create(ctx, region, resource).await,
+            // Neither a layer version's statement nor a resource-based policy carries tags of
+            // its own: each is a document held about another resource rather than a resource,
+            // so CloudFormation propagates none to it.
+            Self::LambdaResourceGrant(kind) => {
+                lambda_resource_grants::create(ctx, region, kind, resource).await
+            }
             Self::LogsResource(kind) => {
                 logs_resources::create(ctx, region, kind, resource, propagated).await
             }
@@ -408,6 +417,12 @@ impl Owner {
             Self::S3FilesResource(kind) => {
                 s3files_resources::create(ctx, region, kind, resource, propagated).await
             }
+            // Neither `AWS::IdentityStore::*` type publishes a `Tags` property and the identity
+            // store publishes no tagging call at all, so CloudFormation propagates no tag to a
+            // group or to a membership ([`identitystore_resources::create`]).
+            Self::IdentityStoreResource(kind) => {
+                identitystore_resources::create(ctx, region, kind, resource).await
+            }
             // An access point takes no tags on the way in: `CreateAccessPoint`'s own `Tags`
             // list is the point's, and CloudFormation propagates none of the stack's tags to
             // it ([`s3_access_point::create`]).
@@ -509,6 +524,8 @@ impl Owner {
             Self::LambdaLayerVersion => Ok(Readiness::Ready),
             // The statement is in force the moment `AddPermission` answers.
             Self::LambdaPermission => Ok(Readiness::Ready),
+            Self::LambdaUrl => Ok(lambda_url::readiness()),
+            Self::LambdaResourceGrant(_) => Ok(lambda_resource_grants::readiness()),
             // A log group, a stream and a metric filter are each in force the moment the
             // call that made them answers, and an authorizer exists in the status its
             // declaration asked for.
@@ -531,6 +548,9 @@ impl Owner {
             Self::S3FilesResource(kind) => {
                 s3files_resources::readiness(ctx, region, kind, physical_resource_id).await
             }
+            // An identity-store group and a membership exist from the moment their own create
+            // answers: that API reports no status for either ([`identitystore_resources::readiness`]).
+            Self::IdentityStoreResource(_) => Ok(identitystore_resources::readiness()),
             Self::S3AccessPoint => Ok(s3_access_point::readiness()),
             // A Multi-Region Access Point comes up `CREATING` and a policy put is PROPOSED
             // until that service establishes it, so those two arms ask; the other four exist
@@ -802,6 +822,7 @@ impl Owner {
         region: &str,
         resource_type: &str,
         physical_resource_id: &str,
+        declared: Option<&Value>,
     ) -> Result<BTreeMap<String, String>, Refusal> {
         match self {
             Self::Builtin(provisioner) => {
@@ -811,6 +832,7 @@ impl Owner {
                     region,
                     resource_type,
                     physical_resource_id,
+                    declared,
                 ))
                 .await
             }
@@ -833,6 +855,8 @@ impl Owner {
             | Self::LambdaFunction
             | Self::LambdaLayerVersion
             | Self::LambdaPermission
+            | Self::LambdaResourceGrant(_)
+            | Self::LambdaUrl
             | Self::LambdaVersion => Ok(BTreeMap::new()),
             // A table's `Arn` and `StreamArn` are the ones its own `CreateTable` answered
             // with, and a global table's `TableId` beside them, so there is nothing left to
@@ -859,6 +883,9 @@ impl Owner {
             Self::S3FilesResource(kind) => {
                 s3files_resources::ready_attributes(ctx, region, kind, physical_resource_id).await
             }
+            // Each identity-store resource's one published handle is the identifier its own
+            // create answered, so there is nothing left to read once it is up.
+            Self::IdentityStoreResource(_) => Ok(identitystore_resources::ready_attributes()),
             // An access point's alias, ARN and network origin are the ones its own create read
             // back, so there is nothing left to read once it is up.
             Self::S3AccessPoint => Ok(BTreeMap::new()),
@@ -1125,6 +1152,10 @@ impl Owner {
             Self::LambdaLayerVersion => Ok(Removal::Gone),
             // `RemovePermission` takes the statement away, so there is nothing to wait for.
             Self::LambdaPermission => Ok(Removal::Gone),
+            // `DeleteFunctionUrlConfig` takes the URL away as it answers, and
+            // `RemoveLayerVersionPermission` and `DeleteResourcePolicy` take their documents
+            // away the same way, so there is nothing to wait for on any of them.
+            Self::LambdaUrl | Self::LambdaResourceGrant(_) => Ok(Removal::Gone),
             // `DeleteFunctionEventInvokeConfig` takes the configuration away as it answers,
             // so there is nothing to wait for either.
             Self::LambdaEventInvokeConfig => Ok(Removal::Gone),
@@ -1146,6 +1177,10 @@ impl Owner {
             // handle then answers that service's modelled 404 — so none of the four waits for
             // anything ([`s3files_resources::removal`]).
             Self::S3FilesResource(_) => Ok(s3files_resources::removal()),
+            // Both identity-store deletes take the resource away as they answer — a read of the
+            // handle then answers that API's own not-found — so neither waits for anything
+            // ([`identitystore_resources::removal`]).
+            Self::IdentityStoreResource(_) => Ok(identitystore_resources::removal()),
             Self::S3AccessPoint => Ok(s3_access_point::removal()),
             // A Multi-Region Access Point is reported `DELETING` while its delete propagates,
             // which that arm waits out; every other delete there takes the resource away as it
@@ -1461,6 +1496,18 @@ impl Owner {
             Self::LambdaPermission => lambda_permission::update(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // `UpdateFunctionUrlConfig` writes the settings of the URL it addresses, so a
+            // changed declaration is applied by making that call
+            // ([`lambda_url::update`]).
+            Self::LambdaUrl => lambda_url::update(ctx, region, resource, declared)
+                .await
+                .map(Some),
+            // A resource-based policy is written WHOLE by its put, so a changed declaration is
+            // applied by putting it; a layer version's statement has no call that edits one
+            // ([`lambda_resource_grants::update`]).
+            Self::LambdaResourceGrant(kind) => {
+                lambda_resource_grants::update(ctx, region, kind, resource, declared).await
+            }
             Self::LogsResource(kind) => {
                 logs_resources::update(ctx, region, kind, resource, declared).await
             }
@@ -1488,6 +1535,13 @@ impl Owner {
             // replaces the resource instead ([`s3files_resources::update`]).
             Self::S3FilesResource(kind) => {
                 s3files_resources::update(ctx, region, kind, resource, declared).await
+            }
+            // An identity-store GROUP takes its display name and its description anew through
+            // that API's own `UpdateGroup`; a MEMBERSHIP is the binding its properties name and
+            // that API publishes no update of one, so a changed declaration of it replaces the
+            // membership instead ([`identitystore_resources::update`]).
+            Self::IdentityStoreResource(kind) => {
+                identitystore_resources::update(ctx, region, kind, resource, declared).await
             }
             // Every property of an access point is one `CreateAccessPoint` takes and no call of
             // that service changes, so a changed declaration is reported as not applied and the
@@ -1857,6 +1911,8 @@ impl Owner {
             | Self::LambdaEventSourceMapping
             | Self::LambdaLayerVersion
             | Self::LambdaPermission
+            | Self::LambdaResourceGrant(_)
+            | Self::LambdaUrl
             | Self::LambdaVersion => Ok(()),
             // Neither a log stream nor a metric filter is taggable at all — and CloudWatch
             // Logs tags no resource policy — while the tags of a log GROUP that already exists
@@ -1898,6 +1954,9 @@ impl Owner {
             Self::S3FilesResource(kind) => {
                 s3files_resources::retag(ctx, region, kind, resource, declared, propagated).await
             }
+            // Neither identity-store type is taggable at all: neither publishes a tag property
+            // and that API publishes no tagging call, so nothing is asked about their tags.
+            Self::IdentityStoreResource(_) => Ok(()),
             // CloudFormation propagates no tag to an access point, so nothing is asked about
             // its tags.
             Self::S3AccessPoint => Ok(()),
@@ -2243,6 +2302,14 @@ impl Owner {
                 lambda_layer_version::delete(ctx, region, resource).await
             }
             Self::LambdaPermission => lambda_permission::delete(ctx, region, resource).await,
+            // Lambda takes no snapshot of a function URL, of a layer version's statement or of
+            // a resource-based policy on the way out either: there is no such call, so a
+            // `Snapshot` deletion policy on any of them takes the resource away with no
+            // snapshot invented for it.
+            Self::LambdaUrl => lambda_url::delete(ctx, region, resource).await,
+            Self::LambdaResourceGrant(kind) => {
+                lambda_resource_grants::delete(ctx, region, kind, resource).await
+            }
             // Neither CloudWatch Logs nor AWS IoT takes a snapshot of one of these on the way
             // out: there is no such call for a log group, a stream, a metric filter or an
             // authorizer, so a `Snapshot` deletion policy on one of them deletes the resource
@@ -2269,6 +2336,12 @@ impl Owner {
             // system — with no snapshot invented for it ([`s3files_resources::delete`]).
             Self::S3FilesResource(kind) => {
                 s3files_resources::delete(ctx, region, kind, resource).await
+            }
+            // The identity store takes no snapshot of a group or a membership on the way out:
+            // there is no such call, so a `Snapshot` deletion policy on either deletes the
+            // resource with no snapshot invented for it ([`identitystore_resources::delete`]).
+            Self::IdentityStoreResource(kind) => {
+                identitystore_resources::delete(ctx, region, kind, resource).await
             }
             // Amazon S3 Control takes no snapshot of an access point on the way out: there is
             // no such call, so a `Snapshot` deletion policy on this type takes the point off
@@ -2581,9 +2654,13 @@ impl Owner {
             // nothing of it can have drifted from its declaration; and the policy a
             // statement belongs to is read by the function's own drift read, so a statement
             // reports no configuration of its own to compare either.
-            Self::LambdaLayerVersion | Self::LambdaPermission => {
-                return Ok(ActualConfiguration::Unchecked)
-            }
+            // ...and the policy a layer version's statement belongs to, and the resource-based
+            // policy a declaration writes, are read by the OWNING resource's own drift read
+            // the same way, so neither reports a configuration of its own to compare.
+            Self::LambdaLayerVersion
+            | Self::LambdaPermission
+            | Self::LambdaResourceGrant(_) => return Ok(ActualConfiguration::Unchecked),
+            Self::LambdaUrl => lambda_url::actual_configuration(ctx, region, resource).await?,
             Self::LogsResource(kind) => {
                 logs_resources::actual_configuration(ctx, region, kind, resource).await?
             }
@@ -2598,6 +2675,9 @@ impl Owner {
             }
             Self::S3FilesResource(kind) => {
                 s3files_resources::actual_configuration(ctx, region, kind, resource).await?
+            }
+            Self::IdentityStoreResource(kind) => {
+                identitystore_resources::actual_configuration(ctx, region, kind, resource).await?
             }
             Self::S3AccessPoint => {
                 s3_access_point::actual_configuration(ctx, region, resource).await?
@@ -2850,6 +2930,8 @@ impl Owner {
             | Self::LambdaFunction
             | Self::LambdaLayerVersion
             | Self::LambdaPermission
+            | Self::LambdaResourceGrant(_)
+            | Self::LambdaUrl
             | Self::LambdaVersion => message.to_string(),
             // Amazon DynamoDB's does the same, for the table and the global table alike.
             Self::DynamodbTable | Self::DynamodbGlobalTable => message.to_string(),
@@ -2943,6 +3025,20 @@ impl Owner {
             Self::EfsResource(_) => message.to_string(),
             // And so do S3 Files' four providers.
             Self::S3FilesResource(_) => message.to_string(),
+            // And so do the identity store's two providers — except for the refusal they MAP
+            // ([`Self::handler_error_class`]): a uniqueness claim that store already holds is
+            // reported as the plugin's own already-exists sentence about the resource it was
+            // asked to create, with that service's own exception standing in its identifier
+            // slot.
+            Self::IdentityStoreResource(kind)
+                if class == super::HANDLER_ERROR_ALREADY_EXISTS =>
+            {
+                crate::state::early_validation::already_exists(
+                    identitystore_resources::resource_type_of(kind),
+                    message,
+                )
+            }
+            Self::IdentityStoreResource(_) => message.to_string(),
             // Amazon S3 Control's provider reports that service's own message as it came too.
             // Amazon S3 Control's own providers report that service's message as it came too.
             // The one refusal these raise THEMSELVES — a declared bucket the object store
@@ -3095,6 +3191,15 @@ impl Owner {
             Self::ElasticLoadBalancing(_) if code.contains(PRIORITY_IN_USE) => {
                 super::HANDLER_ERROR_ALREADY_EXISTS
             }
+            // A display name is a uniqueness CLAIM inside an identity store, so a claim that
+            // store already holds is a group that ALREADY EXISTS under the name the declaration
+            // asks for — which is the class these providers put that API's uniqueness refusal
+            // in rather than the conflict class the code's own wording reads as. The
+            // distinction is what a client branches on: an already-exists failure is one no
+            // retry of the same template can clear.
+            Self::IdentityStoreResource(_) if code == identitystore_resources::CONFLICT => {
+                super::HANDLER_ERROR_ALREADY_EXISTS
+            }
             // AWS AppSync's providers read the document a declaration holds in Amazon S3
             // themselves ([`appsync_s3_documents`]), and a read they could not make is an
             // exception the plugin has no mapping for: the provider classified it itself, and
@@ -3223,6 +3328,14 @@ pub(in crate::state) enum Owner {
     LambdaLayerVersion,
     /// `AWS::Lambda::Permission`, whose arms are [`lambda_permission`]'s.
     LambdaPermission,
+    /// `AWS::Lambda::Url`, whose arms are [`lambda_url`]'s: the function URL AWS Lambda
+    /// publishes in front of the qualifier a declaration names.
+    LambdaUrl,
+    /// One of the two `AWS::Lambda::*` types whose resource is a POLICY DOCUMENT AWS Lambda
+    /// holds about another resource ([`lambda_resource_grants`]): one statement of a layer
+    /// version's policy, and the whole resource-based policy of the resource a declaration
+    /// names. Which of them it is travels with the owner, as it does for the types above.
+    LambdaResourceGrant(lambda_resource_grants::Kind),
     /// `AWS::Lambda::Version`, whose arms are [`lambda_version`]'s.
     LambdaVersion,
     /// One of the three Amazon CloudWatch Logs types [`logs_resources`] creates: the log
@@ -3454,6 +3567,10 @@ pub(in crate::state) enum Owner {
     /// and the S3 Access Grants instance, location and grant. Which of them it is travels with
     /// the owner, so the algorithm resolves the type once.
     S3ControlResource(s3control_resources::Kind),
+    /// One of the two `AWS::IdentityStore::*` types [`identitystore_resources`] creates in the
+    /// IAM Identity Center identity store: the group, and the membership that puts a member in
+    /// one. Which of them it is travels with the owner, so the algorithm resolves the type once.
+    IdentityStoreResource(identitystore_resources::Kind),
 }
 
 /// The owner of a template resource type, or `None` for a type this emulator leaves
@@ -3485,6 +3602,12 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if resource_type == lambda_permission::LAMBDA_PERMISSION {
         return Some(Owner::LambdaPermission);
+    }
+    if resource_type == lambda_url::LAMBDA_URL {
+        return Some(Owner::LambdaUrl);
+    }
+    if let Some(kind) = lambda_resource_grants::kind_of(resource_type) {
+        return Some(Owner::LambdaResourceGrant(kind));
     }
     if resource_type == lambda_version::LAMBDA_VERSION {
         return Some(Owner::LambdaVersion);
@@ -3631,6 +3754,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = s3control_resources::kind_of(resource_type) {
         return Some(Owner::S3ControlResource(kind));
+    }
+    if let Some(kind) = identitystore_resources::kind_of(resource_type) {
+        return Some(Owner::IdentityStoreResource(kind));
     }
     if let Some(kind) = sagemaker_studio::kind_of(resource_type) {
         return Some(Owner::SageMakerStudio(kind));

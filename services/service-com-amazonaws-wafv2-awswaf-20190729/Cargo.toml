@@ -113,17 +113,18 @@ aws-sdk-firehose = { version = "=1.126.0", default-features = false }
 # `WAFUnavailableEntityException`) — over the emulator's own in-process transport, so
 # these are the generated CLIENTS of those services and not their emulated crates,
 # which is also why no dependency cycle is formed with the services that ask this one
-# for a decision. One per resource form `AssociateWebACLRequest$ResourceArn` documents.
-# Only the generated client is needed: the emulator supplies the transport, so the SDK's
-# own HTTPS stack is left out.
+# for a decision. Only the generated client is needed: the emulator supplies the
+# transport, so the SDK's own HTTPS stack is left out.
+#
+# Only the three whose client crate is in the emulator's binaries for OTHER services of
+# this workspace as well. The remaining resource forms (AppSync, Amazon Cognito, App
+# Runner, Amplify and Bedrock AgentCore) are read by `service::owning_service_reads`
+# instead, from each service's own model: a client crate linked for nothing but one
+# existence read is code the binary that mounts every service pays its link for and no
+# request uses.
 aws-sdk-elasticloadbalancingv2 = { version = "1", default-features = false }
 aws-sdk-apigateway = { version = "1", default-features = false }
-aws-sdk-appsync = { version = "1", default-features = false }
-aws-sdk-cognitoidentityprovider = { version = "1", default-features = false }
-aws-sdk-apprunner = { version = "1", default-features = false }
 aws-sdk-ec2 = { version = "1", default-features = false }
-aws-sdk-amplify = { version = "1", default-features = false }
-aws-sdk-bedrockagentcorecontrol = { version = "1", default-features = false }
 # `service::cloudfront_distributions`: a CloudFront distribution names the web ACL in front
 # of it in its OWN configuration, not through `AssociateWebACL` ("for Amazon CloudFront
 # distributions, use the CloudFront call ListDistributionsByWebACLId" — `DeleteWebACL`'s own

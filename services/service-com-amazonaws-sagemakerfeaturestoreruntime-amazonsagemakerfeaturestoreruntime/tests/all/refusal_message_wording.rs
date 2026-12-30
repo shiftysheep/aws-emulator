@@ -1111,18 +1111,18 @@ fn undeclared_lists() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
 /// wording it states — is observable at all.
 #[test]
 fn the_one_target_stores_guard_admits_the_declared_values_and_names_the_first_other() {
-    use service_com_amazonaws_sagemakerfeaturestoreruntime_amazonsagemakerfeaturestoreruntime::state::undeclared_target_store;
+    use service_com_amazonaws_sagemakerfeaturestoreruntime_amazonsagemakerfeaturestoreruntime::state::target_stores_refusal;
 
     assert!(
-        undeclared_target_store(None).is_none(),
+        target_stores_refusal(None).is_none(),
         "case \"no TargetStores at all\": expected the guard to admit an absent list, got \
          {:?}",
-        undeclared_target_store(None)
+        target_stores_refusal(None)
     );
     for (case, stores) in declared_lists() {
         let Some(stores) = stores else { continue };
         let owned: Vec<String> = stores.iter().map(|store| (*store).to_owned()).collect();
-        let stated = undeclared_target_store(Some(&owned));
+        let stated = target_stores_refusal(Some(&owned));
         assert!(
             stated.is_none(),
             "case {case:?}: expected the guard to admit {stores:?}, got {stated:?}"
@@ -1131,7 +1131,7 @@ fn the_one_target_stores_guard_admits_the_declared_values_and_names_the_first_ot
 
     for (case, stores, unknown) in undeclared_lists() {
         let owned: Vec<String> = stores.iter().map(|store| (*store).to_owned()).collect();
-        let stated = undeclared_target_store(Some(&owned)).unwrap_or_default();
+        let stated = target_stores_refusal(Some(&owned)).unwrap_or_default();
         // One wording for the whole crate: it names the member, the value the request
         // supplied and the values the enum declares, so a client reads which value was
         // refused and what it may send instead.

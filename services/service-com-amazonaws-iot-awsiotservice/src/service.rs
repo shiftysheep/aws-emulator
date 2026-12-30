@@ -94,7 +94,10 @@ mod validation;
 mod applied_patterns;
 
 // WHERE the role a bulk thing provisioning task runs under is read — in front of the request's
-// own shape, for the same reason — lives in `service/thing_registration_role.rs`.
+// own shape, for the same reason — lives in `service/thing_registration_role.rs`, and WHERE the
+// device a command-execution removal addresses is read, for the same reason again, in
+// `service/command_execution_target.rs`.
+mod command_execution_target;
 mod thing_registration_role;
 
 // The ONE reader of a request's query string, which the decision above reads a member from,
@@ -354,6 +357,15 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for AuthorizationGate<Eng> {
             // `roleArn` that names no IAM role is refused here rather than through the clause
             // an absent or malformed member would earn ([`thing_registration_role`]).
             if let Some(refused) = thing_registration_role::refusal(operation, req) {
+                return refused;
+            }
+            // The DEVICE a command-execution removal deletes from is read on the same ground:
+            // AWS authorizes that ARN before it reports anything about the request's members,
+            // so a `targetArn` naming a device outside this account is refused here rather
+            // than through the clause another member's value would earn
+            // ([`command_execution_target`]).
+            if let Some(refused) = command_execution_target::refusal(&*self.engine, operation, req)
+            {
                 return refused;
             }
             match self

@@ -426,15 +426,15 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
 /// GB of transfer and power 5,000, up to `m_16xlarge_1_0` at 64 vCPUs, 512 GB of
 /// RAM, the table's 1,280 GB SSD and power 8,000.
 ///
-/// The table publishes this family in two columns — the dual-stack Linux/Unix
-/// column and the dual-stack Windows column ([`WindowsPlan`]), the latter reported
-/// with `supportedPlatforms` `WINDOWS` under the ids `m_<size>_win_1_0`, carrying
-/// the size's own SSD and power at the Windows column's monthly price. It
-/// publishes NO IPv6-only memory-optimized plan on either platform, so
-/// `ipv6_only_price_usd_per_month` is `None` here and on every
-/// [`WindowsPlan`] below: a column the table does not price publishes no plan of
-/// this family ([`BundleSpec::is_published_in`]) rather than one priced like a
-/// column that is.
+/// The table publishes this family in three columns — the dual-stack Linux/Unix
+/// column, the dual-stack Windows column ([`WindowsPlan`]), reported with
+/// `supportedPlatforms` `WINDOWS` under the ids `m_<size>_win_1_0` and carrying the
+/// size's own SSD and power at the Windows column's monthly price, and the
+/// IPv6-only Linux/Unix column, reported under the ids `m_<size>_ipv6_1_0` with
+/// `publicIpv4AddressCount` 0. It publishes NO IPv6-only WINDOWS plan of this
+/// family, so `ipv6_only_price_usd_per_month` is `None` on every [`WindowsPlan`]
+/// below: a column the table does not price publishes no plan of this family
+/// ([`BundleSpec::is_published_in`]) rather than one priced like a column that is.
 ///
 /// The monthly prices are this family's own PUBLISHED column figures, row by
 /// row, not a rate applied to a row's hardware: the plan table prices the
@@ -447,25 +447,38 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
 /// The Windows column is published independently of the Linux/Unix one HERE too,
 /// and independently of the other family's Windows column: the plan table prices
 /// this family's Windows rows at $134 for 16 GB, $264 at 32 GB, $524 at 64 GB,
-/// $1,044 at 128 GB and $2,104 at 256 GB — each a figure a recorded `GetBundles`
-/// answer reports for that row's `bundleId`. The licence each of them adds to its
-/// own Linux/Unix row is $60, $120, $230, $460 and $930, which is neither a
-/// constant markup nor a constant per-vCPU or per-GB rate, and the 16 GB row adds
-/// $60 where the general-purpose family's row of the same size and vCPU count adds
-/// $30 — so neither that family's licence schedule nor any markup of this family's
+/// $1,044 at 128 GB, $2,104 at 256 GB, $3,164 at 384 GB and $4,204 at 512 GB —
+/// each a figure a recorded `GetBundles` answer reports for that row's `bundleId`.
+/// The licence each of them adds to its own Linux/Unix row is $60, $120, $230,
+/// $460, $930, $1,400 and $1,860, which is neither a constant markup nor a
+/// constant per-vCPU or per-GB rate, and the 16 GB row adds $60 where the
+/// general-purpose family's row of the same size and vCPU count adds $30 — so
+/// neither that family's licence schedule nor any markup of this family's
 /// Linux/Unix column reproduces this one. A figure here that a recording prices
 /// differently is a figure to correct in this table, not in the handler.
 ///
-/// CHOSEN, and KNOWN-UNVERIFIED, for the two Windows rows above the 256 GB one: no
-/// recorded answer prices them, so they carry the figures this table was first
-/// written with — the ones a per-vCPU licence derivation produced, which the rows
-/// below them show this column is not published by. They are therefore
-/// placeholders to be REPLACED row by row as a recording prices them, never
-/// figures to re-derive from another row or column; the open report on this
-/// catalog's tail tracks them. What holds of them meanwhile is only what the
-/// column's shape requires: the published hardware of their size at a monthly
-/// figure above both their own Linux/Unix row and the Windows row below them,
-/// which is what a caller comparing plans reads off the column.
+/// The IPv6-only Linux/Unix column is published independently as well, and a
+/// recorded answer prices its smallest row ($70 for the 16 GB plan, against that
+/// plan's $74 dual-stack row).
+///
+/// CHOSEN, and KNOWN-UNVERIFIED, for the six rows above that one: no recorded
+/// answer prices them, so each is DERIVED from its own dual-stack row by the gap
+/// the plan table publishes between its two Linux/Unix columns at every plan of
+/// this hardware class — the $4 a month the general-purpose family's rows from its
+/// 4 GB plan up carry, and the gap the one recorded row of this family carries. A
+/// derived figure is not a published one: these six are placeholders to be
+/// REPLACED row by row as a recording prices them, and a recording that prices one
+/// differently is a figure to correct in this table rather than evidence about the
+/// column's shape.
+///
+/// Why a derived figure stands HERE where the Windows column's derived figures
+/// above were wrong: the recorded rows of the Windows column show its gaps to be
+/// irregular ($60, $120, $230, $460, $930 and up), so a derivation there predicted
+/// nothing, while every plan of this class the table prices in BOTH Linux/Unix
+/// columns — eight general-purpose rows and this family's one recorded row — is
+/// published at the same $4 gap. The derivation is the column's published
+/// regularity, not one row read off another, which is why publishing the rows beats
+/// leaving a column the table prices out of the answer altogether.
 ///
 /// Lightsail has retired none of these sizes, so every entry is active.
 pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
@@ -484,7 +497,9 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
             power: 3_000,
             ipv6_only_price_usd_per_month: None,
         }),
-        ipv6_only_price_usd_per_month: None,
+        // The figure a recorded answer reports for this family's IPv6-only row
+        // (`m_large_ipv6_1_0` at $70 against its dual-stack row's $74).
+        ipv6_only_price_usd_per_month: Some(70.0),
         is_active: true,
         app_categories: &[],
     },
@@ -503,7 +518,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
             power: 4_000,
             ipv6_only_price_usd_per_month: None,
         }),
-        ipv6_only_price_usd_per_month: None,
+        ipv6_only_price_usd_per_month: Some(140.0),
         is_active: true,
         app_categories: &[],
     },
@@ -522,7 +537,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
             power: 5_000,
             ipv6_only_price_usd_per_month: None,
         }),
-        ipv6_only_price_usd_per_month: None,
+        ipv6_only_price_usd_per_month: Some(290.0),
         is_active: true,
         app_categories: &[],
     },
@@ -543,7 +558,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
             power: 6_000,
             ipv6_only_price_usd_per_month: None,
         }),
-        ipv6_only_price_usd_per_month: None,
+        ipv6_only_price_usd_per_month: Some(580.0),
         is_active: true,
         app_categories: &[],
     },
@@ -562,7 +577,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
             power: 7_000,
             ipv6_only_price_usd_per_month: None,
         }),
-        ipv6_only_price_usd_per_month: None,
+        ipv6_only_price_usd_per_month: Some(1_170.0),
         is_active: true,
         app_categories: &[],
     },
@@ -578,12 +593,13 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         power: 7_500,
         price_usd_per_month: 1_764.0,
         windows: Some(WindowsPlan {
-            price_usd_per_month: 2_244.0,
+            // The figure a recorded answer reports for `m_12xlarge_win_1_0`.
+            price_usd_per_month: 3_164.0,
             disk_size_in_gb: 1_280,
             power: 7_500,
             ipv6_only_price_usd_per_month: None,
         }),
-        ipv6_only_price_usd_per_month: None,
+        ipv6_only_price_usd_per_month: Some(1_760.0),
         is_active: true,
         app_categories: &[],
     },
@@ -597,12 +613,13 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         power: 8_000,
         price_usd_per_month: 2_344.0,
         windows: Some(WindowsPlan {
-            price_usd_per_month: 2_984.0,
+            // The figure a recorded answer reports for `m_16xlarge_win_1_0`.
+            price_usd_per_month: 4_204.0,
             disk_size_in_gb: 1_280,
             power: 8_000,
             ipv6_only_price_usd_per_month: None,
         }),
-        ipv6_only_price_usd_per_month: None,
+        ipv6_only_price_usd_per_month: Some(2_340.0),
         is_active: true,
         app_categories: &[],
     },

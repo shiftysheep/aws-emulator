@@ -830,10 +830,12 @@ fn reported_resources(
     resources
 }
 
-/// The built-in attributes the agent reports about the instance it runs on: the instance
-/// type, the Availability Zone, the AMI it booted and its processor architecture — each read
-/// off the instance's own Amazon EC2 record, so a placement constraint written over one is
-/// evaluated against what that service holds.
+/// The attributes a registration of `instance` reports: the built-in ones the agent reads off
+/// the machine it runs on — the instance type, the Availability Zone, the AMI it booted and its
+/// processor architecture, each read off the instance's own Amazon EC2 record, so a placement
+/// constraint written over one is evaluated against what that service holds — and the
+/// CAPABILITIES the agent publishes about itself beside them
+/// ([`super::agent_capability_attributes`]).
 fn reported_attributes(
     instance: &::service_com_amazonaws_ec2_amazonec2::state::InstanceRecord,
 ) -> Vec<Attribute> {
@@ -847,6 +849,9 @@ fn reported_attributes(
     if let Some(record) = ec2::instance_type_record(&instance.instance_type) {
         attributes.push(attribute(ATTRIBUTE_CPU_ARCHITECTURE, record.architecture));
     }
+    // What the agent says about ITSELF: the capability set it registers, which is what makes a
+    // revision requiring one of those capabilities placeable on this host.
+    attributes.extend(super::agent_capability_attributes());
     attributes
 }
 

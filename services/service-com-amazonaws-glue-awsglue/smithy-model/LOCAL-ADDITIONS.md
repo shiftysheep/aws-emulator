@@ -384,6 +384,41 @@ synchronization runs in; `tests/all/source_control_sync_instant_form.rs` pins th
 synchronization instant is issued in, over a table of the directions, the coordinates and the
 repository folders a synchronization runs with.
 
+## The record a read of a job's upgrade ANALYSIS answers with
+
+`GetJobUpgradeAnalysisResponse$createdOn`, `$lastModifiedOn`, `$currentVersion`, `$resultPath`,
+`$encryptionSettings`, `$logConfiguration`, `$runConfiguration`, `$validationConfigurations`
+(and the four structures the last four target)
+
+- **What AWS does**: a read of one assessment answers the WHOLE record — the instants the
+  analysis was created and last modified at, the release the job is RUNNING while the upgrade
+  the assessment proposes has not been carried out, where the assessment writes its results, and
+  the configuration blocks it runs under: its encryption, logging and run settings, and the data
+  quality check it validates the upgrade against (`DataQualityCheckType`). The snapshot declares
+  the shape with the identity, status, version and summary members alone.
+- **Where they are declared**: `src/ops/types/recorded_job_upgrade_analysis_shapes.rs`, which
+  holds the ONE `GetJobUpgradeAnalysisOutput` of this crate beside the four configuration
+  structures its members target; the generated
+  `src/ops/types/get_job_upgrade_analysis_types.rs` re-exports them (and the output's schema) in
+  place of the declaration the generator rendered there, so `use super::types::*` in the handler
+  resolves them exactly as before. The module is DECLARED from `src/ops/types_local/mod.rs`, for
+  the reason stated there.
+- **Where they are filled**: `crate::state::JobUpgradeAnalysis::to_upgrade_analysis_report`, the
+  one projection of an assessment, from the stored record alone — the instants it keeps
+  (`began_at` and `last_changed_at`, which every write to the record and every transition the
+  clock makes due advances), the release it reads off
+  `crate::state::JobUpgradeAnalysis::current_version` (the reading the definition's own current
+  release is made by, stated over the analysis so a retired one reports it too), the location the
+  definition stated for the service to write under
+  (`crate::state::stated_upgrade_analysis_result_path`, else the service's own for the account,
+  the Region and the analysis), and the check
+  `crate::state::DATA_QUALITY_CHECK_TYPE_NONE` names.
+
+`tests/all/job_upgrade_analysis_report_members.rs` pins every one of them on the wire, over a
+table of the statuses an assessment reaches, the releases a definition is switched onto the
+channel from and the two ways a definition states where its artefacts go, and across the delete
+of the definition the assessment observed.
+
 ## After a model refresh
 
 The hand-authored module's `mod` line is out of the generator's reach, so the crate keeps
@@ -396,7 +431,9 @@ there, and each has its own repair:
 - a shape DECLARED in a hand-authored module (`Table`, `Database`, `Catalog`, `Blueprint`,
   `JobRun`, `UpgradeAnalysisMetadata`, `Session`, `PrincipalPermissions`, `ErrorDetail` from
   `recorded_catalog_shapes`,
-  and `DataQualityEvaluationRunAdditionalRunOptions` from `recorded_data_quality_shapes`):
+  `DataQualityEvaluationRunAdditionalRunOptions` from `recorded_data_quality_shapes`,
+  and `GetJobUpgradeAnalysisOutput` with its four configuration structures from
+  `recorded_job_upgrade_analysis_shapes`):
   drop the rendered declaration and leave the re-export of the local one in its place, beside
   that type's `*_SCHEMA`;
 - a shape declared in `shared_types.rs` itself (`GlueTable`, `DataQualityGlueTable`,

@@ -9,9 +9,10 @@
 //! accepted and the resource it creates carries none, rather than one this service invented.
 //!
 //! The rows differ along what the rule generalises over: the resource family (agent
-//! runtime, gateway, policy engine, dataset), whether the request supplied the member or
-//! omitted it, and the kind of member (a scalar ARN, a structure, a list, and a map of
-//! structures keyed by a name the caller chose).
+//! runtime, gateway, gateway target, policy engine, dataset), whether the request supplied
+//! the member or omitted it, the kind of member (a scalar ARN, an enum inside a union
+//! variant, a structure, a list, and a map of structures keyed by a name the caller chose),
+//! and whether it was the create or an update that carried it.
 //!
 //! Two consequences of the same refresh are pinned beside it:
 //!
@@ -416,6 +417,248 @@ async fn poll_until_gateway_ready(router: &MultiServiceRouter, gateway_id: &str)
             "the gateway never reached READY, last answer {status} ({read})"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Read the target until it reports `READY` — the transition the clock owes a create or an
+/// update — or fail once the generous deadline passes.
+async fn poll_until_target_ready(router: &MultiServiceRouter, gateway_id: &str, target_id: &str) {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    let path = format!("/gateways/{gateway_id}/targets/{target_id}/");
+    loop {
+        let (status, read) = send(router, "GET", &path, None).await;
+        if status == 200 && read["status"] == json!("READY") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the target never reached READY, last answer {status} ({read})"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// A Lambda function ARN inside `LambdaFunctionArn`'s pattern
+/// (`smithy_query(query="shape",shape="McpLambdaTargetConfiguration")`).
+const TARGET_LAMBDA_ARN: &str = "arn:aws:lambda:us-east-1:000000000000:function:targettools";
+
+/// A tool the Lambda target declares in its own configuration, so its tools are read off
+/// that configuration and nothing is fetched from an endpoint.
+fn inline_tool() -> Value {
+    json!({
+        "name": "echo",
+        "description": "answer what it was handed",
+        "inputSchema": {"type": "object", "properties": {"ref": {"type": "string"}}},
+    })
+}
+
+/// A Lambda MCP target configuration, carrying `propagatedHeadersEncoding` only when the row
+/// names one (`Value::Null` names none).
+fn lambda_configuration(encoding: &Value) -> Value {
+    let mut lambda = json!({
+        "lambdaArn": TARGET_LAMBDA_ARN,
+        "toolSchema": {"inlinePayload": [inline_tool()]},
+    });
+    if !encoding.is_null() {
+        lambda["propagatedHeadersEncoding"] = encoding.clone();
+    }
+    json!({"mcp": {"lambda": lambda}})
+}
+
+/// Create a gateway that takes MCP targets and answer its `gatewayId`, settled to `READY`.
+async fn settled_target_gateway(router: &MultiServiceRouter, name: &str) -> String {
+    let (status, created) = send(
+        router,
+        "POST",
+        "/gateways/",
+        Some(&json!({
+            "name": name,
+            "roleArn": "arn:aws:iam::000000000000:role/GatewayRole",
+            "protocolType": "MCP",
+            "authorizerType": "AWS_IAM",
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "setup {name:?}: expected HTTP 202 from CreateGateway, got {status} ({created})"
+    );
+    let gateway_id = created["gatewayId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup {name:?}: the create reported no gatewayId"))
+        .to_string();
+    poll_until_gateway_ready(router, &gateway_id).await;
+    gateway_id
+}
+
+/// The `credentialProviderConfigurations` every target body carries: the gateway's own IAM
+/// role, which the member requires one of and every response reports.
+fn gateway_iam_role_providers() -> Value {
+    json!([{"credentialProviderType": "GATEWAY_IAM_ROLE"}])
+}
+
+/// RULE: the same round trip for the member this refresh added inside a target's
+/// configuration union — a Lambda MCP target reports the `propagatedHeadersEncoding` its
+/// create carried, each value the enum declares, and reports none when the create carried
+/// none, since the encoding a request names no value for is the gateway's own at invoke time
+/// and not a value this service stores
+/// (`smithy_query(query="shape",shape="PropagatedHeadersEncoding")`).
+#[tokio::test]
+async fn a_lambda_target_reports_the_propagated_headers_encoding_its_create_carried() {
+    let router = router();
+    let gateway_id = settled_target_gateway(&router, "encodinggw").await;
+
+    // (case, the encoding the create carries — `Value::Null` for a create that carries none,
+    //  which is also what the read must then report). Both values the enum declares are
+    //  rows, so neither is confused with the other or with the absent case.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "the encoding a strongly typed Lambda runtime needs",
+            json!("JSON_STRING"),
+        ),
+        (
+            "the encoding the gateway uses when nothing says otherwise",
+            json!("JSON_NESTED"),
+        ),
+        ("no encoding at all", Value::Null),
+    ];
+
+    for (index, (case, encoding)) in rows.into_iter().enumerate() {
+        let (status, created) = send(
+            &router,
+            "POST",
+            &format!("/gateways/{gateway_id}/targets/"),
+            Some(&json!({
+                "name": format!("encodingtarget{index}"),
+                "credentialProviderConfigurations": gateway_iam_role_providers(),
+                "targetConfiguration": lambda_configuration(&encoding),
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202 from CreateGatewayTarget, got {status} ({created})"
+        );
+        let target_id = created["targetId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the create reported no targetId"))
+            .to_string();
+
+        let (status, read) = send(
+            &router,
+            "GET",
+            &format!("/gateways/{gateway_id}/targets/{target_id}/"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from GetGatewayTarget, got {status} ({read})"
+        );
+
+        for (reporter, body) in [
+            ("CreateGatewayTarget", &created),
+            ("GetGatewayTarget", &read),
+        ] {
+            let lambda = &body["targetConfiguration"]["mcp"]["lambda"];
+            assert_eq!(
+                lambda["propagatedHeadersEncoding"], encoding,
+                "case {case:?}: {reporter} must report propagatedHeadersEncoding as \
+                 {encoding}, got {lambda}"
+            );
+            // The rest of the configuration is reported beside it, so a row cannot pass by
+            // reporting an encoding on a configuration it lost the rest of.
+            assert_eq!(
+                lambda["lambdaArn"],
+                json!(TARGET_LAMBDA_ARN),
+                "case {case:?}: {reporter} must report the function the target names, got \
+                 {lambda}"
+            );
+            assert_eq!(
+                lambda["toolSchema"]["inlinePayload"][0]["name"],
+                json!("echo"),
+                "case {case:?}: {reporter} must report the tools the target declares, got \
+                 {lambda}"
+            );
+        }
+    }
+}
+
+/// RULE: `UpdateGatewayTarget` carries the whole target configuration, so the encoding is
+/// APPLIED by it — a later read reports the value the update carried, and reports none once
+/// an update of the same Lambda configuration carries none.
+#[tokio::test]
+async fn an_update_applies_the_propagated_headers_encoding_it_carries() {
+    let router = router();
+    let gateway_id = settled_target_gateway(&router, "encodingupdgw").await;
+
+    let (status, created) = send(
+        &router,
+        "POST",
+        &format!("/gateways/{gateway_id}/targets/"),
+        Some(&json!({
+            "name": "encodingupdtarget",
+            "credentialProviderConfigurations": gateway_iam_role_providers(),
+            "targetConfiguration": lambda_configuration(&json!("JSON_NESTED")),
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "setup: expected HTTP 202 from CreateGatewayTarget, got {status} ({created})"
+    );
+    let target_id = created["targetId"]
+        .as_str()
+        .expect("the create reported a targetId")
+        .to_string();
+
+    // (case, the encoding the update carries, what every answer must then report)
+    let rows: Vec<(&str, Value)> = vec![
+        ("an update that names the other encoding", json!("JSON_STRING")),
+        ("an update of the same configuration naming none", Value::Null),
+    ];
+
+    for (case, encoding) in rows {
+        // A target change is served only once the clock-owed transition has come due, so the
+        // row LOOKS AGAIN until the target is READY rather than waiting a fixed time.
+        poll_until_target_ready(&router, &gateway_id, &target_id).await;
+        let (status, updated) = send(
+            &router,
+            "PUT",
+            &format!("/gateways/{gateway_id}/targets/{target_id}/"),
+            Some(&json!({
+                "name": "encodingupdtarget",
+                "credentialProviderConfigurations": gateway_iam_role_providers(),
+                "targetConfiguration": lambda_configuration(&encoding),
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202 from UpdateGatewayTarget, got {status} ({updated})"
+        );
+        let (status, read) = send(
+            &router,
+            "GET",
+            &format!("/gateways/{gateway_id}/targets/{target_id}/"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from GetGatewayTarget, got {status} ({read})"
+        );
+        for (reporter, body) in [
+            ("UpdateGatewayTarget", &updated),
+            ("GetGatewayTarget", &read),
+        ] {
+            let lambda = &body["targetConfiguration"]["mcp"]["lambda"];
+            assert_eq!(
+                lambda["propagatedHeadersEncoding"], encoding,
+                "case {case:?}: {reporter} must report propagatedHeadersEncoding as \
+                 {encoding}, got {lambda}"
+            );
+        }
     }
 }
 

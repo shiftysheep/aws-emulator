@@ -48,6 +48,11 @@ const ACCOUNT: &str = "000000000000";
 /// no variable part at all.
 const BUNDLE_NOT_FOUND: &str = "Configuration bundle not found";
 
+/// The sentence the same family states when the BUNDLE resolved and the BRANCH asked for
+/// did not: the miss is reported at the level that actually failed, and this sentence is
+/// fixed in its entirety too.
+const BRANCH_NOT_FOUND: &str = "Configuration bundle branch not found";
+
 /// What `DeleteConfigurationBundleResponse$status` reports for the deletion it
 /// accepted, out of `ConfigurationBundleStatus`'s values `ACTIVE | CREATING |
 /// CREATE_FAILED | UPDATING | UPDATE_FAILED | DELETING | DELETE_FAILED`
@@ -190,10 +195,15 @@ fn modelled_arn(bundle_id: &str) -> String {
     format!("arn:aws:bedrock-agentcore:{REGION}:{ACCOUNT}:configuration-bundle/{bundle_id}")
 }
 
-/// Assert `answer` is this family's whole not-found refusal, and that none of
-/// `echoed` reached it: the sentence has no variable part, so no identifier, branch
-/// or account can appear in it.
-fn assert_family_not_found(case: &str, answer: &Answer, echoed: &[&str]) {
+/// Assert `answer` is one of this family's whole not-found refusals — `sentence`, which is
+/// fixed text — and that none of `echoed` reached it: the sentence has no variable part, so
+/// no identifier, branch or account can appear in it.
+fn assert_family_not_found_sentence(
+    case: &str,
+    answer: &Answer,
+    sentence: &str,
+    echoed: &[&str],
+) {
     assert_eq!(
         (answer.status, answer.error_type.as_str()),
         (404, NOT_FOUND_SHAPE),
@@ -211,8 +221,8 @@ fn assert_family_not_found(case: &str, answer: &Answer, echoed: &[&str]) {
         answer.body
     );
     assert_eq!(
-        answer.message, BUNDLE_NOT_FOUND,
-        "case {case:?}: expected the family's sentence {BUNDLE_NOT_FOUND:?}, got {:?}",
+        answer.message, sentence,
+        "case {case:?}: expected the family's sentence {sentence:?}, got {:?}",
         answer.message
     );
     for value in echoed {
@@ -222,6 +232,12 @@ fn assert_family_not_found(case: &str, answer: &Answer, echoed: &[&str]) {
             answer.message
         );
     }
+}
+
+/// [`assert_family_not_found_sentence`] for the level this family reports a missing BUNDLE
+/// at.
+fn assert_family_not_found(case: &str, answer: &Answer, echoed: &[&str]) {
+    assert_family_not_found_sentence(case, answer, BUNDLE_NOT_FOUND, echoed);
 }
 
 /// One bundle to create, delete and look for afterwards.
@@ -491,9 +507,10 @@ async fn the_configuration_bundle_not_found_sentence_carries_no_variable_part() 
 
     for (what, branch) in branches {
         let read = get_bundle(&router, &stored_id, Some(&branch)).await;
-        assert_family_not_found(
+        assert_family_not_found_sentence(
             &format!("GetConfigurationBundle on a stored bundle, {what}"),
             &read,
+            BRANCH_NOT_FOUND,
             &[stored_id.as_str(), branch.as_str(), ACCOUNT],
         );
     }

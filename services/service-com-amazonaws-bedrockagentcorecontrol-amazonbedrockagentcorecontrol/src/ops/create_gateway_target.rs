@@ -316,6 +316,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // "The name must be unique within the gateway": a second target under a
+            // name this gateway already holds one under is the modelled conflict
+            // rather than a second target no read could tell from the first
+            // (`crate::state::gateway_target_name_conflict`). Judged on the gateway's
+            // own target set, so only a request carrying a FRESH token reaches it —
+            // one repeating the token that created the target is the replay answered
+            // above.
+            if gateway.targets.values().any(|target| target.name == name) {
+                return Err(CreateGatewayTargetErrorModeled::ConflictException(
+                    crate::state::gateway_target_name_conflict(&name),
+                )
+                .into());
+            }
             // The targets one gateway holds are bounded, so a caller looping on
             // create meets the modelled quota instead of this process's memory
             // limit.
@@ -414,6 +427,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if status != crate::state::STATUS_READY {
             return Err(CreateGatewayTargetErrorModeled::ValidationException(
                 crate::state::gateway_target_status_conflict(Self::NAME, status),
+            )
+            .into());
+        }
+        // The same uniqueness judgement under the guard that WRITES: another request
+        // may have taken the name while the guard was dropped for the resolutions
+        // above.
+        if gateway.targets.values().any(|target| target.name == name) {
+            return Err(CreateGatewayTargetErrorModeled::ConflictException(
+                crate::state::gateway_target_name_conflict(&name),
             )
             .into());
         }

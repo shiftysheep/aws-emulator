@@ -95,6 +95,25 @@ const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = &[
     crate::ops::types::UPDATE_WORKLOAD_INPUT_SCHEMA,
 ];
 
+/// The requirement a grouped clause nests for a constraint the ELEMENTS of `collection`
+/// broke: every requirement the element shape declares, each stated as that shape
+/// declares it — a `@pattern` with the anchors the model writes included, unlike the
+/// expression a clause about a scalar member quotes.
+///
+/// `None` for a member the input shapes declare no single element constraint set for,
+/// which leaves that violation the clause every other one gets.
+fn element_requirement_set(collection: &str) -> Option<String> {
+    let declared =
+        ::service_common::validation_message::element_constraint_set(INPUT_SCHEMAS, collection)?;
+    let requirements: Vec<String> = declared
+        .into_iter()
+        .map(::service_common::validation_message::requirement)
+        .collect();
+    Some(::service_common::validation_message::element_set_requirement(
+        &requirements,
+    ))
+}
+
 /// The `com-amazonaws-applicationinsights-ec2windowsbarleyservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -175,14 +194,26 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the error code stay the framework's, and `ValidationException` is also the
         // code this awsJson1_1 service already answers a constraint refusal with.
         //
+        // A clause about a SCALAR member quotes the expression the endpoint PUBLISHES
+        // for that member — the model's `@pattern` without the pair of anchors the model
+        // writes a whole-value expression inside — while the requirement set a grouped
+        // clause nests states each requirement as the ELEMENT SHAPE declares it, anchors
+        // and all. The two renderings are what this endpoint is recorded answering, and
+        // the CHECK itself always runs the model's pattern as written either way.
+        //
+        // A clause about the SUBMITTED VALUE states none of it: this endpoint names the
+        // member and the requirement it broke and never reads the value back to the
+        // caller, whatever the member and whatever it held — so every clause reads
+        // `Value at '<member>' failed to satisfy constraint: …`, exactly as a clause
+        // about a collection does.
+        //
         // An authentication refusal is a different failure with its own code and
         // status, and nothing about it is this service's to word.
-        ::service_common::validation_message::aws_validation_refusal_over_elements(
+        ::service_common::validation_message::aws_validation_refusal_over_elements_stating_withholding(
             refusal,
-            INPUT_SCHEMAS,
-            // This endpoint quotes a `@pattern` requirement as the MODEL declares it,
-            // anchors and all — the framework's own rendering of the expression.
-            str::to_string,
+            ::service_common::validation::unanchored,
+            |_| true,
+            element_requirement_set,
         )
     }
 

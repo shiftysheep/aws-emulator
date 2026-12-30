@@ -344,14 +344,20 @@ async fn a_durable_execution_name_is_scoped_to_the_tenant_that_started_it() {
         own.text()
     );
 
-    // The payload rule is unchanged for the tenant that owns the name: a repeat whose payload
-    // differs is refused rather than de-duplicated.
+    // A repeat of the owner's own name starts no duplicate whatever payload it carries: the
+    // name addresses the one execution already started, so the repeat is answered that
+    // execution — recorded behaviour, corpus `simparity-behavioral-aws-v1`, traces
+    // `lambda.invoke-with-a-paused-execution-name-returns-it-and-starts-none` and
+    // `lambda.invoke-with-paused-execution-name-returns-existing-execution`.
     let differing = invoke(&router, SHARED_NAME, Some(TENANT_ALPHA), "another-payload").await;
     assert_eq!(
-        (differing.status, differing.error_code().as_str()),
-        (CONFLICT_STATUS, ALREADY_STARTED),
-        "case \"the same tenant, a differing payload\": expected {CONFLICT_STATUS} \
-         {ALREADY_STARTED}, got {} {}",
+        (
+            differing.status,
+            differing.header("x-amz-durable-execution-arn")
+        ),
+        (200, Some(alpha_arn.clone())),
+        "case \"the same tenant, a differing payload\": expected the execution it already \
+         started, got {} {}",
         differing.status,
         differing.text()
     );

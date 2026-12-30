@@ -27,6 +27,16 @@
 //! a session's handle is not authorizing it, so the confirmation proves an authorization that
 //! already happened instead of manufacturing one.
 //!
+//! That authorization also issues the session's COMPLETION CODE
+//! ([`mint_resource_token_completion_code`]) for a flow that named an address to return to: the
+//! code is appended to the redirect that address receives
+//! ([`super::resource_token_auth_completion_redirect`]) and is published nowhere else, so
+//! confirming such a session takes the code the redirect carried as well as the session's own
+//! handle. A flow that named no return address has no redirect for a code to travel on, so none
+//! is issued and none is asked for — which is why the member carrying it is optional on the
+//! call. Either way the code a request presents has to be the one the session was issued, and a
+//! code is issued for exactly one session, so it completes that session and no other.
+//!
 //! The registry is bounded by the window of each session and by
 //! [`MAX_RESOURCE_TOKEN_AUTH_SESSIONS`], both materialised on the WRITE path, so the sessions
 //! a caller can open cannot grow the process heap without end.
@@ -65,10 +75,20 @@ pub const RESOURCE_TOKEN_AUTH_SESSION_TTL: Duration = Duration::from_secs(600);
 /// opened are the ones that stay confirmable.
 pub const MAX_RESOURCE_TOKEN_AUTH_SESSIONS: usize = 10_000;
 
+/// How many bytes of the system's randomness one completion code carries.
+///
+/// The code is a SECRET for its session — anything holding it can complete that session — so it
+/// is drawn from the operating system's generator rather than composed out of values a caller
+/// already holds, and 32 bytes is far past what a caller could search. Rendered unpadded
+/// base64url it is 43 characters, inside `CompletionCode`'s `@length(..128)`, and that
+/// alphabet is exactly the `^[A-Za-z0-9_-]+$` the shape publishes (source: smithy_query
+/// query="operation" operation="CompleteResourceTokenAuth").
+const COMPLETION_CODE_BYTES: usize = 32;
+
 /// One user authorization session this plane handed out: what the authorization was started
-/// for, the user it was started for, the window it is confirmable in, and whether it has been
-/// confirmed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// for, the user it was started for, the window it is confirmable in, the completion code its
+/// authorization issued, and whether it has been confirmed.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ResourceTokenAuthSession {
     /// The `workloadName` of the workload identity the flow was initiated from.
     pub workload_name: String,
@@ -78,6 +98,10 @@ pub struct ResourceTokenAuthSession {
     /// the subject of the user token it presented. A `userIdentifier` resolving to any other
     /// user does not complete this session.
     pub user_id: String,
+    /// The address the flow asked to be RETURNED to once its user has authorized it, and `None`
+    /// for a flow that named none. It is the redirect the session's completion code travels on,
+    /// so it is also what decides whether one is issued at all.
+    pub resource_oauth2_return_url: Option<String>,
     /// When the session was handed out.
     pub issued_at: SystemTime,
     /// When the session stops being confirmable.
@@ -86,12 +110,43 @@ pub struct ResourceTokenAuthSession {
     /// while nobody has — which is what makes the session merely pending, and so not
     /// confirmable.
     pub authorized_at: Option<SystemTime>,
+    /// The single-use code this session's authorization issued, and `None` while nobody has
+    /// authorized it and for a session whose flow named no address to return to.
+    ///
+    /// A SECRET of this session: it is published on the redirect alone, and confirming the
+    /// session takes it back unchanged.
+    pub completion_code: Option<String>,
     /// When the user authorization was confirmed, and `None` while the session has not been
     /// confirmed.
     pub confirmed_at: Option<SystemTime>,
     /// The engine-wide sequence the record was written with, which orders the records the
     /// ceiling evicts.
     pub seq: u64,
+}
+
+/// Reports every field of the session but the completion code, which is reported only as held
+/// or not: the code is the one value of a session anything holding it can complete the session
+/// with, so a derived rendering would put it into whatever formatted the record, a log line
+/// included.
+impl ::std::fmt::Debug for ResourceTokenAuthSession {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("ResourceTokenAuthSession")
+            .field("workload_name", &self.workload_name)
+            .field(
+                "resource_credential_provider_name",
+                &self.resource_credential_provider_name,
+            )
+            .field("user_id", &self.user_id)
+            .field("resource_oauth2_return_url", &self.resource_oauth2_return_url)
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("authorized_at", &self.authorized_at)
+            .field("completion_code_issued", &self.completion_code.is_some())
+            .field("confirmed_at", &self.confirmed_at)
+            .field("seq", &self.seq)
+            .finish()
+    }
 }
 
 /// Every user authorization session this plane handed out and has not pruned, keyed by the
@@ -163,6 +218,12 @@ impl ResourceTokenAuthSessions {
     /// twice. `None` for a URI no live session of this plane stands behind, which the surface
     /// the user took the decision at answers without naming any session at all.
     ///
+    /// The authorization is also what ISSUES the session's completion code, for a session whose
+    /// flow named an address to return to: the code travels on that redirect and nowhere else,
+    /// so a flow that named no address is issued none. It is issued ONCE, with the first
+    /// authorization, so a user who opens the decision again is sent back the same code rather
+    /// than a second one — and a code belongs to the one session it was issued for.
+    ///
     /// A WRITE, and the only one that makes a session confirmable: it is taken where the USER
     /// decides, never on the call that asks whether they did.
     ///
@@ -175,33 +236,45 @@ impl ResourceTokenAuthSessions {
         self.prune(now);
         let held = self.sessions.get_mut(session_uri)?;
         held.authorized_at = Some(held.authorized_at.unwrap_or(now));
+        if held.completion_code.is_none() && held.resource_oauth2_return_url.is_some() {
+            held.completion_code = mint_resource_token_completion_code();
+        }
         Some(held.clone())
     }
 
     /// Confirm the user authorization of the session `session_uri` names, on behalf of
     /// `user_id`.
     ///
+    /// `completion_code` is the code the request PRESENTED, which has to be the one this
+    /// session's authorization issued: the same value for a session that was issued one, and
+    /// none at all for a session that was issued none.
+    ///
     /// `Some` is the session as it stands after the confirmation — confirming the session is
     /// what the operation DOES, so the instant is written, and a session confirmed a second
     /// time keeps the instant of the first. `None` is the gate refusing the call: a URI this
     /// plane never handed out, a session whose window the clock has closed, one handed out for
-    /// another user, and one whose user has NOT authorized it ([`Self::user_authorized`]),
-    /// which a handler answers with [`INVALID_OR_EXPIRED_SESSION_MESSAGE`].
+    /// another user, one whose user has NOT authorized it ([`Self::user_authorized`]), and one
+    /// asked for with a completion code that is not the one it issued — which a handler answers
+    /// with [`INVALID_OR_EXPIRED_SESSION_MESSAGE`].
     ///
-    /// The user's authorization is checked before anything is written, so a confirmation of a
-    /// pending session leaves it exactly as pending as it was: the caller's holding the handle
-    /// is not the user's consent.
+    /// Everything is checked before anything is written, so a confirmation of a pending session,
+    /// or one carrying a code that session never issued, leaves it exactly as pending as it was:
+    /// the caller's holding the handle is not the user's consent.
     ///
     /// Prunes first, for the reason [`Self::record`] does.
     pub fn confirm(
         &mut self,
         session_uri: &str,
         user_id: &str,
+        completion_code: Option<&str>,
         now: SystemTime,
     ) -> Option<ResourceTokenAuthSession> {
         self.prune(now);
         let held = self.sessions.get_mut(session_uri)?;
-        if held.user_id != user_id || held.authorized_at.is_none() {
+        if held.user_id != user_id
+            || held.authorized_at.is_none()
+            || !is_the_issued_completion_code(held.completion_code.as_deref(), completion_code)
+        {
             return None;
         }
         held.confirmed_at = Some(held.confirmed_at.unwrap_or(now));
@@ -225,6 +298,43 @@ impl ResourceTokenAuthSessions {
     fn prune(&mut self, now: SystemTime) {
         self.sessions.retain(|_, held| now < held.expires_at);
     }
+}
+
+/// Whether the completion code `presented` by a request is the one `issued` for the session:
+/// the same value for a session that was issued one, and none at all for a session that was
+/// issued none. A code for a session that has none, a session whose code was not presented, and
+/// any other value are each no.
+///
+/// The two codes are compared in CONSTANT time, because a comparison that stops at the first
+/// byte that differs tells a caller how much of a secret it guessed right.
+fn is_the_issued_completion_code(issued: Option<&str>, presented: Option<&str>) -> bool {
+    match (issued, presented) {
+        (None, None) => true,
+        (Some(issued), Some(presented)) => ::aws_lc_rs::constant_time::verify_slices_are_equal(
+            issued.as_bytes(),
+            presented.as_bytes(),
+        )
+        .is_ok(),
+        _ => false,
+    }
+}
+
+/// Mint the single-use completion code of one user authorization session: bytes drawn from the
+/// system's own generator, rendered as the unpadded base64url this tree renders an opaque value
+/// in ([`::service_common::jwt::encode_base64url`]) — an alphabet that is exactly
+/// `CompletionCode`'s `^[A-Za-z0-9_-]+$`, at a length inside its `@length(..128)`.
+///
+/// Nothing of the session is readable off it: a code derived from the session's handle, its
+/// instant or the sequence would be one anybody holding those could compute, and holding the
+/// code is what lets a caller complete the session.
+///
+/// `None` when the system generator could not be drawn from, in which case no code is issued —
+/// a session is never given a value nothing random stands behind.
+#[must_use]
+pub fn mint_resource_token_completion_code() -> Option<String> {
+    let mut bytes = [0u8; COMPLETION_CODE_BYTES];
+    ::aws_lc_rs::rand::fill(&mut bytes).ok()?;
+    Some(::service_common::jwt::encode_base64url(&bytes))
 }
 
 /// Mint the `sessionUri` a user authorization session is handed out under: the prefix
@@ -272,15 +382,29 @@ mod tests {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
     }
 
-    /// A pending session for `user`, valid from `issued_at` for [`RESOURCE_TOKEN_AUTH_SESSION_TTL`].
+    /// A pending session for `user`, valid from `issued_at` for [`RESOURCE_TOKEN_AUTH_SESSION_TTL`],
+    /// whose flow named no address to return to — so its authorization issues no completion code.
     fn pending(user: &str, issued_at: SystemTime, seq: u64) -> ResourceTokenAuthSession {
+        returning_to(None, user, issued_at, seq)
+    }
+
+    /// [`pending`] for a session whose flow named `return_url` as the address to return to,
+    /// which is the redirect its completion code travels on.
+    fn returning_to(
+        return_url: Option<&str>,
+        user: &str,
+        issued_at: SystemTime,
+        seq: u64,
+    ) -> ResourceTokenAuthSession {
         ResourceTokenAuthSession {
             workload_name: "demo.agent".to_string(),
             resource_credential_provider_name: "partner-api".to_string(),
             user_id: user.to_string(),
+            resource_oauth2_return_url: return_url.map(str::to_string),
             issued_at,
             expires_at: issued_at + RESOURCE_TOKEN_AUTH_SESSION_TTL,
             authorized_at: None,
+            completion_code: None,
             confirmed_at: None,
             seq,
         }
@@ -331,7 +455,7 @@ mod tests {
             issued_at,
         );
 
-        let confirmed = registry.confirm(&live, "user-1", now);
+        let confirmed = registry.confirm(&live, "user-1", None, now);
         assert!(
             confirmed.is_some_and(|session| session.confirmed_at == Some(now)
                 && session.user_id == "user-1"),
@@ -366,7 +490,7 @@ mod tests {
         ];
 
         for (case, session_uri, user) in cases {
-            let read = registry.confirm(&session_uri, user, now);
+            let read = registry.confirm(&session_uri, user, None, now);
             assert!(
                 read.is_none(),
                 "case {case:?}: expected no session to confirm, got {read:?}"
@@ -384,14 +508,14 @@ mod tests {
         // And it becomes confirmable once — and only once — the user authorizes it.
         registry.user_authorized(&unconsented, now);
         assert!(
-            registry.confirm(&unconsented, "user-1", now).is_some(),
+            registry.confirm(&unconsented, "user-1", None, now).is_some(),
             "case \"authorized by its user\": expected the session to confirm"
         );
 
         // The clock alone ends a session: the live one stops confirming once `now` passes the
         // instant it was handed out until, with no call made in between.
         let past = issued_at + RESOURCE_TOKEN_AUTH_SESSION_TTL;
-        let read = registry.confirm(&live, "user-1", past);
+        let read = registry.confirm(&live, "user-1", None, past);
         assert!(
             read.is_none(),
             "case \"past its own window\": expected no session to confirm, got {read:?}"
@@ -466,9 +590,9 @@ mod tests {
             "case \"read twice\": expected reading a session to confirm nothing"
         );
 
-        let first = registry.confirm(&uri, "user-1", now);
+        let first = registry.confirm(&uri, "user-1", None, now);
         let later = now + Duration::from_secs(30);
-        let second = registry.confirm(&uri, "user-1", later);
+        let second = registry.confirm(&uri, "user-1", None, later);
         assert_eq!(
             first.map(|session| session.confirmed_at),
             Some(Some(now)),
@@ -484,6 +608,150 @@ mod tests {
             held.and_then(|session| session.confirmed_at),
             Some(now),
             "case \"read after the confirmation\": expected the recorded confirmation"
+        );
+    }
+
+    /// RULE: a session whose flow named an address to return to is issued one completion code
+    /// when its user authorizes it, and confirming that session takes exactly that code; a
+    /// session whose flow named no address is issued none and is confirmed with none.
+    ///
+    /// The rows span what a request can present against what the session was issued: the code
+    /// itself, no code at all, another session's code, and three values that are nearly the
+    /// code — one character changed, the code cut short, and the code with one appended.
+    #[test]
+    fn a_session_confirms_only_with_the_completion_code_its_authorization_issued() {
+        let now = now();
+        let issued_at = now - Duration::from_secs(30);
+        let return_url = "https://app.example/return";
+        let mut registry = ResourceTokenAuthSessions::default();
+        let with_redirect = mint_resource_token_session_uri(issued_at, 1);
+        registry.record(
+            with_redirect.clone(),
+            returning_to(Some(return_url), "user-1", issued_at, 1),
+            issued_at,
+        );
+        let beside_it = mint_resource_token_session_uri(issued_at, 2);
+        registry.record(
+            beside_it.clone(),
+            returning_to(Some(return_url), "user-1", issued_at, 2),
+            issued_at,
+        );
+        let no_redirect = mint_resource_token_session_uri(issued_at, 3);
+        registry.record(
+            no_redirect.clone(),
+            pending("user-1", issued_at, 3),
+            issued_at,
+        );
+
+        // Nobody has authorized anything yet, so no code has been issued at all.
+        assert!(
+            registry
+                .issued(&with_redirect, now)
+                .is_some_and(|held| held.completion_code.is_none()),
+            "case \"handed out\": expected a session whose authorization has issued no code"
+        );
+
+        let code = registry
+            .user_authorized(&with_redirect, now)
+            .and_then(|session| session.completion_code)
+            .expect("the authorization of a session with a redirect issues a code");
+        let other = registry
+            .user_authorized(&beside_it, now)
+            .and_then(|session| session.completion_code)
+            .expect("each session with a redirect is issued its own code");
+        assert_ne!(
+            code, other,
+            "case \"two sessions\": expected each session its own code"
+        );
+        assert_eq!(
+            registry
+                .user_authorized(&with_redirect, now + Duration::from_secs(5))
+                .and_then(|session| session.completion_code),
+            Some(code.clone()),
+            "case \"authorized again\": expected the code of the first authorization to stand"
+        );
+        assert_eq!(
+            registry
+                .user_authorized(&no_redirect, now)
+                .and_then(|session| session.completion_code),
+            None,
+            "case \"a flow that named no address to return to\": expected no code to be issued"
+        );
+
+        let changed = {
+            let mut rest = code.clone();
+            let last = rest.pop().unwrap_or('a');
+            format!("{rest}{}", if last == 'a' { 'b' } else { 'a' })
+        };
+        let cut_short = code[..code.len() - 1].to_string();
+        let cases: Vec<(&str, Option<String>, bool)> = vec![
+            ("the code its authorization issued", Some(code.clone()), true),
+            ("no code at all", None, false),
+            ("the code issued for another session", Some(other), false),
+            ("one character of the code changed", Some(changed), false),
+            ("the code cut short", Some(cut_short), false),
+            ("the code with a character appended", Some(format!("{code}a")), false),
+            ("an empty code", Some(String::new()), false),
+        ];
+
+        for (case, presented, confirmable) in cases {
+            let read = registry.confirm(&with_redirect, "user-1", presented.as_deref(), now);
+            assert_eq!(
+                read.is_some(),
+                confirmable,
+                "case {case:?}: expected confirmable == {confirmable}, got {read:?}"
+            );
+        }
+        // Every refusal above wrote nothing: the one confirmation that stands is the one the
+        // session's own code took, at the instant it was taken.
+        assert_eq!(
+            registry
+                .issued(&with_redirect, now)
+                .and_then(|held| held.confirmed_at),
+            Some(now),
+            "case \"after the rows\": expected only the confirmation the issued code took"
+        );
+        // And the session that was issued no code is confirmed with none, while a code it was
+        // never issued confirms nothing.
+        assert!(
+            registry
+                .confirm(&no_redirect, "user-1", Some(&code), now)
+                .is_none(),
+            "case \"a code for a session issued none\": expected nothing to confirm"
+        );
+        assert!(
+            registry.confirm(&no_redirect, "user-1", None, now).is_some(),
+            "case \"a session issued no code\": expected it to confirm with none"
+        );
+    }
+
+    /// RULE: a minted completion code is inside the shape the model fixes for one, and two
+    /// mints are two codes.
+    #[test]
+    fn a_minted_completion_code_is_inside_the_modelled_shape() {
+        // The pattern and length `CompletionCode` publishes (source: smithy_query
+        // query="operation" operation="CompleteResourceTokenAuth"), run against the minted
+        // value rather than restated by hand.
+        let modelled = ::regex::Regex::new("^[A-Za-z0-9_-]+$")
+            .expect("the modelled pattern compiles");
+        let mut minted = Vec::new();
+        for case in ["the first mint", "the second", "the third", "the fourth"] {
+            let code = mint_resource_token_completion_code()
+                .expect("the system generator mints a completion code");
+            assert!(
+                modelled.is_match(&code) && code.len() <= 128,
+                "case {case:?}: expected a code inside the modelled shape, got {} characters",
+                code.len()
+            );
+            minted.push(code);
+        }
+        let distinct: ::std::collections::BTreeSet<&String> = minted.iter().collect();
+        assert_eq!(
+            distinct.len(),
+            minted.len(),
+            "expected one code per mint, got {} distinct of {}",
+            distinct.len(),
+            minted.len()
         );
     }
 

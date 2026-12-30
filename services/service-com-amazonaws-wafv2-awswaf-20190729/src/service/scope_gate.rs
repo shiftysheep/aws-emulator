@@ -142,6 +142,11 @@ impl<Inner: Operation + ErasedOperation> ErasedOperation for ScopeGate<Inner> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
+            // A blob member's base64 text is read the way WAF reads it, by every judgement
+            // below and by the operation behind them alike
+            // ([`crate::service::blob_text`]).
+            let canonical = crate::service::blob_text::with_blob_text_canonical(req);
+            let req = canonical.as_ref().unwrap_or(req);
             if let Some(response) = self.refusal(svc, req, ctx) {
                 return response;
             }

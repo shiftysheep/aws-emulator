@@ -316,14 +316,27 @@ pub fn error_message(body: &Value) -> String {
 
 /// The refusal BODY the business-metadata catalog behind this API's front end writes for
 /// `sentence`: the JSON document `{"Message":"<sentence>"}`, which is what the modelled
-/// `Message` of a refusal of a glossary, a glossary term, a metadata form type, an asset or an
-/// asset type carries ([`error_message`] reads that member). The sentence itself is reported
-/// beside it, in the lowercase member an SDK reads an error's text from
-/// ([`constraint_message`]).
+/// `Message` of most of that surface's operations carries ([`catalog_refusal_message`] holds
+/// that per-operation reading, [`error_message`] reads that member) for every refusal of a
+/// glossary, a glossary term, a metadata form type, an asset or an asset type.
 ///
 /// One copy, shared: every suite that reads one of those refusals expects the same form.
 pub fn catalog_refusal_document(sentence: &str) -> String {
     serde_json::json!({ "Message": sentence }).to_string()
+}
+
+/// What the front end carries out in the lowercase `message` member for a refusal of that
+/// catalog ([`constraint_message`] reads that member): the SENTENCE that refusal states, and
+/// the catalog's document stating nothing, `{}`, for a refusal whose class is the whole
+/// statement and which states no sentence at all.
+///
+/// One copy, shared: every suite that reads what a client is told about one of those refusals
+/// expects the same form.
+pub fn carried_catalog_answer(sentence: Option<&str>) -> String {
+    match sentence {
+        Some(sentence) => sentence.to_string(),
+        None => serde_json::json!({}).to_string(),
+    }
 }
 
 /// The operations of the business-metadata surface whose refusal carries its SENTENCE in the
@@ -380,16 +393,18 @@ pub fn qualified_asset_type_id(name: &str) -> String {
     format!("glue_{ACCOUNT_ID}::{name}")
 }
 
-/// Whether a refusal body states NOTHING about the request: it carries no modelled `Message`
-/// member at all, so the error CLASS is the whole refusal — and the business-metadata front
-/// end reports no sentence for such a body either, because there is none to report
-/// (`crate::metadata_front_door_refusal_documents` pins that rule; [`constraint_message`] and
-/// [`error_message`] read the two members a wording can arrive in).
+/// Whether a refusal body states NOTHING about the request in the member the model declares
+/// for it: it carries no modelled `Message` at all, so the error CLASS is the whole refusal
+/// — and what the business-metadata front end then carries out for it is the document stating
+/// nothing ([`carried_catalog_answer`] with no sentence;
+/// `crate::metadata_front_door_refusal_documents` pins that rule, and [`constraint_message`]
+/// and [`error_message`] read the two members a wording can arrive in).
 ///
 /// One copy, shared: the attachment delete answers a name the asset holds nothing under that
 /// way, and a suite that drives that refusal asserts the same thing.
 pub fn states_no_message(body: &Value) -> bool {
-    body.get("Message").is_none() && body.get("message").is_none()
+    body.get("Message").is_none()
+        && body.get("message").and_then(Value::as_str) == Some(carried_catalog_answer(None).as_str())
 }
 
 /// The `Message` the metadata-form surface refuses a write whose form type this account has

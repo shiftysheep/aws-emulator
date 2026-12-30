@@ -197,7 +197,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that names no DB instance is reported as that whatever the rest of the request
         // carries ([`documented_parameter_refusal`]). Nothing caller-sized reaches the
         // store unchecked either way, and a request this refusal answers mints no secret.
-        let parameter_refusal = documented_parameter_refusal(&input);
+        let parameter_refusal =
+            documented_parameter_refusal(&input, crate::state::tag_key_origin(ctx));
         let tags = input.tags.unwrap_or_default();
 
         // No store means this service was mounted on an engine it has no state in, so it
@@ -428,6 +429,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// its member accepts, or members that cannot hold together.
 fn documented_parameter_refusal(
     input: &CreateTenantDatabaseInput,
+    tag_origin: crate::state::TagKeyOrigin,
 ) -> Result<(), CreateTenantDatabaseError> {
     crate::state::check_identifier("TenantDBName", &input.tenant_db_name, 63)
         .map_err(CreateTenantDatabaseError::invalid_parameter_value)?;
@@ -450,7 +452,7 @@ fn documented_parameter_refusal(
                 .map_err(CreateTenantDatabaseError::invalid_parameter_value)?;
         }
     }
-    crate::state::check_tags(input.tags.as_deref().unwrap_or_default())
+    crate::state::check_created_tags(input.tags.as_deref().unwrap_or_default(), tag_origin)
         .map_err(CreateTenantDatabaseError::invalid_parameter_value)?;
     // `MasterUserPassword` "can't be specified when ManageMasterUserPassword is enabled",
     // and `MasterUserSecretKmsKeyId` is valid only where that management is on.

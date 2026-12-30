@@ -333,11 +333,26 @@ fn size_rank(instance_type: &str) -> usize {
 /// Shared with the sibling suites that read an entry's roles back.
 pub(crate) const COORDINATOR_CEILING_SIZE: &str = "12xlarge";
 
+/// The families the recorded listings carry the dedicated-coordinator role on ABOVE
+/// [`COORDINATOR_CEILING_SIZE`]: the ceiling is published per family, so a family whose
+/// recorded entry carries the role on a larger size publishes it there.
+///
+/// Source of the row: the recorded listing of a current release carries the role on the
+/// `16xlarge` size of the memory-optimized Graviton3 family while carrying the two other
+/// hot-tier roles alone on the `16xlarge` size of the compute-optimized Intel family of the
+/// same fleet.
+pub(crate) const UNCAPPED_COORDINATOR_FAMILIES: [&str; 1] = ["r7g"];
+
 /// Whether the catalog publishes the dedicated-coordinator role on `instance_type`'s SIZE
-/// — a size at or below [`COORDINATOR_CEILING_SIZE`] among the published sizes.
+/// — a size at or below [`COORDINATOR_CEILING_SIZE`] among the published sizes, or any size
+/// of a family whose own published ceiling is wider
+/// ([`UNCAPPED_COORDINATOR_FAMILIES`]).
 ///
 /// Shared with the sibling suites that read an entry's roles back.
 pub(crate) fn coordinator_size(instance_type: &str) -> bool {
+    if UNCAPPED_COORDINATOR_FAMILIES.contains(&family(instance_type)) {
+        return true;
+    }
     let ceiling = SIZES_SMALLEST_FIRST
         .iter()
         .position(|candidate| *candidate == COORDINATOR_CEILING_SIZE)

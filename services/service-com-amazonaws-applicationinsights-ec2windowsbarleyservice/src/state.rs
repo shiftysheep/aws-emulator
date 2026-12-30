@@ -214,6 +214,13 @@ pub const COMPONENT_RESOURCE_QUOTA: usize = 1_000;
 /// hex string would decode to some key and silently resume paging there.
 const TOKEN_MARKER: &str = "applicationinsights:v1:";
 
+/// What every ARN begins with, which is what tells a component NAMED BY ITS
+/// RESOURCE'S ARN from one named by hand: `ComponentName` admits either form
+/// (`@pattern ^(?:^[\d\w\-_\.+]*$)|(?:^arn:aws(-\w+)*:…)$`,
+/// `smithy_query(query="shape",shape="ApplicationComponent")`), and the two are
+/// disjoint — a hand-given name carries no colon.
+const ARN_PREFIX: &str = "arn:";
+
 /// One application, keyed in [`ComAmazonawsApplicationinsightsEc2windowsbarleyserviceState::applications`]
 /// by its `ResourceGroupName`.
 #[derive(Debug, Clone)]
@@ -381,9 +388,59 @@ pub struct Component {
 }
 
 impl Component {
+    /// The single resource this component STANDS FOR, when it stands for one: the
+    /// resource whose own ARN names the component (what a component Application
+    /// Insights DISCOVERED from the application's resource group is named by), or
+    /// the one resource a component that groups exactly one resource holds.
+    ///
+    /// `None` for a component that groups SEVERAL resources, which stands for no
+    /// single resource of the account — those are what [`Self::grouped_resources`]
+    /// reports instead.
+    ///
+    /// Only a DISCOVERED component is read from its NAME: `ComponentName` admits the
+    /// ARN form for a hand-named component too, and a custom component named by an
+    /// ARN still groups whatever resources its create supplied, so the name alone
+    /// cannot decide what such a component is made up of.
+    pub fn standalone_resource(&self) -> Option<&str> {
+        if self.origin == ComponentOrigin::Discovered
+            && self.component_name.starts_with(ARN_PREFIX)
+        {
+            return Some(self.component_name.as_str());
+        }
+        match self.resource_list.as_slice() {
+            [only] => Some(only.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The resources this component is MADE UP OF, as a report of the component
+    /// itself carries them: the resources it groups when it groups more than one,
+    /// and NO resource for a component that stands for a single one — that
+    /// resource is the component ([`Self::standalone_resource`]), not something it
+    /// is made up of.
+    pub fn grouped_resources(&self) -> Vec<String> {
+        match self.standalone_resource() {
+            Some(_) => Vec::new(),
+            None => self.resource_list.clone(),
+        }
+    }
+
+    /// The workloads DETECTED in this component, keyed by workload name.
+    ///
+    /// Nothing in this emulator's state attaches a workload to a component yet —
+    /// the workload surface (`AddWorkload` and the operations beside it) is a later
+    /// slice and still answers 501 — so a component carries none rather than an
+    /// invented one. Both the detected-workload report and the served flag saying
+    /// whether the component carries MORE THAN ONE workload are read off this one
+    /// answer, so they can never disagree.
+    pub fn detected_workloads(&self) -> BTreeMap<String, BTreeMap<String, String>> {
+        BTreeMap::new()
+    }
+
     /// The `ApplicationComponent` every operation that reports this component
     /// returns, built only from what is stored.
     pub fn describe(&self) -> ApplicationComponent {
+        let detected = self.detected_workloads();
         ApplicationComponent {
             component_name: Some(self.component_name.clone()),
             component_remarks: self.component_remarks.clone(),
@@ -391,7 +448,17 @@ impl Component {
             os_type: self.os_type.clone(),
             tier: Some(self.tier.clone()),
             monitor: Some(self.monitor),
-            detected_workload: None,
+            multi_workload: Some(detected.len() > 1),
+            resource_arn: self.standalone_resource().map(str::to_string),
+            resource_list: Some(self.grouped_resources()),
+            detected_workload: (!detected.is_empty()).then(|| {
+                detected
+                    .into_iter()
+                    .map(|(workload, attributes)| {
+                        (workload, attributes.into_iter().collect())
+                    })
+                    .collect()
+            }),
         }
     }
 
@@ -692,4 +759,119 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsApplicationinsightsEc2windowsbarleyserviceState>)
+}
+
+#[cfg(test)]
+mod tests {
+    //! The record -> shape mapping, on records built here. The WIRE behaviour it adds
+    //! up to — what each operation that reports a component answers over this
+    //! service's own protocol — is `tests/all/application_lifecycle.rs`.
+
+    use super::*;
+
+    /// One instance ARN, numbered so a record can hold several distinct resources.
+    fn instance(number: usize) -> String {
+        format!("arn:aws:ec2:us-east-1:000000000000:instance/i-{number:017x}")
+    }
+
+    /// RULE: a reported component states the resource it STANDS FOR in `ResourceARN`
+    /// — the resource whose own ARN names it, or the one resource it groups — and the
+    /// resources it is MADE UP OF in `ResourceList`, which carries nothing for a
+    /// component that stands for a single resource.
+    ///
+    /// The rows differ along both halves of what the rule generalises over: how the
+    /// component is NAMED (by its resource's ARN, as one discovered from the
+    /// application's resource group is, or by hand) and how many resources it holds
+    /// (one, several).
+    #[test]
+    fn a_reported_component_states_the_resource_it_stands_for() {
+        // (case, the stored record, the expected ResourceARN, the expected ResourceList)
+        let rows: Vec<(&str, Component, Option<String>, Vec<String>)> = vec![
+            (
+                "a discovered component, named by its own resource",
+                discovered_component(
+                    &instance(1),
+                    Some(RESOURCE_TYPE_EC2_INSTANCE),
+                    vec![instance(1)],
+                ),
+                Some(instance(1)),
+                Vec::new(),
+            ),
+            (
+                "a discovered component covering the storage its instance runs on",
+                discovered_component(
+                    &instance(2),
+                    Some(RESOURCE_TYPE_EC2_INSTANCE),
+                    vec![instance(2), "arn:aws:ec2:us-east-1:000000000000:volume/vol-1".to_string()],
+                ),
+                Some(instance(2)),
+                Vec::new(),
+            ),
+            (
+                "a custom component grouping one instance",
+                custom_component("single-tier", vec![instance(3)]),
+                Some(instance(3)),
+                Vec::new(),
+            ),
+            (
+                "a custom component grouping three instances",
+                custom_component("wide-tier", vec![instance(4), instance(5), instance(6)]),
+                None,
+                vec![instance(4), instance(5), instance(6)],
+            ),
+            (
+                // `ComponentName` admits the ARN form for a hand-named component too, so
+                // the NAME cannot decide what a CUSTOM component is made up of: it still
+                // reports the resources its create grouped.
+                "a custom component named by an ARN, grouping two instances",
+                custom_component(&instance(7), vec![instance(8), instance(9)]),
+                None,
+                vec![instance(8), instance(9)],
+            ),
+        ];
+
+        for (case, component, resource_arn, resource_list) in rows {
+            let reported = component.describe();
+            assert_eq!(
+                reported.resource_arn, resource_arn,
+                "case {case:?}: expected ResourceARN {resource_arn:?}, got {:?}",
+                reported.resource_arn
+            );
+            assert_eq!(
+                reported.resource_list,
+                Some(resource_list.clone()),
+                "case {case:?}: expected ResourceList {resource_list:?}, got {:?}",
+                reported.resource_list
+            );
+            assert_eq!(
+                reported.multi_workload,
+                Some(false),
+                "case {case:?}: a component with no workload attached is not a \
+                 multi-workload one, got {:?}",
+                reported.multi_workload
+            );
+            assert_eq!(
+                reported.component_name,
+                Some(component.component_name.clone()),
+                "case {case:?}: expected the stored name, got {:?}",
+                reported.component_name
+            );
+        }
+    }
+
+    /// A custom component as `CreateComponent` stores one: named by hand, grouping the
+    /// resources the request supplied.
+    fn custom_component(name: &str, resources: Vec<String>) -> Component {
+        Component {
+            component_name: name.to_string(),
+            resource_type: resource_type_of(&resources),
+            resource_list: resources,
+            os_type: None,
+            tier: TIER_DEFAULT.to_string(),
+            monitor: false,
+            component_remarks: None,
+            component_configuration: None,
+            origin: ComponentOrigin::Custom,
+        }
+    }
 }

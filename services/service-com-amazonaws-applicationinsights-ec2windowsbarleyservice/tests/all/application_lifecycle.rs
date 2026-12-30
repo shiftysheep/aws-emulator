@@ -1817,3 +1817,124 @@ async fn configuration_of(router: &MultiServiceRouter, group: &str, component: &
         })
         .to_string()
 }
+
+/// A reported application component states the resource it STANDS FOR in
+/// `ResourceARN` — the one resource it is, when it is one — and the resources it is
+/// MADE UP OF in `ResourceList`, which carries nothing for a component that stands
+/// for a single resource; `MultiWorkload` says whether MORE THAN ONE workload is
+/// attached to the component, and nothing attaches one yet, so no component is a
+/// multi-workload one.
+///
+/// The rows differ along how many resources the component groups — one, two, several
+/// — which is what the rule generalises over, and each row is read back through BOTH
+/// operations that report a component, so the two cannot report one component
+/// differently. The component's WHOLE membership stays reachable either way:
+/// `DescribeComponent` answers it in its own `ResourceList`, which is a different
+/// report from the one on the component itself.
+#[tokio::test]
+async fn a_reported_component_states_the_resources_it_is_made_up_of() {
+    let router = router();
+    let group = "component-projection-rg";
+    let (status, body) = call(
+        &router,
+        "CreateApplication",
+        json!({ "ResourceGroupName": group }),
+    )
+    .await;
+    assert_eq!(status, 200, "setup: CreateApplication: {body:?}");
+
+    // (case, the component's name, how many instances it groups)
+    let rows: &[(&str, &str, usize)] = &[
+        ("a component of one resource", "single-tier", 1),
+        ("a component of two resources", "paired-tier", 2),
+        ("a component of five resources", "wide-tier", 5),
+    ];
+
+    // A resource one component groups is not grouped into a second, so each row
+    // takes instances of its own.
+    let mut next_instance = 0;
+    for (case, component, count) in rows {
+        let resources: Vec<String> = (0..*count)
+            .map(|offset| instance_arn(next_instance + offset))
+            .collect();
+        next_instance += count;
+        let (status, body) = call(
+            &router,
+            "CreateComponent",
+            json!({
+                "ResourceGroupName": group,
+                "ComponentName": component,
+                "ResourceList": resources,
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: CreateComponent: {body:?}");
+
+        // One resource means the component IS that resource; several mean it is made
+        // up of them.
+        let (expected_arn, expected_list) = match resources.as_slice() {
+            [only] => (Some(only.clone()), Vec::new()),
+            many => (None, many.to_vec()),
+        };
+
+        let (status, listed) = call(
+            &router,
+            "ListComponents",
+            json!({ "ResourceGroupName": group }),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: ListComponents: {listed:?}");
+        let reported = listed["ApplicationComponentList"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: no ApplicationComponentList in {listed:?}"))
+            .iter()
+            .find(|entry| entry["ComponentName"].as_str() == Some(*component))
+            .unwrap_or_else(|| panic!("case {case:?}: {component:?} is not listed in {listed:?}"))
+            .clone();
+
+        let (status, described) = call(
+            &router,
+            "DescribeComponent",
+            json!({ "ResourceGroupName": group, "ComponentName": component }),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: DescribeComponent: {described:?}");
+
+        for (operation, component_report) in [
+            ("ListComponents", reported),
+            ("DescribeComponent", described["ApplicationComponent"].clone()),
+        ] {
+            assert_eq!(
+                component_report.get("ResourceARN").and_then(Value::as_str),
+                expected_arn.as_deref(),
+                "case {case:?} on {operation}: expected ResourceARN {expected_arn:?}, \
+                 got {:?}",
+                component_report.get("ResourceARN")
+            );
+            assert_eq!(
+                component_report["ResourceList"],
+                json!(expected_list),
+                "case {case:?} on {operation}: expected ResourceList {expected_list:?}, \
+                 got {:?}",
+                component_report["ResourceList"]
+            );
+            assert_eq!(
+                component_report.get("MultiWorkload").and_then(Value::as_bool),
+                Some(false),
+                "case {case:?} on {operation}: a component with no workload attached is \
+                 not a multi-workload one, got {:?}",
+                component_report.get("MultiWorkload")
+            );
+        }
+
+        // The component's whole membership is what `DescribeComponent` answers beside
+        // the component, whether the component is one resource or many.
+        assert_eq!(
+            described["ResourceList"],
+            json!(resources),
+            "case {case:?}: DescribeComponent must answer the component's whole \
+             membership, got {:?}",
+            described["ResourceList"]
+        );
+    }
+}

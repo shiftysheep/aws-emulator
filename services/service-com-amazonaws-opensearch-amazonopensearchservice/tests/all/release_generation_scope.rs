@@ -68,8 +68,8 @@ const WAVES: [(&str, &str, &[&str]); 4] = [
         "Elasticsearch_7.9",
         "Elasticsearch_7.8",
         &[
-            "c6g", "c8g", "i4g", "im4gn", "m6g", "m7g", "r6g", "r6gd", "r7g", "r7gd", "t4g",
-            "i8g", "i8ge", "m8g", "r8g", "r8gd",
+            "c6g", "c7g", "c8g", "i4g", "im4gn", "m6g", "m7g", "r6g", "r6gd", "r7g", "r7gd",
+            "t4g", "i8g", "i8ge", "m8g", "r8g", "r8gd",
         ],
     ),
     // The OpenSearch-optimized line, which no Elasticsearch release offers at all: every

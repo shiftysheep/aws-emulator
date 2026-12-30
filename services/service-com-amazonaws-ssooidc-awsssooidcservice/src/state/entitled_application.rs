@@ -41,10 +41,13 @@ pub fn registration_entitled_scopes<Eng: Send + Sync + 'static>(
     region: &str,
     now: SystemTime,
 ) -> Vec<String> {
+    // The registration is resolved through the one reader that applies its own expiry
+    // ([`super::ComAmazonawsSsooidcAwsssooidcserviceState::live_client`]): a `clientId`
+    // past the instant it was stated to become invalid names no registration here, so
+    // there is no `entitledApplicationArn` of it to read.
     let entitled_by = state
         .lock()
-        .clients
-        .get(client_id)
+        .live_client(client_id, now)
         .and_then(|client| client.entitled_application_arn.clone());
     match entitled_by {
         Some(application_arn) => {

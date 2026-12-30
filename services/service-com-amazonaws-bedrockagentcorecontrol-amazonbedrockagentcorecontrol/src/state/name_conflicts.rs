@@ -36,7 +36,6 @@ const AGENT_RUNTIME_CONFLICT_LABEL: &str = "Agent runtime";
 const MEMORY_CONFLICT_LABEL: &str = "Memory";
 const DATASET_CONFLICT_LABEL: &str = "Dataset";
 const REGISTRY_CONFLICT_LABEL: &str = "Registry";
-const CONFIGURATION_BUNDLE_CONFLICT_LABEL: &str = "Configuration bundle";
 const WORKLOAD_IDENTITY_CONFLICT_LABEL: &str = "Workload identity";
 
 /// The modelled conflict for a gateway `name` this account already holds.
@@ -87,8 +86,16 @@ pub fn registry_name_conflict(name: &str) -> ConflictException {
 }
 
 /// The modelled conflict for a configuration-bundle `name` this account already holds.
-pub fn configuration_bundle_name_conflict(name: &str) -> ConflictException {
-    super::name_conflict(CONFIGURATION_BUNDLE_CONFLICT_LABEL, name)
+///
+/// This family states its own recorded sentence rather than the duplicate-name sentence its
+/// siblings share, for the reason [`harness_name_conflict`] does: the message is a
+/// requirement of the error class, so a family's recorded wording outranks the shape its
+/// siblings share. Nothing is interpolated — the name is the caller's own value — so the
+/// sentence is the same for every name the account already holds.
+pub fn configuration_bundle_name_conflict() -> ConflictException {
+    ConflictException {
+        message: Some("A configuration bundle with this name already exists".to_string()),
+    }
 }
 
 /// The modelled conflict for a workload-identity `name` this account already holds.

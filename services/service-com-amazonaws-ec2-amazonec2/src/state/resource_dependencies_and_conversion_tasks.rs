@@ -824,6 +824,17 @@ pub const IMPORT_SNAPSHOT_TASK_TAGGABLE_RESOURCE: &str = "import-snapshot-task";
 /// task").
 pub const IMPORT_SNAPSHOT_TASK_STATUS_MESSAGE_PENDING: &str = "pending";
 
+/// How the EBS snapshot an import created DESCRIBES itself: `Created by AWS-VMImport service
+/// for <import task id>`.
+///
+/// Recorded behaviour — the description is the SERVICE's own rather than the one the request
+/// gave the task: the fixed text is `Created by AWS-VMImport service for ` and the one variable
+/// part is the task that made the snapshot, so a client reading a snapshot of the account learns
+/// which import produced it. The task's own `Description` is reported by the task itself.
+pub fn imported_snapshot_description(import_task_id: &str) -> String {
+    format!("Created by AWS-VMImport service for {import_task_id}")
+}
+
 /// The window one import snapshot task's conversion runs over: when it started, when the
 /// snapshot it makes is minted, and when the task may report itself `completed`.
 ///
@@ -1065,14 +1076,17 @@ impl ComAmazonawsEc2Amazonec2State {
     /// The EBS snapshot a converted import snapshot task made, as [`Self::insert_snapshot`]
     /// takes it.
     ///
-    /// Everything comes off the task's own detail: the disk image's description, whether the
-    /// import was asked for an encrypted snapshot and under which KMS key, and a volume as
-    /// large as the disk that was read ("The size of the volume, in GiB",
-    /// `Snapshot$VolumeSize`, against "The size of the disk in the snapshot, in GiB",
-    /// `SnapshotTaskDetail$DiskImageSize`). The task's own tags are NOT copied onto it —
-    /// "the tags to apply to the import snapshot task during creation"
-    /// (`ImportSnapshotRequest$TagSpecifications`) tags the task, not the snapshot — which is
-    /// the rule [`Self::imported_image_spec`] holds for the AMI its import creates.
+    /// Everything comes off the task's own detail: whether the import was asked for an
+    /// encrypted snapshot and under which KMS key, and a volume as large as the disk that was
+    /// read ("The size of the volume, in GiB", `Snapshot$VolumeSize`, against "The size of the
+    /// disk in the snapshot", `SnapshotTaskDetail$DiskImageSize`, which the import reports in
+    /// bytes). The DESCRIPTION is the SERVICE's own: recorded behaviour, a snapshot an import
+    /// created describes itself as `Created by AWS-VMImport service for <import task id>` —
+    /// fixed text with the task that made it as its one variable part — rather than carrying the
+    /// description the request gave the TASK, which the task itself reports. The task's own tags
+    /// are NOT copied onto it either — "the tags to apply to the import snapshot task during
+    /// creation" (`ImportSnapshotRequest$TagSpecifications`) tags the task, not the snapshot —
+    /// which is the rule [`Self::imported_image_spec`] holds for the AMI its import creates.
     fn imported_snapshot_view(&self, import_task_id: &str) -> Option<SnapshotView> {
         let detail = self
             .import_snapshot_tasks
@@ -1080,7 +1094,7 @@ impl ComAmazonawsEc2Amazonec2State {
             .snapshot_task_detail
             .as_ref()?;
         Some(SnapshotView {
-            description: detail.description.clone(),
+            description: Some(imported_snapshot_description(import_task_id)),
             encrypted: detail.encrypted,
             kms_key_id: detail.kms_key_id.clone(),
             volume_size: detail.disk_image_size.and_then(imported_disk_volume_size),

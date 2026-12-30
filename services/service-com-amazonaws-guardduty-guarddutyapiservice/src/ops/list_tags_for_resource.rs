@@ -17,6 +17,14 @@
 //! An ARN this endpoint resolves no resource for is refused with HTTP 400 under the
 //! `InvalidInputException` class rather than answered with an empty map.
 //!
+//! The ARN form this endpoint admits is the set of ARNs this service mints for a
+//! resource that carries tags — a Malware Protection plan's among them — rather than
+//! the `@pattern` on `GuardDutyArn` below, which spells out only the DETECTOR
+//! resource path and is older than the classes GuardDuty has since given a `TagMap`
+//! of their own. That is why the member carries `skip_validation` in
+//! [`crate::ops::types`] and the ARN is resolved against the records this service
+//! holds.
+//!
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation

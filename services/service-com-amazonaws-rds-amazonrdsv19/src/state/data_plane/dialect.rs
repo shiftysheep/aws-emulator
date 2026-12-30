@@ -22,7 +22,7 @@
 use sqlparser::tokenizer::Token;
 
 use super::sql_engine::{EngineError, EngineErrorKind};
-use super::wire_session::{server_version_banner, SessionFacts};
+use super::wire_session::{server_version_banner, SessionFacts, SQLSERVER_DEFAULT_SCHEMA};
 use super::EngineWire;
 
 /// The statement as the engine is asked to run it; see this module's own notes.
@@ -169,6 +169,12 @@ fn undefined_function(facts: &SessionFacts, called: &str) -> EngineError {
             format!("function {called}() does not exist"),
         )
         .with_sqlstate("42883"),
+        // SQL Server names the function the statement called and says it knows no built-in of
+        // that name, which is its own sentence for the condition (error 195).
+        EngineWire::Tds => EngineError::new(
+            EngineErrorKind::UndefinedObject,
+            format!("'{called}' is not a recognized built-in function name."),
+        ),
     }
 }
 
@@ -199,7 +205,7 @@ fn render_at(facts: &SessionFacts, tokens: &[Token], depth: usize) -> String {
     // (see `MYSQL_TABLE_OPTIONS`); everything before it is the client's own column list.
     let column_list_close = match facts.wire {
         EngineWire::MySql => mysql_column_list_close(tokens),
-        EngineWire::Postgres => None,
+        EngineWire::Postgres | EngineWire::Tds => None,
     };
     // Where a MySQL `CREATE TABLE`'s table-constraint clauses are, and what each becomes in
     // the engine's own grammar ([`mysql_table_constraints`]).
@@ -291,6 +297,18 @@ fn render_at(facts: &SessionFacts, tokens: &[Token], depth: usize) -> String {
             out.push(format!("CAST({operand} AS {target})"));
             index += 1 + consumed;
             continue;
+        }
+        // A SQL Server NATIONAL character literal (`N'…'`): the same characters as the literal
+        // written without that prefix — the prefix says which TYPE the literal has
+        // (`nvarchar` rather than `varchar`), and this engine holds the characters of either in
+        // one encoding — so it is emitted as the string it is. Only on the SQL Server wire,
+        // whose dialect spells a literal that way.
+        if facts.wire == EngineWire::Tds {
+            if let Token::NationalStringLiteral(value) = token {
+                out.push(format!("'{}'", value.replace('\'', "''")));
+                index += 1;
+                continue;
+            }
         }
         match token {
             Token::Word(word) if word.quote_style.is_none() => {
@@ -1195,12 +1213,30 @@ fn session_function(facts: &SessionFacts, lowered: &str, called: bool) -> Option
         "current_schema" if !called => text(match facts.wire {
             EngineWire::Postgres => "public",
             EngineWire::MySql => &facts.database,
+            EngineWire::Tds => SQLSERVER_DEFAULT_SCHEMA,
         }),
+        // The session values a SQL Server client reads as the server's own variables, which
+        // T-SQL spells without parentheses: the version banner the server reports for itself,
+        // the name it is known by and the id of this session ("@@SPID … returns the session ID
+        // of the current user process").
+        "@@version" if facts.wire == EngineWire::Tds => text(&server_version_banner(facts)),
+        "@@servername" if facts.wire == EngineWire::Tds => text(&facts.identifier),
+        "@@spid" if facts.wire == EngineWire::Tds => Some(facts.connection_id.to_string()),
+        // ... and `SYSTEM_USER`, which "returns the login name of the current user": the login
+        // this session was admitted as.
+        "system_user" if facts.wire == EngineWire::Tds => text(&facts.user),
         _ if !called => None,
         "current_database" | "database" | "schema" => text(&facts.database),
+        // The same identity read through T-SQL's own functions: `SUSER_SNAME` and `SUSER_NAME`
+        // report the login the session is connected as, `DB_NAME` the database it is in and
+        // `SCHEMA_NAME` the schema a name without one resolves in.
+        "suser_sname" | "suser_name" if facts.wire == EngineWire::Tds => text(&facts.user),
+        "db_name" if facts.wire == EngineWire::Tds => text(&facts.database),
+        "schema_name" if facts.wire == EngineWire::Tds => text(SQLSERVER_DEFAULT_SCHEMA),
         "current_schema" => text(match facts.wire {
             EngineWire::Postgres => "public",
             EngineWire::MySql => &facts.database,
+            EngineWire::Tds => SQLSERVER_DEFAULT_SCHEMA,
         }),
         "connection_id" => Some(facts.connection_id.to_string()),
         "version" => text(&server_version_banner(facts)),

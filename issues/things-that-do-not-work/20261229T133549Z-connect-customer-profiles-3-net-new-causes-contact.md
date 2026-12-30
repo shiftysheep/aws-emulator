@@ -1,0 +1,57 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: connect__customer-profiles.flow-create-profile-value-over-255-characters-takes-error-branch connect__customer-profiles.flow-get-profile-routes-one-none-and-several-matches connect__customer-profiles.flow-profile-create-for-unprefixed-domain-rejected-until-relinked connect__customer-profiles.flow-profile-step-before-domain-integration-takes-error-branch connect__customer-profiles.flow-update-profile-value-over-255-characters-leaves-profile-unchanged connect__customer-profiles.get-profile-object-block-without-profile-id-rejected
+Issue-Key: connect__customer-profiles.flow-create-profile-value-over-255-characters-takes-error-branch|_poll#24|Timeout|time.sleep(pause_s)
+Issue-Key: connect__customer-profiles.flow-get-profile-routes-one-none-and-several-matches|_poll#27|Timeout|time.sleep(pause_s)
+Issue-Key: connect__customer-profiles.flow-profile-create-for-unprefixed-domain-rejected-until-relinked|_task_attributes#26|KeyError|got = connect.get_contact_attributes(InstanceId=iid, InitialContactId=cid)["Attributes"]
+Issue-Key: connect__customer-profiles.flow-profile-step-before-domain-integration-takes-error-branch|_poll#19|Timeout|time.sleep(pause_s)
+Issue-Key: connect__customer-profiles.flow-update-profile-value-over-255-characters-leaves-profile-unchanged|_poll#24|Timeout|time.sleep(pause_s)
+Issue-Key: connect__customer-profiles.get-profile-object-block-without-profile-id-rejected|_refusal#31|AssertionError|raise AssertionError(f"the request was accepted, expected a refusal: {got!r}")
+Issue-Finder-Service: com.amazonaws.customerprofiles#CustomerProfiles_20200815
+Issue-Trace-Services: com.amazonaws.connect#AmazonConnectService com.amazonaws.customerprofiles#CustomerProfiles_20200815
+Issue-Commit: 8401ce031e60b4b812f646b5143698282e148bf0
+
+# connect__customer-profiles: 3 net-new causes — contact flows are never executed by StartTaskContact, GetContactAttributes omits Attributes, and CreateContactFlow accepts a Customer Profiles block missing a required property
+
+> _Note: this issue was identified against the code base at commit `8401ce031e60b4b812f646b5143698282e148bf0`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StartTaskContact
+
+## Description
+Three distinct root causes in the Connect flow runtime / flow-content validation, all grounded in failing behavioral checks of the connect__customer-profiles suite. (The open issue 20261226T013313Z-connect-a-contact-started-into-a-queue-routing.md reports that a contact started into a queue-routing flow is never enqueued; it is filed under service `connect` and covers DescribeContact.QueueInfo, not the flow-action execution, the GetContactAttributes shape, or CreateContactFlow validation described here.)
+
+Cause 1 of 3: StartTaskContact mints a ContactId but the referenced contact flow is never executed.
+AWS: Smithy: StartTaskContact (PUT /contact/task) takes ContactFlowId and Attributes and returns ContactId; the contact is then run through that flow, so every action in the flow Content executes — a CreateCustomerProfile / UpdateCustomerProfile / GetCustomerProfile / GetCustomerProfileObject block calls Customer Profiles, routes the contact down its Success or Error/NoneFound transition, and an UpdateContactAttributes action on that branch writes its attributes onto the contact, which GetContactAttributes (GET /contact/attributes/{InstanceId}/{InitialContactId}) then returns. Recorded behavior: every check in this group polls GetContactAttributes until the flow-written marker attribute (`branch`, `outcome`) appears, which is how the recording observes a flow having run.
+Emulator: no flow action ever runs. The contact is created and GetContactAttributes never reports any attribute the flow would have written, so the polls never settle and four checks are killed by the 60 s check budget (`Check timed out after 60.0s`) while a fifth dies reading the same response. Nothing in the replay shows a CreateCustomerProfile/GetCustomerProfile/GetCustomerProfileObject block ever reaching Customer Profiles, and no profile is created or read through a flow.
+Why: a client that drives Customer Profiles through Connect flows — the documented integration path — sees contacts that do nothing: no profile is created or updated, no Success/Error branch is taken, no `$.Customer.*` value is resolved, and the contact attributes stay empty forever. Every flow-based negative class (a 256-character City taking the Error branch, a missing domain integration taking the Error branch, a lookup matching none/one/several profiles) is unobservable.
+Fix: the Connect contact-flow runtime — the StartTaskContact handler and the flow-action interpreter that must parse the saved flow Content, execute its actions (at minimum UpdateContactAttributes, DisconnectParticipant and the Customer Profiles blocks), follow Transitions.NextAction / Transitions.Errors, and persist the resulting contact attributes into the contact's state for GetContactAttributes to serve.
+Traces: connect__customer-profiles.flow-create-profile-value-over-255-characters-takes-error-branch, connect__customer-profiles.flow-get-profile-routes-one-none-and-several-matches, connect__customer-profiles.flow-profile-step-before-domain-integration-takes-error-branch, connect__customer-profiles.flow-update-profile-value-over-255-characters-leaves-profile-unchanged, connect__customer-profiles.flow-profile-create-for-unprefixed-domain-rejected-until-relinked.
+
+Cause 2 of 3: GetContactAttributes omits the Attributes member from its response body.
+AWS: Smithy: GetContactAttributesResponse has one member, `Attributes` (map of string to string). Recorded behavior only: the response always carries that member — clients index it unconditionally — and it is an empty map when the contact has no attributes yet; it is never absent.
+Emulator: the response body carries no `Attributes` key at all, so a client that reads the documented member gets a KeyError ('Attributes') rather than an empty map.
+Why: every SDK caller that reads `response["Attributes"]` / `response.attributes()` crashes instead of seeing "no attributes yet", so the operation is unusable even for a contact that legitimately has none.
+Fix: the GetContactAttributes handler's serializer — always emit the Attributes map, empty when the contact holds no attributes.
+Traces: connect__customer-profiles.flow-profile-create-for-unprefixed-domain-rejected-until-relinked.
+
+Cause 3 of 3: CreateContactFlow performs no validation of the flow Content and accepts a Customer Profiles action that is missing a required property.
+AWS: Smithy: CreateContactFlow (PUT /contact-flows/{InstanceId}) models InvalidContactFlowException, errorKind client, httpError 400. AWS parses Content at create time and refuses a flow whose GetCustomerProfileObject action has no ProfileId: HTTP 400, error code `InvalidContactFlowException`, with an EMPTY `Message` and a `problems` list whose single entry's `message` is the fixed text "Action is missing required property. Path: " followed by the JSON path of the offending property inside the submitted Content — in the recording `Actions[0].Parameters.ProfileRequestData.ProfileId`. The fixed text is "Action is missing required property. Path: "; the path after it is derived from the request's own Content (action index and parameter path), not a constant. The refused flow is not created and does not appear in ListContactFlows.
+Emulator: the call is accepted with HTTP 200 and returns ContactFlowId/ContactFlowArn/FlowContentSha256, so an invalid flow is persisted and listed.
+Why: a client that relies on CreateContactFlow to reject malformed flow content gets a 200 and a saved flow that can never run correctly; the defect surfaces only much later (or never, given Cause 1), and tooling that validates flow JSON by submitting it is given a false pass.
+Fix: the CreateContactFlow handler's validation of the Content document — parse the flow, check each action's required parameters for its Type, and refuse with InvalidContactFlowException (400, empty Message, `problems` entries naming each missing property's path) without persisting the flow.
+Traces: connect__customer-profiles.get-profile-object-block-without-profile-id-rejected.
+
+## Evidence
+Cause 1 — expected: GetContactAttributes eventually reports the attribute the flow's UpdateContactAttributes action wrote (`branch`=success/error, or `outcome`=found/none/error) after StartTaskContact. Actual: the attribute never appears; four checks end with `Error: Check timed out after 60.0s` while polling `connect.get_contact_attributes(...)["Attributes"]` for `branch` in flow-create-profile-value-over-255-characters-takes-error-branch, flow-get-profile-routes-one-none-and-several-matches, flow-profile-step-before-domain-integration-takes-error-branch and flow-update-profile-value-over-255-characters-leaves-profile-unchanged.
+
+Cause 2 — expected: `GetContactAttributes` response contains the `Attributes` map (empty when nothing is set). Actual: `File "check_connect__customer_profiles_flow_profile_create_for_unprefixed_domain_rejected_until_relinked.py", line 97 ... got = connect.get_contact_attributes(InstanceId=iid, InitialContactId=cid)["Attributes"] -> KeyError: 'Attributes'`.
+
+Cause 3 — expected: CreateContactFlow with Content whose Actions[0] is a GetCustomerProfileObject block carrying only {ObjectType, UseLatest} is refused with ('InvalidContactFlowException', '') and problems == [{'message': 'Action is missing required property. Path: Actions[0].Parameters.ProfileRequestData.ProfileId'}], and the flow name is absent from ListContactFlows. Actual: `AssertionError: the request was accepted, expected a refusal: {'ResponseMetadata': {'HTTPStatusCode': 200, ...}, 'ContactFlowId': '<uuid>', 'ContactFlowArn': 'arn:aws:connect:<region>:<account>:instance/<instance-id>/contact-flow/<flow-id>', 'FlowContentSha256': '<64 hex>'}` (ids/host values shown are per-run and are not part of the requirement).
+
+## Steps to Reproduce
+1. connect.create_instance(IdentityManagementType='CONNECT_MANAGED', InstanceAlias=<unique>, InboundCallsEnabled=True, OutboundCallsEnabled=False) and wait for DescribeInstance InstanceStatus == 'ACTIVE'.
+2. customer-profiles.create_domain(DomainName='amazon-connect-<unique>', DefaultExpirationDays=1); put_profile_object_type(ObjectTypeName='CTR', TemplateId='CTR-NoInferred'); put_integration(Uri=<instance Arn>, ObjectTypeName='CTR').
+3. Cause 3: connect.create_contact_flow(InstanceId=<iid>, Name=<name>, Type='CONTACT_FLOW', Content=<flow whose Actions[0] is Type 'GetCustomerProfileObject' with Parameters.ProfileRequestData = {'ObjectType': <type>, 'UseLatest': 'true'} and no ProfileId>) — observe HTTP 200 instead of 400 InvalidContactFlowException.
+4. Causes 1 and 2: create a valid flow whose first action is a Customer Profiles block (e.g. CreateCustomerProfile) transitioning to UpdateContactAttributes actions that record {'branch': 'success'|'error'}; call connect.start_task_contact(InstanceId=<iid>, ContactFlowId=<flow>, Name=<name>, Attributes={...}) and then poll connect.get_contact_attributes(InstanceId=<iid>, InitialContactId=<ContactId>). The response has no 'Attributes' member, and no flow-written attribute ever appears.

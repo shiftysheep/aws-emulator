@@ -430,23 +430,6 @@ async fn an_incomplete_or_non_role_configuration_is_refused_and_changes_nothing(
             None,
             PASS_ROLE,
         ),
-        (
-            "a mapped rule naming something other than a role",
-            json!({"authenticated": role_arn("Cognito_poolAuth_Role")}),
-            Some(json!({
-                "accounts.google.com": {
-                    "Type": "Rules",
-                    "AmbiguousRoleResolution": "Deny",
-                    "RulesConfiguration": {"Rules": [{
-                        "Claim": "isAdmin",
-                        "MatchType": "Equals",
-                        "Value": "yes",
-                        "RoleARN": format!("arn:aws:iam::{}:user/alice", engine::emulator_account_id()),
-                    }]},
-                },
-            })),
-            PASS_ROLE,
-        ),
         // `RoleMapping$RulesConfiguration`: "If you specify Rules as the role mapping
         // type, RulesConfiguration is required."
         (

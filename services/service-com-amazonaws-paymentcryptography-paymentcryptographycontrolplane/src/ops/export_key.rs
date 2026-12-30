@@ -199,6 +199,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides this call before anything of this service is read or written
+        // (`crate::service::authorization`): a caller whose policies do not allow the
+        // action on the key it addressed is refused, and the store is never reached.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::key_resource(
+                &*self.engine,
+                &input.export_key_identifier,
+            ),
+        )
+        .map_err(ExportKeyErrorModeled::AccessDeniedException)?;
         // Every modelled constraint on this input has already been refused by the
         // centralized walk: `ExportKeyIdentifier`'s pattern and length, the key
         // material union carrying exactly one mechanism, each mechanism's own required

@@ -12,15 +12,16 @@
 //! MESSAGE is what tells them apart. An identifier CloudFront issued is written in the form of
 //! the kind it was issued for, so what rules a public key out is that the value CLAIMS a namespace
 //! of the
-//! letter mint a public key does not own: another kind's namespace letter, or the key's own letter
-//! over a body of a width no identifier is issued at.
-//! That is the identifier the route
+//! letter mint a public key does not own — another kind's namespace letter, or the key's own letter
+//! over a body of a width no identifier is issued at — or that this account really HOLDS another
+//! kind's record under it, which NAMES that record.
+//! Either is the identifier the route
 //! reports it cannot READ. Every other value is resolved against the STORE, because WHICH
 //! identifier of a form this kind IS issued in was ever issued is a property of the store, and the
 //! key the account holds none
 //! under is the key reported ABSENT — the UUID the kinds keyed OUTSIDE that letter mint carry their
-//! identifier in included, since it claims no namespace of that mint, so whether this account
-//! HOLDS a record of such a kind under it changes nothing.
+//! identifier in that no record of this account answers to included, since it claims no namespace
+//! of that mint and names nothing.
 //! Both sentences are
 //! fixed text: neither echoes the submitted value.
 //!
@@ -30,9 +31,9 @@
 //! * identifiers this account REALLY HOLDS for other kinds, each minted by its own create and
 //!   read back through its own reader in this test, across the forms this service issues an
 //!   identifier in: a distribution's entity id and a field-level encryption profile's namespaced
-//!   token, each written under a namespace letter a public key does not own and so the identifier
-//!   the route cannot read, and a key group's UUID, which claims no namespace of that mint and is
-//!   the key store's to answer for;
+//!   token, each written under a namespace letter a public key does not own, and a key group's
+//!   UUID, which claims no namespace of that mint and NAMES the group this account holds — each of
+//!   them the identifier the route cannot read;
 //! * values nobody was ever issued, in every form a caller can write: the public key's own
 //!   namespace letter over bodies narrower and wider than the one this test saw minted — neither
 //!   a width a key is issued at — that letter at the issued width, a namespace letter no kind of
@@ -214,7 +215,7 @@ async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
         (
             "a key group id this account really holds, drawn as a UUID".to_string(),
             group_id.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a distribution id this account really holds".to_string(),

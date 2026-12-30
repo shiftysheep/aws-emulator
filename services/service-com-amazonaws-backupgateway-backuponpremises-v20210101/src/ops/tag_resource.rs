@@ -15,6 +15,9 @@
 //! request carries have been accepted: the prose-only tag rules
 //! ([`crate::state::validate_tags`]) are facts of the request alone, so they are answered
 //! first, as they are for every other member of this service that carries an AWS tag pair.
+//! The per-resource tag ceiling is the one tag rule that is NOT such a fact — it counts the
+//! tags the record the ARN resolved already carries ([`crate::state::merged_tags`]) — so it
+//! sits on the store's side of that lookup and is judged after it, never before it.
 //!
 //! ## Shape of an operation
 //!
@@ -74,7 +77,13 @@
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found: the refusal for a well-formed `ResourceARN` of a kind this service names
 //!   that it reports no record under AT THE INSTANT the request is answered, asked only once
-//!   the tag rules the entry below states admit the request — an ARN nothing was ever stored
+//!   the two tag PAIR rules ([`crate::state::validate_tags`]) admit every pair the request
+//!   carries, those being the only tag rules that are facts of the request alone. The
+//!   per-resource tag ceiling the entry below lists beside them counts the tags the RESOLVED
+//!   record already carries, so it is judged on the far side of this lookup and never ahead
+//!   of it: a request whose `Tags` would carry a resource past that ceiling is answered HERE
+//!   when its ARN resolves no record, and at the ceiling only when it resolves one. The
+//!   conditions this refusal is answered for: an ARN nothing was ever stored
 //!   under, and also an ARN naming a virtual machine this store DOES hold a record under
 //!   whose discovering metadata sync has not fallen due yet
 //!   ([`crate::state::StoredVirtualMachine::discovered_as_of`], the one clock gate in this
@@ -85,10 +94,13 @@
 //!   [`crate::state::VIRTUAL_MACHINE_NOT_FOUND`], and that kind's fixed sentence: all three
 //!   parts are read off [`crate::state::MissingResource`], the one place this service
 //!   chooses how it refuses an ARN it reports no record under.
-//! * `ValidationException` (HTTP 400) — the service-common validation refusal: the two tag
-//!   PAIR rules and the per-resource tag ceiling ([`crate::state::validate_tags`],
-//!   [`crate::state::merged_tags`]), answered with no `ErrorCode` member at all because the
-//!   sentence names the offending member and value instead, and — with `ErrorCode`
+//! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered with
+//!   no `ErrorCode` member at all because the sentence names the offending member and value
+//!   instead, for the two tag PAIR rules ([`crate::state::validate_tags`]) — facts of the
+//!   request, so answered ahead of the lookup the entry above is about — and for the
+//!   per-resource tag ceiling ([`crate::state::merged_tags`]), which counts the tags the
+//!   record the ARN resolved already carries and is therefore judged after that lookup has
+//!   found one; and — with `ErrorCode`
 //!   [`crate::state::INVALID_RESOURCE_ARN`] — a `ResourceARN` that identifies no resource of
 //!   this endpoint at all: one whose region segment is not this endpoint's, or whose
 //!   resource type is none of the three this service names.

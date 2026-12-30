@@ -553,7 +553,7 @@ async fn a_request_that_cannot_name_the_nodes_to_delete_is_refused() {
             "unknown-cluster-by-name",
             json!({ "ClusterName": "no-such-cluster", "NodeIds": [node.instance_id.clone()] }),
             "ResourceNotFound",
-            cluster_not_found("no-such-cluster"),
+            cluster_not_found("BatchDeleteClusterNodes", "no-such-cluster"),
         ),
         (
             "unknown-cluster-by-arn",
@@ -562,9 +562,9 @@ async fn a_request_that_cannot_name_the_nodes_to_delete_is_refused() {
                 "NodeIds": [node.instance_id.clone()],
             }),
             "ResourceNotFound",
-            // The ARN names no cluster this account holds, so the lookup that resolved it
-            // answers with its own sentence.
-            cluster_not_found(&missing_arn),
+            // The ARN names no cluster this account holds, so this operation answers with
+            // its own sentence for that fact.
+            cluster_not_found("BatchDeleteClusterNodes", &missing_arn),
         ),
     ];
     for (case, request, expected, expected_message) in rows {

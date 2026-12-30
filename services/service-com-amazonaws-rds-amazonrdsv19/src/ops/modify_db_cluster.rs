@@ -324,12 +324,6 @@ impl From<ModifyDBClusterErrorModeled> for ModifyDBClusterError {
     }
 }
 
-/// The values `ModifyDBClusterMessage$DBClusterGroupUpgradeWave` publishes
-/// ("Constraints: Must be a value from 1 to 10"). The member is a plain `IntegerOptional`
-/// in the model, so the boundary validator cannot refuse a value outside the range and this
-/// operation does.
-const DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE: ::std::ops::RangeInclusive<i32> = 1..=10;
-
 /// The `ModifyDBCluster` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -583,6 +577,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let master_username = current.master_username.clone();
         let current_master_user_secret = current.master_user_secret.clone();
         let resource_id = current.resource_id.clone();
+        // The ARN the cluster answers to NOW, which is how a DB cluster group names it as a
+        // member ([`crate::state::DbClusterGroupMemberRecord`]).
+        let cluster_arn = current.arn();
 
         // `MasterUserPassword` carries the engine's master-password policy, and the bound
         // is per engine ([`crate::state::master_user_password_len`]), so the value is
@@ -615,24 +612,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DBClusterGroupUpgradeWave` is "the upgrade wave of the DB cluster in its DB
         // cluster group", and "you can set this only for a DB cluster that belongs to a DB
         // cluster group". The published range is refused first, because it is a constraint on
-        // the value alone. A cluster that belongs to no DB cluster group has no upgrade wave
-        // to set — which is what its envelope reports by carrying no `DBClusterGroupIdentifier`
-        // — so a request that asks for one is refused rather than answered with a 200 that
-        // changed nothing.
-        if let Some(wave) = input.db_cluster_group_upgrade_wave {
-            if !DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE.contains(&wave) {
-                return Err(ModifyDBClusterError::invalid_parameter_value(format!(
-                    "invalid value {wave} for DBClusterGroupUpgradeWave: must be a value from \
-                     {} to {}",
-                    DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE.start(),
-                    DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE.end()
-                )));
+        // the value alone — the member is a plain `IntegerOptional` here, so the boundary
+        // validator cannot refuse it. A cluster that belongs to no DB cluster group has no
+        // upgrade wave to set — which is what its envelope reports by carrying no
+        // `DBClusterGroupIdentifier` — so a request that asks for one is refused rather than
+        // answered with a 200 that changed nothing. For a MEMBER the wave is the MEMBERSHIP's
+        // own (`AddDBClusterToDBClusterGroup` assigned the first one), so the change is carried
+        // to the write below and applied to the group that holds the member.
+        let moved_upgrade_wave = match input.db_cluster_group_upgrade_wave {
+            None => None,
+            Some(wave) => {
+                if !crate::state::DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE.contains(&wave) {
+                    return Err(ModifyDBClusterError::invalid_parameter_value(format!(
+                        "invalid value {wave} for DBClusterGroupUpgradeWave: must be a value \
+                         from {} to {}",
+                        crate::state::DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE.start(),
+                        crate::state::DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE.end()
+                    )));
+                }
+                if store
+                    .db_cluster_group_of_member(&region, &cluster_arn)
+                    .is_none()
+                {
+                    return Err(ModifyDBClusterError::invalid_parameter_combination(format!(
+                        "DBClusterGroupUpgradeWave can be set only for a DB cluster that \
+                         belongs to a DB cluster group: DB cluster {identifier} belongs to none"
+                    )));
+                }
+                Some(wave)
             }
-            return Err(ModifyDBClusterError::invalid_parameter_combination(format!(
-                "DBClusterGroupUpgradeWave can be set only for a DB cluster that belongs to a \
-                 DB cluster group: DB cluster {identifier} belongs to none"
-            )));
-        }
+        };
 
         if let Some(renamed) = &renamed_to {
             crate::state::check_identifier(
@@ -847,6 +856,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             current_master_user_secret,
             resource_id,
             rescaled_serverless_v2,
+            moved_upgrade_wave,
         }
         };
 
@@ -1237,6 +1247,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the listener a client is connected to stays the endpoint this cluster publishes,
         // whatever it is now called.
         store.move_cluster_engine_endpoint(&key, &renamed_key);
+        // A DB cluster group names its members by ARN, and a rename moves the ARN this cluster
+        // answers to, so the membership is retargeted here — otherwise the group would report a
+        // member no cluster of this store answers to. The upgrade wave this modification moved
+        // is written onto that same membership, which is where a member's wave lives.
+        let arn_before = crate::state::db_cluster_arn(&renamed_key.0, &key.1);
+        let arn_now = crate::state::db_cluster_arn(&renamed_key.0, &renamed_key.1);
+        if let Some(group_key) = store.db_cluster_group_key_of_member(&renamed_key.0, &arn_before)
+        {
+            if let Some(member) = store
+                .db_cluster_groups
+                .get_mut(&group_key)
+                .and_then(|group| group.member_mut(&arn_before))
+            {
+                member.cluster_arn = arn_now;
+                if let Some(wave) = accepted.moved_upgrade_wave {
+                    member.upgrade_wave = wave;
+                }
+            }
+        }
         // The same for its own DOCUMENT-wire socket, where it has one: a rename moves the key
         // the handle is held under, so the port stays the endpoint this cluster publishes
         // ([`crate::state::document_plane`]).
@@ -1312,4 +1341,9 @@ struct AcceptedModification {
     /// ([`crate::state::merged_serverless_v2_scaling`]), decided under the guard that read
     /// them, or `None` where the request rescaled nothing.
     rescaled_serverless_v2: Option<ServerlessV2ScalingConfiguration>,
+    /// `DBClusterGroupUpgradeWave`: the wave this modification moves the cluster to within the
+    /// DB cluster group that holds it, or `None` where the request named none. The wave belongs
+    /// to the MEMBERSHIP, so it is applied to the group's own record once the modification is
+    /// written.
+    moved_upgrade_wave: Option<i32>,
 }

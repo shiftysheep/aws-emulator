@@ -7,6 +7,8 @@
 //! re-exported from it, so a handler reaches these as `crate::state::<item>` like every
 //! other primitive there.
 
+use crate::ops::types::FilterPortRange;
+
 use super::*;
 
 /// The id prefix a `VpnConcentratorId` carries: `vcn`, followed by the 17 lowercase
@@ -488,6 +490,32 @@ pub const MAX_ACCESS_SCOPE_PATHS: usize = 100;
 /// `$DestinationPorts` take beside a bare port number.
 pub const ACCESS_SCOPE_PORT_RANGE_SEPARATOR: char = '-';
 
+/// The two ports one entry of a packet-header statement's PORT list names: a port number names
+/// itself twice, and a range names its two bounds in order. `None` for a value that names no
+/// port at all, or whose bounds are outside the port space itself
+/// ([`crate::state::MAX_PORT`]) or in the wrong order.
+///
+/// The ONE reading of that member's two forms, so the entries the create ACCEPTS
+/// ([`is_access_scope_port_specification`], which is this reading) and the ports an analysis
+/// WALKS ([`super::access_scope_analysis`]) cannot drift apart.
+pub fn access_scope_port_specification(value: &str) -> Option<(i32, i32)> {
+    let port_number = |text: &str| {
+        text.parse::<i32>()
+            .ok()
+            .filter(|port| (0..=MAX_PORT).contains(port))
+    };
+    match value.split_once(ACCESS_SCOPE_PORT_RANGE_SEPARATOR) {
+        None => {
+            let port = port_number(value)?;
+            Some((port, port))
+        }
+        Some((first, last)) => {
+            let (first, last) = (port_number(first)?, port_number(last)?);
+            (first <= last).then_some((first, last))
+        }
+    }
+}
+
 /// Whether `value` is one entry a packet-header statement's PORT list may carry: a port number,
 /// or a port range written as two port numbers in order.
 ///
@@ -495,19 +523,10 @@ pub const ACCESS_SCOPE_PORT_RANGE_SEPARATOR: char = '-';
 /// them. Both ends are held to the port space itself
 /// ([`crate::state::MAX_PORT`]), the same space every other port member of this
 /// service is held to, so no value this service accepts names a port no packet could carry.
+/// Read through the one parse of those two forms ([`access_scope_port_specification`]): an entry
+/// is acceptable exactly when the ports it names can be read off it.
 pub fn is_access_scope_port_specification(value: &str) -> bool {
-    let port_number = |text: &str| {
-        text.parse::<i32>()
-            .is_ok_and(|port| (0..=MAX_PORT).contains(&port))
-    };
-    match value.split_once(ACCESS_SCOPE_PORT_RANGE_SEPARATOR) {
-        None => port_number(value),
-        Some((first, last)) => {
-            port_number(first)
-                && port_number(last)
-                && first.parse::<i32>().ok() <= last.parse::<i32>().ok()
-        }
-    }
+    access_scope_port_specification(value).is_some()
 }
 
 /// Whether `value` is one entry a packet-header statement's ADDRESS list may carry: an IP
@@ -1316,6 +1335,132 @@ pub struct NetworkInsightsAnalysisSpec {
     pub client_token: String,
 }
 
+/// One path with BOTH descriptions of each of its ends filled in from whichever the request
+/// gave.
+///
+/// The model describes one end of a path twice: through the members that name it directly —
+/// "the IP address of the source" / "of the destination" and "the destination port"
+/// (`NetworkInsightsPath$SourceIp` / `$DestinationIp` / `$DestinationPort`) — and through the
+/// filter that "scopes the analysis to network paths that match specific filters" at that end
+/// (`$FilterAtSource` / `$FilterAtDestination`). They describe ONE packet, and a request may
+/// not give both for the same value ("if you specify this parameter, you can't specify the
+/// parameters for the source IP address or the destination port", `FilterAtSource`), so a path
+/// reports each end both ways whichever way it was asked for:
+///
+/// * an ADDRESS is the same kind of value on both sides, so the member and the filter's address
+///   carry it both ways — a path named with `SourceIp` reports it as its source filter's source
+///   address and one named with `DestinationIp` as the destination filter's destination
+///   address, while a path whose destination is named only by the destination address of a
+///   filter reports that address as its `DestinationIp`, which is what a path created without a
+///   `Destination` resource is reached at ([`names_a_network_insights_path_destination`] is the
+///   one reading of which members name a destination);
+/// * a PORT is not a port RANGE: the one port `DestinationPort` names becomes the source
+///   filter's destination port range of exactly that port, while a range of several ports is no
+///   single port and so fills no member.
+///
+/// Nothing a request DID give is overwritten, and a path that named neither description of an
+/// end carries neither.
+pub fn network_insights_path_with_described_ends(
+    mut spec: NetworkInsightsPathSpec,
+) -> NetworkInsightsPathSpec {
+    // The SOURCE end: the address the packet leaves from, and the destination port it is sent
+    // to, which the source's filter scopes by.
+    let source_address = spec.source_ip.clone().or_else(|| {
+        spec.filter_at_source
+            .as_ref()
+            .and_then(|filter| filter.source_address.clone())
+    });
+    let destination_port_range = spec.destination_port.map(|port| FilterPortRange {
+        from_port: Some(port),
+        to_port: Some(port),
+    });
+    if source_address.is_some() || destination_port_range.is_some() {
+        let filter = spec.filter_at_source.get_or_insert_with(PathFilter::default);
+        if filter.source_address.is_none() {
+            filter.source_address = source_address.clone();
+        }
+        if filter.destination_port_range.is_none() {
+            filter.destination_port_range = destination_port_range;
+        }
+    }
+    spec.source_ip = source_address;
+
+    // The DESTINATION end: the address the packet is ADDRESSED to. "The destination address"
+    // of the filter at the source is the other way a path names its destination at all
+    // ([`names_a_network_insights_path_destination`]), so a path whose destination is named
+    // only that way reports that address as the `DestinationIp` it is reached at; a filter at
+    // the DESTINATION scopes the same address, and is given it when the request named it as the
+    // member.
+    let destination_address = spec
+        .destination_ip
+        .clone()
+        .or_else(|| {
+            spec.filter_at_source
+                .as_ref()
+                .and_then(|filter| filter.destination_address.clone())
+        })
+        .or_else(|| {
+            spec.filter_at_destination
+                .as_ref()
+                .and_then(|filter| filter.destination_address.clone())
+        });
+    if destination_address.is_some() {
+        let filter = spec
+            .filter_at_destination
+            .get_or_insert_with(PathFilter::default);
+        if filter.destination_address.is_none() {
+            filter.destination_address = destination_address.clone();
+        }
+    }
+    spec.destination_ip = destination_address;
+    spec
+}
+
+/// Whether the filters `path` carries describe exactly the packet the path's OWN members do —
+/// `false` when either filter scopes the analysis to a narrower packet than those members.
+///
+/// Every path stored by this crate carries both descriptions of each of its ends
+/// ([`network_insights_path_with_described_ends`]), so a filter being present says nothing on
+/// its own about whether the path was SCOPED: a filter that only mirrors the path's own address
+/// and port describes the same packet those members do, while one naming a source port range,
+/// an address the members do not carry, or a port range of more than the one port they name,
+/// scopes the analysis to a different packet.
+///
+/// The ONE reading of that question, so the trace that walks a path
+/// ([`ComAmazonawsEc2Amazonec2State::trace_network_insights_path`]) and any later reader cannot
+/// disagree about which paths are analyzed from the path's own members.
+pub fn path_filters_describe_the_paths_own_packet(path: &NetworkInsightsPath) -> bool {
+    let same_range = |range: Option<&FilterPortRange>, port: Option<i32>| match (range, port) {
+        (None, _) => true,
+        (Some(range), Some(port)) => range.from_port == Some(port) && range.to_port == Some(port),
+        (Some(_), None) => false,
+    };
+    // An address the filter names describes the path's own packet when it IS the address that
+    // packet carries, and names nothing of its own when the filter carries none.
+    let same_address = |named: Option<&String>, carried: Option<&String>| match named {
+        None => true,
+        Some(named) => Some(named) == carried,
+    };
+    let source_describes_it = path.filter_at_source.as_ref().is_none_or(|filter| {
+        same_address(filter.source_address.as_ref(), path.source_ip.as_ref())
+            && same_address(
+                filter.destination_address.as_ref(),
+                path.destination_ip.as_ref(),
+            )
+            && filter.source_port_range.is_none()
+            && same_range(filter.destination_port_range.as_ref(), path.destination_port)
+    });
+    let destination_describes_it = path.filter_at_destination.as_ref().is_none_or(|filter| {
+        same_address(
+            filter.destination_address.as_ref(),
+            path.destination_ip.as_ref(),
+        ) && same_address(filter.source_address.as_ref(), path.source_ip.as_ref())
+            && filter.source_port_range.is_none()
+            && same_range(filter.destination_port_range.as_ref(), path.destination_port)
+    });
+    source_describes_it && destination_describes_it
+}
+
 /// The caller-chosen bytes one stored path holds: its tags, the source and destination it
 /// names and the filters scoping it, on top of the record's own fixed overhead
 /// ([`STORED_RECORD_OVERHEAD_BYTES`]), so a path with none of them is not free against
@@ -1434,6 +1579,114 @@ pub fn network_insights_member_is_not_valid<E>(member: &str, value: &str) -> Sca
 /// response.
 pub fn network_insights_invalid_member_message(member: &str, value: &str) -> String {
     format!("{member} ({}) is not valid", echoed_resource_id(value))
+}
+
+/// The sentence this surface words a path FILTER's port range being wrong with: the range
+/// member as the model declares it, and the WHOLE range as its value —
+/// `FilterAtDestination.SourcePortRange (FilterPortRange(fromPort=1024, toPort=65536)) is not
+/// valid`.
+///
+/// A port range is a structure (`PathRequestFilter$SourcePortRange` targets
+/// `RequestFilterPortRange`, whose two members are the ends of the range), so a port it carries
+/// that the service cannot use makes the RANGE the member whose value is wrong: the refusal
+/// names the range the request stated and echoes it whole, including the endpoint that is
+/// inside the published bound, rather than naming an endpoint as a parameter of its own — a
+/// member path no request carries. The sentence itself is the one this surface words every
+/// member's value being wrong in ([`network_insights_invalid_member_message`]).
+pub fn network_insights_filter_port_range_message(
+    member: &str,
+    from_port: Option<&str>,
+    to_port: Option<&str>,
+) -> String {
+    network_insights_invalid_member_message(member, &rendered_filter_port_range(from_port, to_port))
+}
+
+/// One port range as the shape this service holds a filter's range as renders it: the modelled
+/// `FilterPortRange` and its two members, each named as the model spells it on the wire
+/// (`FilterPortRange$FromPort` carries `@xmlName fromPort` and `$ToPort` `toPort`), carrying
+/// what the request stated under each end.
+fn rendered_filter_port_range(from_port: Option<&str>, to_port: Option<&str>) -> String {
+    format!(
+        "FilterPortRange(fromPort={from}, toPort={to})",
+        from = rendered_filter_port(from_port),
+        to = rendered_filter_port(to_port),
+    )
+}
+
+/// One END of such a range, as the range carries it: the port the request stated, as the number
+/// it is — and the absence of a member for an end the request left out, which the range still
+/// carries as a member.
+///
+/// A value that is no number at all never reaches here, the request boundary reading every
+/// integer parameter as the integer its member is declared to be before any rule is applied to
+/// it (`crate::service::integer_parameters`); one that somehow does is echoed through
+/// [`echoed_resource_id`] the way every refusal of this crate quotes a caller-chosen value.
+fn rendered_filter_port(stated: Option<&str>) -> String {
+    match stated {
+        None => ABSENT_FILTER_PORT.to_string(),
+        Some(stated) => match stated.trim().parse::<i64>() {
+            Ok(port) => port.to_string(),
+            Err(_) => echoed_resource_id(stated),
+        },
+    }
+}
+
+/// How a rendered range states an end the request left out.
+const ABSENT_FILTER_PORT: &str = "null";
+
+/// Refuse a create of a path that states a member describing one END of it beside the FILTER
+/// scoping that same end: HTTP 400 `InvalidParameterCombination`, in the sentence this surface
+/// words a pair it cannot take together with — `The request can't include both the <first> and
+/// <second> parameters.`
+///
+/// Beside [`parameters_cannot_be_combined`] rather than replacing it: WHICH of the sentences EC2
+/// words this rule with is a fact of the surface, recorded per operation, and the recorded
+/// refusals of this one name the member describing the end FIRST and the filter second — so a
+/// client reading the offending parameter out of the sentence takes the member it has to drop to
+/// keep the filter, rather than the filter.
+pub fn network_insights_path_parameters_cannot_both_be_included<E>(
+    member: &str,
+    filter: &str,
+) -> Scaffolded<E> {
+    invalid_parameter_combination(format!(
+        "The request can't include both the {member} and {filter} parameters."
+    ))
+}
+
+/// The sentence EC2 answers a create of a path that names NO destination with: entirely fixed
+/// text, naming the two parameters either of which names one and what to do about it.
+///
+/// `CreateNetworkInsightsPath$Destination` is not `@required`
+/// (`smithy_query(query="operation",operation="CreateNetworkInsightsPath")`), because a path may
+/// name its destination by the ADDRESS the source reaches it at instead — the destination
+/// address of the filter scoping the path at its source — so the requirement is that one of the
+/// two names a destination, which is a rule over the request as a whole rather than over either
+/// member, and is therefore stated here.
+pub const NETWORK_INSIGHTS_PATH_DESTINATION_REQUIRED_MESSAGE: &str =
+    "The request must include either the Destination parameter or the \
+     FilterAtSource.DestinationAddress parameter. Add the required parameter and retry the \
+     request.";
+
+/// Refuse a create of a path that names no destination at all: HTTP 400 [`MISSING_PARAMETER`] —
+/// the code EC2 answers for a parameter the request did not carry — over that sentence.
+pub fn network_insights_path_destination_required<E>() -> Scaffolded<E> {
+    missing_parameter(NETWORK_INSIGHTS_PATH_DESTINATION_REQUIRED_MESSAGE)
+}
+
+/// Whether a request naming `destination` and `filter_at_source_destination_address` names a
+/// destination for the path at all.
+///
+/// The one reading of that requirement, so the handler that stores a path and the request
+/// boundary that answers it ahead of the ADDRESS rules the model declares cannot disagree about
+/// which requests name a destination. The requirement is that the request INCLUDE one of the two
+/// parameters, so a member the request carried is one it named a destination with, whatever its
+/// value: a value that names no resource a path can end at, or no address, is that member's own
+/// refusal rather than a destination the request never named.
+pub fn names_a_network_insights_path_destination(
+    destination: Option<&str>,
+    filter_at_source_destination_address: Option<&str>,
+) -> bool {
+    destination.is_some() || filter_at_source_destination_address.is_some()
 }
 
 /// Whether the member at `path` of `input_shape` is one of the ADDRESS members of a
@@ -1591,6 +1844,12 @@ impl ComAmazonawsEc2Amazonec2State {
         if !self.has_network_insights_path_capacity() {
             return None;
         }
+        // Each end of the packet, as the path REPORTS it: the model describes one end twice —
+        // through the members the request may name and through the filter at that end — so the
+        // path carries both descriptions whichever the request gave
+        // ([`network_insights_path_with_described_ends`]). Applied before the bytes are
+        // charged, so the budget counts exactly what the record then holds.
+        let spec = network_insights_path_with_described_ends(spec);
         let path_id = self.next_id(NETWORK_INSIGHTS_PATH_ID_PREFIX);
         self.add_stored_bytes(network_insights_path_payload_bytes(&spec));
         let path = NetworkInsightsPath {

@@ -69,10 +69,22 @@ const ENDPOINT_ID_PATTERN: &str = r"^[A-Za-z0-9\-]+[\.][A-Za-z0-9\-]+$";
 /// same expression without the whole-value pair admits any text carrying an ARN-shaped run
 /// anywhere inside it.
 ///
-/// It is the EXPRESSION that is published this way rather than ARNs as a class: the
-/// connection-scoped ARN of this same model, whose expression is spelled the same way around
-/// a different resource part, is recorded quoted WITHOUT the pair.
+/// Every ARN of a resource of this service is published this way, the connection-scoped one
+/// ([`CONNECTION_ARN_PATTERN`]) included: an ARN is a whole-value grammar, so the expression a
+/// caller lifts out of the message is the one that accepts exactly what the service accepts.
 const EVENT_BUS_ARN_PATTERN: &str = r"^arn:aws([a-z]|\-)*:events:([a-z]|\d|\-)*:([0-9]{12})?:.+\/.+$";
+
+/// The expression a CONNECTION's own ARN is declared with, as the model writes it
+/// (`smithy_query(query="shape", shape="ConnectionArn")`: `@length 1..1600` with this
+/// `@pattern`): the shape the `ConnectionArn` of an api-destination create, an
+/// api-destination update and an api-destination listing all target, and the one a
+/// connection's own ARN is reported under. Named here because this service publishes it
+/// exactly as declared ([`PUBLISHED_AS_DECLARED`]) — the same reading as the bus-and-archive
+/// ARN beside it ([`EVENT_BUS_ARN_PATTERN`]), spelled around the connection resource part:
+/// the expression pins a whole ARN, and without the pair it would admit any text carrying a
+/// connection-ARN-shaped run anywhere inside it.
+const CONNECTION_ARN_PATTERN: &str =
+    r"^arn:aws([a-z]|\-)*:events:([a-z]|\d|\-)*:([0-9]{12})?:connection\/[\.\-_A-Za-z0-9]+\/[\-A-Za-z0-9]+$";
 
 /// The expressions this service publishes as the model writes them, the whole-value
 /// anchoring pair included, keyed by the EXPRESSION.
@@ -80,13 +92,14 @@ const EVENT_BUS_ARN_PATTERN: &str = r"^arn:aws([a-z]|\-)*:events:([a-z]|\d|\-)*:
 /// Reference data about those shapes rather than something readable off their text: this
 /// API's refusals are recorded quoting some of its expressions as declared and the rest
 /// without that pair (an event source's name, say, is quoted without it).
-const PUBLISHED_AS_DECLARED: [&str; 6] = [
+const PUBLISHED_AS_DECLARED: [&str; 7] = [
     KMS_KEY_IDENTIFIER_PATTERN,
     HTTPS_ENDPOINT_PATTERN,
     HEADER_KEY_PATTERN,
     RUN_COMMAND_TARGET_KEY_PATTERN,
     ENDPOINT_ID_PATTERN,
     EVENT_BUS_ARN_PATTERN,
+    CONNECTION_ARN_PATTERN,
 ];
 
 /// The expressions this service publishes with their OPENING anchor kept and only the `$`

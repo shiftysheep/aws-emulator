@@ -38,11 +38,14 @@
 //! `DeletePolicy`; the table and the request helpers here are `pub(crate)` so it
 //! reuses them rather than growing a second copy.
 
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
 use serde_json::{json, Value};
 use service_com_amazonaws_fms_awsfms_20180101::ops::types::CUSTOMER_POLICY_STATUS_VALUES;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::admin_account_scopes::wait_out_the_onboarding;
+use crate::admin_account_scopes::organization_status;
 use crate::policy_lifecycle::{
     call, call_in, emulator, emulator_with_administrator, ACCOUNT, REGION,
 };
@@ -174,19 +177,51 @@ async fn summary_policy_status(
 
 /// Onboard the CALLING account as a delegated administrator holding `scope`,
 /// which is the only way the scope governing its policies is narrowed, and wait
-/// out the onboarding the call started.
+/// for the onboarding the call started to complete.
 ///
 /// The wait is part of the step, not a convenience: an onboarded
 /// administrator's `AdminScope` is in force only once its `OrganizationStatus`
 /// has reached `ONBOARDING_COMPLETE`, the status in which the account "can
 /// perform actions on the resources defined in their AdminScope"
-/// (`AdminAccountSummary$Status`), so the scope governs nothing until the clock
-/// has completed the onboarding. What the readers report while that onboarding
-/// is still in flight is the sibling suite
+/// (`AdminAccountSummary$Status`), so the scope governs nothing until the
+/// onboarding has completed. It waits for THAT condition
+/// ([`wait_until_in_force`]) rather than for a span of the clock. What the
+/// readers report while the onboarding is still in flight is the sibling suite
 /// [`crate::admin_scope_in_force_after_onboarding`].
 pub(crate) async fn put_admin_scope(router: &MultiServiceRouter, case: &str, scope: &Value) {
     put_admin_scope_without_waiting(router, case, scope).await;
-    wait_out_the_onboarding();
+    wait_until_in_force(router, case).await;
+}
+
+/// Wait for the CONDITION the step depends on — the calling account's own
+/// administrative scope being in force — by asking the service's own read for it
+/// until it reports `ONBOARDING_COMPLETE`, the status in which the account "can
+/// perform actions on the resources defined in their AdminScope"
+/// (`AdminAccountSummary$Status`), rather than by waiting out a span of the
+/// clock. `pub(crate)` so every suite that needs the caller's scope in force
+/// waits for the same condition in the same way.
+pub(crate) async fn wait_until_in_force(router: &MultiServiceRouter, case: &str) {
+    let complete = organization_status("ONBOARDING_COMPLETE");
+    // Generous: the service's own onboarding span is a fraction of this, so a
+    // loaded host cannot turn a completed onboarding into a failure.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (status, body) =
+            call(router, "GetAdminScope", &json!({ "AdminAccount": ACCOUNT })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected GetAdminScope to answer 200, got {status} with {body}"
+        );
+        if body["Status"].as_str() == Some(complete) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the administrator's onboarding never reached {complete}, the last \
+             GetAdminScope reported {body}"
+        );
+        sleep(Duration::from_millis(20));
+    }
 }
 
 /// [`put_admin_scope`] without the wait: the onboarding is left in flight, so

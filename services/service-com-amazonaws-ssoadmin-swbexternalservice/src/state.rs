@@ -79,6 +79,13 @@ pub use network_configuration::*;
 mod application_provider_catalog;
 pub use application_provider_catalog::*;
 
+/// The principal an assignment request names, resolved in the identity store connected to
+/// the instance it is made under. Re-exported, so `crate::state::principal_is_absent` and
+/// `crate::state::principal_not_found_message` stay the paths the operations that resolve a
+/// principal ask them through.
+mod identity_store_principals;
+pub use identity_store_principals::*;
+
 /// The identity-store instance every `InstanceArn`-taking operation resolves against.
 ///
 /// IAM Identity Center allows ONE instance per account, so the emulator seeds exactly

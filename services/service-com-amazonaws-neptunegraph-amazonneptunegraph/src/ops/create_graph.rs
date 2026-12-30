@@ -184,12 +184,18 @@ impl<Eng> CreateGraph<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateGraph<Eng>
 {
-    type Input = CreateGraphInput;
+    /// The request as the boundary reads it: the modelled input with
+    /// `computeConfiguration` read as the member a caller MAY omit, since the deprecated
+    /// `provisionedMemory` beside it names the same quantity and the model's
+    /// `@clientOptional` on the required member says no client may be made to send it.
+    /// See [`crate::service::types_local::graph_compute_boundary`].
+    type Input = crate::service::types_local::BoundaryCreateGraphInput;
     type Output = CreateGraphOutput;
     type Error = CreateGraphError;
 
     const NAME: &'static str = "CreateGraph";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_GRAPH_INPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        crate::service::types_local::BOUNDARY_CREATE_GRAPH_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_GRAPH_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 201u16;
 

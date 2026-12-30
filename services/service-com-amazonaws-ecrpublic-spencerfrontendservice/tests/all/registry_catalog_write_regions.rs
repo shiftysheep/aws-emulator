@@ -22,7 +22,7 @@
 //! bound and one past it, in several scripts and byte widths.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::{serves_region, API_REGION};
+use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::{performs_in_region, API_REGION};
 
 use crate::region_gate::{
     every_region_spelling, expected_refusal_message, region_spellings, REGION_SCOPED_OPERATION,
@@ -126,7 +126,7 @@ async fn the_catalog_write_is_served_for_the_region_that_performs_it_and_refused
                 region,
             )
             .await;
-            if serves_region(region) {
+            if performs_in_region(region, REGION_SCOPED_OPERATION) {
                 assert_eq!(
                     status, 200,
                     "case {case:?}: expected the write to be served, got {status} with {written}"

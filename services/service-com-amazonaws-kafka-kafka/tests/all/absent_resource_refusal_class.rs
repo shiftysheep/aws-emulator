@@ -60,10 +60,11 @@ const NOT_FOUND_CODE: &str = "NotFoundException";
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The whole message the REPLICATOR surface states that condition with: the
-/// service's SAME fixed sentence, whole — an absence is stated in that sentence
-/// and nothing else on every family of this service, the member at fault
-/// travelling in `invalidParameter` alone.
-const REPLICATOR_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
+/// service's SAME fixed sentence, stated behind the `Invalid parameter <member>: `
+/// framing the replication plane names a parameter at fault with — the member
+/// travelling in `invalidParameter` beside it.
+const REPLICATOR_NOT_FOUND: &str =
+    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
 
 /// The status and wire code an authorization refusal carries.
 const ACCESS_DENIED_STATUS: u16 = 403;

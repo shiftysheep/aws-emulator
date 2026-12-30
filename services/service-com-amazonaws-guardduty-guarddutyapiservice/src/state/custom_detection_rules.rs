@@ -108,8 +108,17 @@ pub fn custom_detection_rule_not_found_message(rule_id: &str) -> String {
 ///
 /// One constant for the rule and for the associations hanging off it
 /// ([`custom_detection_rule_association_arn`]), so no operation can report a path
-/// another one does not.
-pub(super) const CUSTOM_DETECTION_RULE_ARN_PATH: &str = "detection-rule/custom";
+/// another one does not — and so the tagging surface, which resolves an ARN back to
+/// the record it names (`crate::state::tagging`), reads the same spelling.
+pub const CUSTOM_DETECTION_RULE_ARN_PATH: &str = "detection-rule/custom";
+
+/// The ARN resource-path segment one rule's ASSOCIATIONS hang off
+/// ([`custom_detection_rule_association_arn`] builds it, and the tagging surface
+/// resolves an association ARN back to its record through it), which is also the
+/// segment that resource's own REST URI uses
+/// (`smithy_query(operation="GetCustomDetectionRuleAssociation")` reports
+/// `/custom-detection-rule/rule/{RuleId}/association/{AssociationId}`).
+pub const CUSTOM_DETECTION_RULE_ASSOCIATION_ARN_SEGMENT: &str = "association";
 
 /// The account segment of an ARN whose resource Amazon Web Services itself owns.
 ///
@@ -305,7 +314,10 @@ pub fn custom_detection_rule_association_arn(
     ::engine::emulator_arn(
         GUARDDUTY_ARN_SERVICE,
         region,
-        &format!("{CUSTOM_DETECTION_RULE_ARN_PATH}/{rule_id}/association/{association_id}"),
+        &format!(
+            "{CUSTOM_DETECTION_RULE_ARN_PATH}/{rule_id}/\
+             {CUSTOM_DETECTION_RULE_ASSOCIATION_ARN_SEGMENT}/{association_id}"
+        ),
     )
 }
 

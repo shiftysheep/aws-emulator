@@ -1065,6 +1065,29 @@ fn behavior_member_refusal(config: &DistributionConfig) -> Option<ConfigMemberRe
                     },
                 ));
             }
+            // Each NAME the legacy cache key is keyed on is bounded in length by the published
+            // per-name maximum ([`MAX_QUERY_STRING_CACHE_KEY_NAME`]): a longer one names no query
+            // string parameter the cache could be keyed on, so the whole list is refused as the
+            // parameter it arrived in ([`parameter_settings_invalid_message`]) — on every payload
+            // that states such a cache key, before anything is stored.
+            let oversize = forwarded
+                .query_string_cache_keys
+                .as_ref()
+                .and_then(|keys| keys.items.as_ref())
+                .is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|name| name.chars().count() > MAX_QUERY_STRING_CACHE_KEY_NAME)
+                });
+            if oversize {
+                return Some(ConfigMemberRefusal::InvalidArgument(
+                    crate::ops::types::InvalidArgument {
+                        message: Some(parameter_settings_invalid_message(
+                            QUERY_STRING_CACHE_KEYS_PARAMETER,
+                        )),
+                    },
+                ));
+            }
         }
         // The pairs the ordering rule constrains, each compared only where the configuration
         // supplies both members of it — the same reading [`super::cache_policy_config_invalid`]
@@ -1675,9 +1698,47 @@ pub const TOO_MANY_COOKIE_NAMES_MESSAGE: &str =
 pub const TOO_MANY_HEADERS_IN_FORWARDED_VALUES_MESSAGE: &str =
     "Your request contains too many headers in forwarded values.";
 
-/// `TooManyQueryStringParameters`'s message, as the model documents the shape.
+/// `TooManyQueryStringParameters`'s message, on the wire.
+///
+/// It names the cache-key SETTINGS the parameters travel in and the scope the quota is published
+/// for — the per-cache-behaviour one, as the sibling per-behaviour quotas name their own
+/// ([`TOO_MANY_COOKIE_NAMES_MESSAGE`]) — and nothing of the request: neither the count a
+/// configuration states, the quota itself nor any parameter name is part of what the caller has to
+/// fix. Recorded behaviour, which differs from the sentence the model's documentation of the shape
+/// uses for the same condition ("Your request contains too many query string parameters") — do not
+/// "correct" this constant to the documentation sentence.
 pub const TOO_MANY_QUERY_STRING_PARAMETERS_MESSAGE: &str =
-    "Your request contains too many query string parameters.";
+    "Your request contains more Querystring Parameters in Cache Key Settings than are allowed \
+     per CacheBehavior.";
+
+/// The longest ONE query string parameter name a cache behaviour may key its legacy cache key on.
+///
+/// `QueryStringCacheKeys$Items` is "a list that contains the query string parameters that you want
+/// CloudFront to use as a basis for caching for a cache behavior", and its member is a plain
+/// `string` the model constrains no further (`smithy_query(query="shape",\
+/// shape="QueryStringCacheKeys")` — no `@length` on the list's member), so nothing refuses a longer
+/// name before a handler runs. CloudFront publishes a maximum of 128 characters for a query string
+/// parameter name in cache key settings ("Quotas", the cache-key quotas), which is where this
+/// number comes from, and the corpus brackets it there. Over it, the refusal is the modelled
+/// `InvalidArgument` naming the parameter the list arrived in
+/// ([`parameter_settings_invalid_message`]).
+pub const MAX_QUERY_STRING_CACHE_KEY_NAME: usize = 128;
+
+/// The name the WIRE reports `ForwardedValues$QueryStringCacheKeys` under, which is the name
+/// CloudFront's refusal of that list carries.
+pub const QUERY_STRING_CACHE_KEYS_PARAMETER: &str = "QueryStringCacheKeys";
+
+/// The sentence CloudFront refuses a LIST-valued parameter whose entries it will not key a cache on
+/// with: fixed text naming the PARAMETER the list arrived in, and nothing of the request — neither
+/// the entry that failed, the rest of the list nor the bound it passed.
+///
+/// The form this service words a refusal of the SETTINGS a member states in, beside the family that
+/// words a refusal of one value ([`super::invalid_parameter_message`],
+/// [`super::parameter_too_big_message`]): what the caller has to fix is the list, not the one entry
+/// the service happened to read first. Recorded behaviour.
+pub fn parameter_settings_invalid_message(parameter: &str) -> String {
+    format!("The parameter {parameter} settings are invalid.")
+}
 
 /// The characters a default root object's name may carry.
 ///

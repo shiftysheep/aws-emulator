@@ -367,6 +367,17 @@ pub fn is_aws_managed_policy_arn(arn: &str) -> bool {
 /// them — what it reports is a fact about the domain, not about the call.
 pub const POLICY_TAGS_UNSUPPORTED_DOMAIN: &str = "Tags not supported for policies in this domain";
 
+/// What IAM answers a DELETE addressed to a policy outside the caller's own account with: an
+/// ARN in AWS's own managed-policy namespace ([`is_aws_managed_policy_arn`]), which names a
+/// policy AWS owns rather than one of this account's.
+///
+/// Entirely fixed text — it names neither the policy nor the account, because what it reports
+/// is that the policy is not this account's to delete — and it is an AUTHORIZATION failure
+/// rather than a bad value: the caller is refused for WHOSE policy it addressed, and no
+/// `Allow` of this account's can lift that.
+pub const CANNOT_DELETE_POLICY_OUTSIDE_THE_ACCOUNT: &str =
+    "Cannot delete policies outside your own account.";
+
 /// The friendly name AWS publishes the policy granting FULL administrative access to an
 /// account under.
 ///

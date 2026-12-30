@@ -310,18 +310,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bought is held by the region that minted it: a token first used at another
         // regional endpoint has no record here, so this request creates its own rule
         // instead of reporting one this endpoint could not then read back.
-        if let Some(token) = input.client_request_token.as_deref() {
-            if let Some(previous) = store.idempotent_request(&region, Self::NAME, token) {
-                if previous.fingerprint != fingerprint {
-                    return Err(invalid(format!(
-                        "ClientRequestToken {token} was already used with different parameters"
-                    )));
-                }
-                // Same token, same parameters: report the rule that token created.
-                return Ok(CreateNotificationRuleOutput {
-                    arn: Some(previous.arn.clone()),
-                });
-            }
+        //
+        // When the replay is judged, and the sentence a replay that changed a parameter is
+        // refused with, are the ledger's business and live beside it
+        // (`crate::state::replayed_request`), as every other refusal class of this crate is
+        // declared beside its own condition: this path supplies only the modelled error
+        // constructor that class reaches, so the subscribing path cannot state a different
+        // sentence for it.
+        if let Some(previous) = store
+            .replayed_request(
+                &region,
+                Self::NAME,
+                input.client_request_token.as_deref(),
+                &fingerprint,
+            )
+            .map_err(invalid)?
+        {
+            // Same token, same parameters: report the rule that token created.
+            return Ok(CreateNotificationRuleOutput {
+                arn: Some(previous.arn.clone()),
+            });
         }
 
         // A rule name identifies the rule within the ACCOUNT, so a name any rule of the

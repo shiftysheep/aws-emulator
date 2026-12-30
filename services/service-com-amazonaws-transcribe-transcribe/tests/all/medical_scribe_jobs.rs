@@ -20,22 +20,24 @@
 //! The name a job is read, started and deleted by is the one the start request
 //! spelled, case included, so spellings differing only in letter case name different
 //! jobs.
-
-use std::time::Duration;
+//!
+//! NOTHING HERE WAITS OUT A SPAN. A job's `IN_PROGRESS -> COMPLETED` transition is due
+//! at an instant stored on its record, so a test whose premise is a job STILL being
+//! processed holds that instant out of reach as the job is started
+//! (`crate::transcription_jobs::hold_jobs_in_flight`), and one whose premise is a
+//! FINISHED job makes the transition fall due
+//! (`crate::transcription_jobs::release_held_job_completions`) and then POLLS this
+//! family's own reader until the status reports it materialised
+//! (`crate::transcription_jobs::Transcribe::medical_scribe_job_settled`, the crate's
+//! poll-until helper). The state every asserted call meets is then the state a fast host
+//! meets, whatever this host is doing.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_transcribe_transcribe::state::DEFAULT_NOTE_TEMPLATE;
 
-use crate::transcription_jobs::{callers_address, Transcribe};
-
-/// Long enough for the `IN_PROGRESS -> COMPLETED` transition of a job started during
-/// the test to have fallen due: one span of `crate::state::JOB_TRANSITION_DELAY`
-/// (500 ms), with room for a slow machine.
-///
-/// Waited out with `std::thread::sleep`: the workspace enables tokio's `macros`,
-/// `rt` and `rt-multi-thread` features only, so `tokio::time::sleep` is not
-/// available here.
-const PAST_THE_TRANSITION: Duration = Duration::from_millis(900);
+use crate::transcription_jobs::{
+    callers_address, hold_jobs_in_flight, release_held_job_completions, Transcribe,
+};
 
 /// A valid `DataAccessRoleArn`, whose `@pattern` pins it to an IAM role ARN
 /// (`smithy_query(query="operation", operation="StartMedicalScribeJob")`).
@@ -350,17 +352,9 @@ async fn a_medical_scribe_job_completes_once_its_processing_span_has_elapsed() {
 
         // Nothing sleeps inside the service: the transition is due at an instant stored
         // on the record, so each row looks again until its job has settled rather than
-        // waiting out a span (`Transcribe::job_settled`, the crate's poll-until helper).
-        let job = transcribe
-            .job_settled(
-                "GetMedicalScribeJob",
-                "MedicalScribeJobName",
-                "MedicalScribeJob",
-                "MedicalScribeJobStatus",
-                &name,
-                None,
-            )
-            .await;
+        // waiting out a span (`Transcribe::medical_scribe_job_settled`, the crate's
+        // poll-until helper).
+        let job = transcribe.medical_scribe_job_settled(&name, None).await;
         assert_eq!(
             job["MedicalScribeJobStatus"],
             json!("COMPLETED"),
@@ -400,7 +394,7 @@ async fn a_medical_scribe_job_completes_once_its_processing_span_has_elapsed() {
 
 #[tokio::test]
 async fn a_terminal_medical_scribe_job_is_deletable_exactly_once() {
-    let transcribe = Transcribe::new();
+    let (transcribe, engine) = Transcribe::new_keeping_its_engine();
     create_named_resources(&transcribe).await;
 
     for (case, request) in start_requests() {
@@ -409,10 +403,21 @@ async fn a_terminal_medical_scribe_job_is_deletable_exactly_once() {
             .await
             .ok(case);
     }
-    std::thread::sleep(PAST_THE_TRANSITION);
+    // The completion each started job is owed falls due now
+    // (`release_held_job_completions`), exactly as it would on a host that spent the span
+    // getting here, and each row is then POLLED until its own reader reports that
+    // transition materialised — the condition, not a span.
+    release_held_job_completions(&engine);
 
     for (case, request) in start_requests() {
         let name = job_name(&request);
+        let finished = transcribe.medical_scribe_job_settled(&name, None).await;
+        assert_eq!(
+            finished["MedicalScribeJobStatus"],
+            json!("COMPLETED"),
+            "case {case:?}: a job whose processing has finished must be COMPLETED, got {:?}",
+            finished["MedicalScribeJobStatus"]
+        );
 
         let deleted = delete(&transcribe, &name).await;
         deleted.ok_status(case, 200);
@@ -442,7 +447,7 @@ async fn a_terminal_medical_scribe_job_is_deletable_exactly_once() {
 
 #[tokio::test]
 async fn a_medical_scribe_job_the_service_is_still_working_on_is_not_deletable() {
-    let transcribe = Transcribe::new();
+    let (transcribe, engine) = Transcribe::new_keeping_its_engine();
     create_named_resources(&transcribe).await;
 
     for (case, request) in start_requests() {
@@ -451,11 +456,17 @@ async fn a_medical_scribe_job_the_service_is_still_working_on_is_not_deletable()
             .call("StartMedicalScribeJob", request.clone())
             .await
             .ok(case);
+        // Held in flight as it is started (`hold_jobs_in_flight`): the completion this
+        // service owes a started job is due at an instant stored on its record, so the
+        // premise the refusal below rests on — the job still being processed — is held by
+        // moving that instant out of reach rather than by this host reaching the delete
+        // before it falls due.
+        hold_jobs_in_flight(&engine);
 
-        // Straight after the start the job is IN_PROGRESS — a non-terminal status, so
-        // the delete is refused and the record survives it. The refusal is the job
-        // families' own fixed sentence for that condition, which carries neither the
-        // name asked about nor the status the job is in.
+        // The job is therefore IN_PROGRESS — a non-terminal status — when the delete
+        // arrives, so the delete is refused and the record survives it. The refusal is
+        // the job families' own fixed sentence for that condition, which carries neither
+        // the name asked about nor the status the job is in.
         let refused = delete(&transcribe, &name).await;
         refused.refused(case, 400, "BadRequestException");
         let message = refused.error_message(case);
@@ -474,12 +485,20 @@ async fn a_medical_scribe_job_the_service_is_still_working_on_is_not_deletable()
         );
     }
 
-    // Once the clock owes them COMPLETED, the same deletes succeed.
-    std::thread::sleep(PAST_THE_TRANSITION);
+    // Once the clock owes them COMPLETED, the same deletes succeed: every held completion
+    // falls due (`release_held_job_completions`) and each job is then POLLED until its own
+    // reader reports the terminal status (`Transcribe::medical_scribe_job_settled`).
+    release_held_job_completions(&engine);
     for (case, request) in start_requests() {
-        delete(&transcribe, &job_name(&request))
-            .await
-            .ok_status(case, 200);
+        let name = job_name(&request);
+        let finished = transcribe.medical_scribe_job_settled(&name, None).await;
+        assert_eq!(
+            finished["MedicalScribeJobStatus"],
+            json!("COMPLETED"),
+            "case {case:?}: a job whose processing has finished must be COMPLETED, got {:?}",
+            finished["MedicalScribeJobStatus"]
+        );
+        delete(&transcribe, &name).await.ok_status(case, 200);
     }
 }
 
@@ -713,7 +732,7 @@ async fn medical_scribe_job_names_differing_only_in_case_are_different_jobs() {
     const FIRST_MEDIA: &str = "s3://example-media/first-spelling.flac";
     const SECOND_MEDIA: &str = "s3://example-media/second-spelling.wav";
 
-    let transcribe = Transcribe::new();
+    let (transcribe, engine) = Transcribe::new_keeping_its_engine();
 
     for (case, first, second) in case_variant_names() {
         transcribe
@@ -752,10 +771,21 @@ async fn medical_scribe_job_names_differing_only_in_case_are_different_jobs() {
         }
     }
 
-    // One wait for every row, so each job is terminal and therefore deletable.
-    std::thread::sleep(PAST_THE_TRANSITION);
+    // Every started job's completion falls due (`release_held_job_completions`), and the
+    // spelling about to be deleted is POLLED until its own reader reports the terminal
+    // status a delete needs (`Transcribe::medical_scribe_job_settled`) — the condition,
+    // not a span.
+    release_held_job_completions(&engine);
 
     for (case, first, second) in case_variant_names() {
+        let finished = transcribe.medical_scribe_job_settled(&first, None).await;
+        assert_eq!(
+            finished["MedicalScribeJobStatus"],
+            json!("COMPLETED"),
+            "case {case:?}: a job whose processing has finished must be COMPLETED, got {:?}",
+            finished["MedicalScribeJobStatus"]
+        );
+
         delete(&transcribe, &first).await.ok_status(case, 200);
 
         // Deleting one spelling removes only that record.

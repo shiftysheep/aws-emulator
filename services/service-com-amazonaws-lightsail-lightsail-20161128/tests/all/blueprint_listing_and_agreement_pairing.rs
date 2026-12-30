@@ -27,9 +27,10 @@
 use std::collections::BTreeMap;
 
 use crate::instance_lifecycle::Emulator;
+use crate::published_catalog_row_set::FIRST_PARTY_IMAGE_IDS;
 use crate::published_catalog_text_and_links::{
     agreement_document_path, blueprint_catalog, image_of, text, AWS_PRODUCT_PAGE_PREFIX,
-    LISTING_USAGE_TERMS_FRAGMENT, MARKETPLACE_LISTING_PATH,
+    LISTING_USAGE_TERMS_FRAGMENT, MARKETPLACE_LISTING_PATH, MARKETPLACE_PATH,
 };
 
 /// Which form the agreement a row reports takes, and the document it names where a recorded
@@ -182,6 +183,16 @@ const PAIRS: &[Pair] = &[
         page: Page::Published("https://aws.amazon.com/lightsail/features/#topic-0"),
         agreement: Agreement::Document(Some(SERVICE_AGREEMENT)),
     },
+    // The other image this service publishes itself, whose product is ALSO published as a vendor's
+    // packaged image on a listing of its own: the first-party row carries the page of the AWS
+    // product site that image set is offered under and the service's own agreement document, where
+    // the packaged row carries that vendor listing and the terms on it — so the pair is the ROW's
+    // and not the product's.
+    Pair {
+        blueprint_id: "wordpress_ls_1_0",
+        page: Page::Published("https://aws.amazon.com/lightsail/features/#topic-0"),
+        agreement: Agreement::Document(Some(SERVICE_AGREEMENT)),
+    },
     // The application stacks: AWS publishes each on a Marketplace listing named by a product code
     // this catalog does not hold, so neither link is reported for them.
     Pair {
@@ -318,7 +329,8 @@ async fn no_published_image_carries_another_image_s_listing_or_agreement() {
         catalog.len()
     );
 
-    // One listing belongs to one image, so no two rows report the same page.
+    // One Marketplace listing belongs to one product, so no two rows report the same listing; a
+    // page of the AWS product site is published for an image SET, which the rows of that set share.
     let mut listings: BTreeMap<String, String> = BTreeMap::new();
     // An agreement DOCUMENT is published for a product, which the releases of one family share —
     // so the rows reporting one document are all of one family, and never two families.
@@ -341,11 +353,13 @@ async fn no_published_image_carries_another_image_s_listing_or_agreement() {
                 && product_url.len() > AWS_PRODUCT_PAGE_PREFIX.len(),
             "case {case}: expected the AWS page published for this image, got {product_url:?}"
         );
-        if let Some(owner) = listings.insert(product_url.clone(), case.clone()) {
-            panic!(
-                "case {case}: expected this image's own listing, but {owner} reports \
-                 {product_url:?} too"
-            );
+        if product_url.contains(MARKETPLACE_PATH) {
+            if let Some(owner) = listings.insert(product_url.clone(), case.clone()) {
+                panic!(
+                    "case {case}: expected this image's own listing, but {owner} reports \
+                     {product_url:?} too"
+                );
+            }
         }
 
         // An image this catalog can name no agreement for reports no `licenseUrl` at all: the
@@ -382,6 +396,20 @@ async fn no_published_image_carries_another_image_s_listing_or_agreement() {
     }
 
     for (document, images) in &documents {
+        // The SERVICE's own agreement is published for the service rather than for one vendor's
+        // product, so the rows reporting that one document are exactly the images this service
+        // publishes ITSELF — a vendor-packaged row reporting the service's terms would still
+        // fail here.
+        if document == SERVICE_AGREEMENT {
+            assert!(
+                images
+                    .iter()
+                    .all(|blueprint_id| FIRST_PARTY_IMAGE_IDS.contains(&blueprint_id.as_str())),
+                "case {document}: the service's own agreement is published for the images it \
+                 offers itself ({FIRST_PARTY_IMAGE_IDS:?}), got {images:?}"
+            );
+            continue;
+        }
         let families: Vec<&str> = images
             .iter()
             .map(|blueprint_id| family_of(blueprint_id))

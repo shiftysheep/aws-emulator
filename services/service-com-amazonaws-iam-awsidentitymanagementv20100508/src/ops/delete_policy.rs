@@ -210,23 +210,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // This operation deletes a managed policy of the ACCOUNT: an ARN in AWS's own
-        // managed-policy namespace names a policy AWS owns and an account cannot
-        // remove, so such an ARN is an out-of-range value for this parameter rather
-        // than a missing entity — the same rule, and the same refusal, `TagPolicy`
-        // applies to a change of an AWS-owned policy. The refusal does not depend on
-        // whether this emulator's catalog carries that entry, because no entry of it
-        // could be deleted either.
+        // This operation deletes a managed policy of the CALLER'S OWN account: an ARN in AWS's
+        // own managed-policy namespace names a policy AWS owns, not one of this account's, so
+        // IAM answers the delete as an AUTHORIZATION failure rather than as a bad value, with
+        // the fixed sentence that states the rule and names nothing of the request. The
+        // refusal does not depend on whether this emulator's catalog carries that entry,
+        // because no policy AWS owns could be deleted either. An ARN naming ANOTHER ACCOUNT is
+        // a different answer: this account can see no policy of another account's, so such an
+        // ARN resolves to nothing and is reported as the absence every other reader of the
+        // member reports it as (`tests/all/policy_arn_absence_wording.rs`).
         if crate::state::is_aws_managed_policy_arn(&input.policy_arn) {
-            return Err(DeletePolicyErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(format!(
-                        "Policy {} is an AWS managed policy, which cannot be deleted.",
-                        input.policy_arn
-                    )),
-                },
-            )
-            .into());
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                crate::state::CANNOT_DELETE_POLICY_OUTSIDE_THE_ACCOUNT,
+            ));
         }
 
         let mut store = state.lock();

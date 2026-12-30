@@ -41,15 +41,24 @@ pub fn principal_json(principal: &str) -> String {
         return json_string(principal);
     }
     if is_account_id(principal) {
-        return json_object(&[(
-            "AWS",
-            json_string(&format!("arn:aws:iam::{principal}:root")),
-        )]);
+        return json_object(&[(AWS_PRINCIPAL_KEY, json_string(&root_user_arn(principal)))]);
     }
     if principal.starts_with("arn:") {
-        return json_object(&[("AWS", json_string(principal))]);
+        return json_object(&[(AWS_PRINCIPAL_KEY, json_string(principal))]);
     }
     json_object(&[("Service", json_string(principal))])
+}
+
+/// The ARN of one account's ROOT USER, which is what the IAM policy language writes an account
+/// id as.
+///
+/// The ONE spelling of it in this crate, so the principal a grant is rendered with
+/// ([`principal_json`]) and the principal a supplied policy document is held in
+/// ([`with_canonical_account_principals`]) cannot disagree about the form — or, if the
+/// partition ever stops being the one this emulator mints every ARN in, about the partition.
+#[must_use]
+pub fn root_user_arn(account: &str) -> String {
+    format!("arn:aws:iam::{account}:root")
 }
 
 /// One statement of a function's resource-based policy: exactly the grant one
@@ -151,6 +160,86 @@ impl PolicyStatement {
 /// The member of a policy document that carries its statements, as the IAM policy
 /// language names it.
 pub(super) const POLICY_STATEMENT_MEMBER: &str = "Statement";
+
+/// The member of a policy statement naming WHO it is about, and the key inside it that names
+/// an Amazon Web Services principal, as the IAM policy language names them.
+const PRINCIPAL_MEMBER: &str = "Principal";
+const AWS_PRINCIPAL_KEY: &str = "AWS";
+
+/// `document` with every `AWS` principal it names written in the one form the policy language
+/// holds it in: an ACCOUNT ID alone names that account's root user, which the language writes
+/// as that user's ARN.
+///
+/// The same reading [`principal_json`] applies to the principal an `AddPermission` grant names
+/// ("an account id is that account's root principal, written as its ARN"), applied to the
+/// document a caller supplies whole — so a policy reads back naming the same principal however
+/// the two calls wrote it, and a reader matching the root user's ARN finds the grant an account
+/// id asked for.
+///
+/// Every other value is left exactly as supplied: a value already an ARN names the user or role
+/// it is, the wildcard names every principal, and a domain-style identifier names a service.
+/// A document that is somehow not the JSON object it was accepted as is left untouched, which
+/// is what keeps this from deciding anything about a value it cannot read.
+#[must_use]
+pub fn with_canonical_account_principals(document: &str) -> String {
+    let Ok(mut parsed) = ::serde_json::from_str::<::serde_json::Value>(document) else {
+        return document.to_string();
+    };
+    let Some(statements) = parsed.get_mut(POLICY_STATEMENT_MEMBER) else {
+        return document.to_string();
+    };
+    // The language admits a single statement as well as a list of them, so one object is read
+    // as one statement — the same rule [`PolicyRecord::with_document_statements`] reads them by.
+    let mut rewritten = false;
+    match statements {
+        ::serde_json::Value::Array(listed) => {
+            for statement in listed.iter_mut() {
+                rewritten |= canonicalise_principal(statement);
+            }
+        }
+        single => rewritten = canonicalise_principal(single),
+    }
+    // A document naming no account id is reported as it was supplied, down to the order its
+    // members were written in: only a document this really rewrote is re-serialized.
+    match rewritten {
+        true => parsed.to_string(),
+        false => document.to_string(),
+    }
+}
+
+/// One statement's `Principal.AWS` rewritten in place, for every account id it names, and
+/// whether anything was rewritten — the member carries one value or a list of them, so both are
+/// walked.
+fn canonicalise_principal(statement: &mut ::serde_json::Value) -> bool {
+    let Some(named) = statement
+        .get_mut(PRINCIPAL_MEMBER)
+        .and_then(|principal| principal.get_mut(AWS_PRINCIPAL_KEY))
+    else {
+        return false;
+    };
+    match named {
+        // Counted with a loop rather than with `any`, which short-circuits: every account id of
+        // the list is rewritten, not only the first.
+        ::serde_json::Value::Array(listed) => {
+            let mut rewritten = false;
+            for value in listed.iter_mut() {
+                rewritten |= canonicalise_account_id(value);
+            }
+            rewritten
+        }
+        single => canonicalise_account_id(single),
+    }
+}
+
+/// One principal value rewritten as the root user's ARN, where it is an account id alone, and
+/// whether it was.
+fn canonicalise_account_id(value: &mut ::serde_json::Value) -> bool {
+    let Some(account) = value.as_str().filter(|value| is_account_id(value)) else {
+        return false;
+    };
+    *value = ::serde_json::Value::String(root_user_arn(account));
+    true
+}
 
 /// The member of a policy statement that carries its id, as the IAM policy language
 /// names it; it is the `StatementId` an `AddPermission` grant was made under.
@@ -257,15 +346,19 @@ impl PolicyRecord {
     /// IAM policy document reports it in (`service_common::iam_policy_rendering`) — the
     /// insignificant whitespace between its JSON tokens dropped, and an element the policy
     /// language types as a string or an array of them written as the string when the caller
-    /// wrote a one-element array. Everything else is the caller's: member order, the
-    /// spelling of every value, and every byte inside a string literal. So the policy a
-    /// caller reads back is the same text whatever layout it was submitted in, and putting
-    /// back what was read stores the same bytes again.
+    /// wrote a one-element array — and every `AWS` principal it names is written in the one
+    /// form the policy language holds it in ([`with_canonical_account_principals`]).
+    /// Everything else is the caller's: member order, the spelling of every value, and every
+    /// byte inside a string literal. So the policy a caller reads back is the same text
+    /// whatever layout it was submitted in, and putting back what was read stores the same
+    /// bytes again.
     #[must_use]
     pub fn of_document(document: String) -> Self {
         Self {
             statements: Vec::new(),
-            document: Some(::service_common::iam_policy_rendering::rendered(&document)),
+            document: Some(::service_common::iam_policy_rendering::rendered(
+                &with_canonical_account_principals(&document),
+            )),
             revision_id: mint_revision_id(),
         }
     }
@@ -385,5 +478,152 @@ impl PolicyRecord {
     #[must_use]
     pub fn measured_size(&self) -> usize {
         self.to_json().len() + POLICY_SIZE_STATEMENT_OVERHEAD_BYTES * self.statement_count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: an `AWS` principal a policy document names as an ACCOUNT ID alone is held as that
+    /// account's root user, which the policy language writes as that user's ARN — and every
+    /// other principal is held exactly as it was supplied.
+    ///
+    /// The rows span what the rule generalises over: where the account id sits (the one
+    /// statement of a document, one of several, one element of a list of principals), the other
+    /// forms a principal takes (an ARN, the wildcard, a service), and the two documents this
+    /// decides nothing about (one naming no principal at all, and one that is no policy).
+    #[test]
+    fn an_account_id_principal_is_held_as_that_accounts_root_user() {
+        // (case, the document supplied, the principal values it must then name).
+        let rows: &[(&str, ::serde_json::Value, &[&str])] = &[
+            (
+                "one statement naming an account id",
+                ::serde_json::json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Principal": { "AWS": "000000000000" },
+                        "Action": "lambda:InvokeFunction",
+                    }],
+                }),
+                &["arn:aws:iam::000000000000:root"],
+            ),
+            (
+                "a document whose single statement is written as one object",
+                ::serde_json::json!({
+                    "Statement": {
+                        "Effect": "Allow",
+                        "Principal": { "AWS": "210987654321" },
+                        "Action": "lambda:InvokeFunction",
+                    },
+                }),
+                &["arn:aws:iam::210987654321:root"],
+            ),
+            (
+                "several statements, one of which names an account id",
+                ::serde_json::json!({
+                    "Statement": [
+                        {
+                            "Effect": "Allow",
+                            "Principal": { "Service": "s3.amazonaws.com" },
+                            "Action": "lambda:InvokeFunction",
+                        },
+                        {
+                            "Effect": "Allow",
+                            "Principal": { "AWS": "123456789012" },
+                            "Action": "lambda:InvokeFunction",
+                        },
+                    ],
+                }),
+                &["s3.amazonaws.com", "arn:aws:iam::123456789012:root"],
+            ),
+            (
+                "a list of principals, mixing an account id with an ARN",
+                ::serde_json::json!({
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Principal": {
+                            "AWS": ["000000000000", "arn:aws:iam::000000000000:role/invoker"],
+                        },
+                        "Action": "lambda:InvokeFunction",
+                    }],
+                }),
+                &[
+                    "arn:aws:iam::000000000000:root",
+                    "arn:aws:iam::000000000000:role/invoker",
+                ],
+            ),
+            (
+                "a principal already written as an ARN",
+                ::serde_json::json!({
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Principal": { "AWS": "arn:aws:iam::000000000000:user/someone" },
+                        "Action": "lambda:InvokeFunction",
+                    }],
+                }),
+                &["arn:aws:iam::000000000000:user/someone"],
+            ),
+            (
+                "the wildcard, which names every principal",
+                ::serde_json::json!({
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Principal": { "AWS": "*" },
+                        "Action": "lambda:InvokeFunction",
+                    }],
+                }),
+                &["*"],
+            ),
+            (
+                "a statement naming no principal at all",
+                ::serde_json::json!({
+                    "Statement": [{ "Effect": "Allow", "Action": "lambda:InvokeFunction" }],
+                }),
+                &[],
+            ),
+        ];
+        for (case, document, expected) in rows {
+            let held = with_canonical_account_principals(&document.to_string());
+            let parsed: ::serde_json::Value =
+                ::serde_json::from_str(&held).expect("the document still parses");
+            let statements = match parsed.get(POLICY_STATEMENT_MEMBER) {
+                Some(::serde_json::Value::Array(listed)) => listed.clone(),
+                Some(single) => vec![single.clone()],
+                None => Vec::new(),
+            };
+            let mut named: Vec<String> = Vec::new();
+            for statement in &statements {
+                let Some(principal) = statement.get(PRINCIPAL_MEMBER) else {
+                    continue;
+                };
+                for key in [AWS_PRINCIPAL_KEY, "Service"] {
+                    match principal.get(key) {
+                        Some(::serde_json::Value::Array(listed)) => named.extend(
+                            listed
+                                .iter()
+                                .filter_map(::serde_json::Value::as_str)
+                                .map(str::to_string),
+                        ),
+                        Some(::serde_json::Value::String(single)) => named.push(single.clone()),
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(
+                named, *expected,
+                "case {case:?}: expected the policy to name {expected:?}, got {named:?} in {held}"
+            );
+        }
+        // A value that is no policy document at all is left exactly as it came: nothing can be
+        // read off it to rewrite.
+        let not_a_policy = "not a policy";
+        let held = with_canonical_account_principals(not_a_policy);
+        assert_eq!(
+            held, not_a_policy,
+            "case \"a value that is no policy document\": expected it to be left as supplied, \
+             got {held:?}"
+        );
     }
 }

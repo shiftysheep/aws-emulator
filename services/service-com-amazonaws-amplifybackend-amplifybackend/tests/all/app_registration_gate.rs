@@ -24,7 +24,7 @@
 //! `MultiServiceRouter::dispatch`, so the gate and the envelope are exercised on the same
 //! wire path a served request takes; the same rule with the Amplify control plane mounted
 //! beside this service, and its app minted by Amplify's own `CreateApp`, is
-//! `core/router/tests/all/amplifybackend_app_registration.rs`.
+//! `crate::amplify_registry`.
 
 use std::sync::Arc;
 

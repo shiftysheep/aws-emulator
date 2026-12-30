@@ -425,6 +425,7 @@ impl CachedToken {
     }
 }
 
+
 /// Per-service state for com-amazonaws-credentialbroker-awstesseradataplane. A handler reaches it through [`service_state`].
 ///
 /// No credential provider is held here: a provider belongs to the control plane, and an ARN
@@ -557,6 +558,62 @@ impl ComAmazonawsCredentialbrokerAwstesseradataplaneState {
             self.token_cache.remove(&evicted);
         }
         self.token_cache.insert(key, token);
+    }
+
+    /// The broker obtained a token for `grant` from `provider`: mint it, hold it until it
+    /// expires, and — where a consent session is what granted it — hold it on that session.
+    ///
+    /// The ONE place everything that makes up "the broker obtained a token" is decided, so
+    /// every operation that obtains one stamps the same expiry, mints the same claims and holds
+    /// it under the same entry: the token is unique by this store's own sequence, it expires
+    /// [`CredentialProvider::cached_token_lifetime`] after `now`, its claims are `grant`'s, and
+    /// it is held under what it was obtained for ([`TokenCacheKey`]) together with the identity
+    /// it represents.
+    ///
+    /// `held_on` names the consent session the token belongs to, for the grant an end user's
+    /// consent grants: that session holds the token and is [`SessionState::Completed`], since a
+    /// session whose consent produced a token has completed its flow. `None` is a token no
+    /// consent session granted. A `held_on` naming a session this store does not hold writes
+    /// NOTHING and answers `None` — a token the next call naming that session could not be
+    /// answered with is no token obtained for it.
+    ///
+    /// Answers the entry the token is held under, which is what a caller reads it back by
+    /// ([`Self::cached_token`]), so what the caller reports is what this store holds rather than
+    /// a local copy of it.
+    pub fn obtain_token(
+        &mut self,
+        provider: &CredentialProvider,
+        grant: &TokenGrant<'_>,
+        now: SystemTime,
+        held_on: Option<&str>,
+    ) -> Option<TokenCacheKey> {
+        if held_on.is_some_and(|session_uri| !self.sessions.contains_key(session_uri)) {
+            return None;
+        }
+        let sequence = self.next_sequence();
+        let expires_at = instant_after(now, provider.cached_token_lifetime());
+        let access_token = mint_access_token(provider, grant, now, expires_at, sequence);
+        let cache_key = TokenCacheKey::new(
+            &provider.arn,
+            grant.grant_type,
+            grant.scopes,
+            grant.audiences,
+            grant.resources,
+        );
+        if let Some(session) = held_on.and_then(|session_uri| self.sessions.get_mut(session_uri)) {
+            session.state = SessionState::Completed;
+            session.access_token = Some(access_token.clone());
+            session.expires_at = Some(expires_at);
+        }
+        self.cache_token(
+            cache_key.clone(),
+            CachedToken {
+                access_token,
+                expires_at,
+                subject: grant.subject.to_string(),
+            },
+        );
+        Some(cache_key)
     }
 
     /// How many tokens the broker holds — what a test reads to show a read cached nothing.
@@ -902,8 +959,37 @@ pub fn session_binding_url_not_allowed_message(
 
 /// How an absent member another member's value makes required is refused, in the wording a
 /// validation failure carries: the member, and what makes it required.
+///
+/// A requirement the model cannot express is the only part authored here. Everything else is
+/// the framework's own rendering of an absent member — the envelope, the member path, the
+/// `Member must not be null` requirement and the punctuation between them — so a requirement
+/// one member's value puts on another is refused in the words every other absent member is
+/// refused in, with the condition stated after the requirement.
+///
+/// The VALUE half is written exactly as this crate's framework-rendered refusals write it,
+/// through the one seam that decides it ([`crate::service::withholds_submitted_value`]), and
+/// dropped through the shared drop of that half
+/// ([`::service_common::validation_message::valueless_clause`]): a member whose value is
+/// credential material states none at all (`Value at '<member>' …`, neither the bytes a
+/// request carried nor the `null` an absent member is written with), and every other member
+/// keeps the `Value null` the framework writes for an absent one. So one member, absent,
+/// reads the same whether the framework refused it or a handler did.
 pub fn missing_member_message(member: &str, required_by: &str) -> String {
-    format!("1 validation error detected: Value null at '{member}' failed to satisfy constraint: Member must not be null when {required_by}")
+    let absent = ::aws_smithy_schema_server::Violation {
+        path: member.to_string(),
+        kind: ::aws_smithy_schema_server::ViolationKind::MissingRequiredMember,
+        // The member was not there at all, so there is no value to state even for a member
+        // whose value a clause would state.
+        value: None,
+        sensitive: false,
+    };
+    let stated = absent.message();
+    let withheld = crate::service::withholds_submitted_value(member)
+        .then(|| ::service_common::validation_message::valueless_clause(&absent))
+        .flatten();
+    let clause = format!("{} when {required_by}", withheld.unwrap_or(stated));
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
+        .unwrap_or(clause)
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
@@ -965,6 +1051,61 @@ mod refusal_wording_tests {
                     message, expected,
                     "case allowed={allowed:?} refused={refused:?}: expected {expected:?}, \
                      got {message:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: a handler-authored refusal about an absent member states the value half exactly
+    /// as the framework's own refusal of that member does — no value at all for a member whose
+    /// value this crate withholds, the framework's `Value null` for every other member.
+    #[test]
+    fn an_absent_member_is_refused_with_the_value_half_its_member_earns() {
+        // The conditions a handler states, spanning what makes one member required: the value
+        // of an enumerated member, the presence of another member, and a condition naming two.
+        const CONDITIONS: [&str; 3] = [
+            "grantType is AUTHORIZATION_CODE",
+            "grantType is TOKEN_EXCHANGE",
+            "sessionBindingUrl is present",
+        ];
+        // Rows span both sides of the withholding rule: the two members it names
+        // (src/service.rs), one of them inside the structure that holds it, and members it does
+        // not name — including one whose name merely ENDS in a withheld one.
+        let rows: &[(&str, bool)] = &[
+            ("sessionUri", true),
+            ("customState", true),
+            ("session.sessionUri", true),
+            ("credentialProviderArn", false),
+            ("grantType", false),
+            ("sessionBindingUrl", false),
+            ("forceAuthentication", false),
+            ("callerSessionUri", false),
+        ];
+
+        for (member, withheld) in rows {
+            for condition in CONDITIONS {
+                let message = missing_member_message(member, condition);
+                let requirement =
+                    format!("failed to satisfy constraint: Member must not be null when {condition}");
+                let expected = if *withheld {
+                    format!(
+                        "1 validation error detected: Value at '{member}' {requirement}"
+                    )
+                } else {
+                    format!(
+                        "1 validation error detected: Value null at '{member}' {requirement}"
+                    )
+                };
+                assert_eq!(
+                    message, expected,
+                    "case member={member:?} condition={condition:?}: expected {expected:?}, \
+                     got {message:?}"
+                );
+                assert_eq!(
+                    message.contains("Value null"),
+                    !*withheld,
+                    "case member={member:?} condition={condition:?}: a withheld member states \
+                     no value half, got {message:?}"
                 );
             }
         }

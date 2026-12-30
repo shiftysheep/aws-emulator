@@ -574,6 +574,7 @@ mod tests {
                         lambda_arn: "arn:aws:lambda:us-west-2:000000000000:function:tools"
                             .to_string(),
                         tool_schema: ToolSchema::S3(at("s3://schemas/tools.json")),
+                        propagated_headers_encoding: None,
                     },
                 )),
                 Some(("mcp.lambda.toolSchema.s3", "s3://schemas/tools.json")),
@@ -585,6 +586,7 @@ mod tests {
                         lambda_arn: "arn:aws:lambda:us-west-2:000000000000:function:tools"
                             .to_string(),
                         tool_schema: ToolSchema::inlinePayload(Vec::new()),
+                        propagated_headers_encoding: None,
                     },
                 )),
                 None,

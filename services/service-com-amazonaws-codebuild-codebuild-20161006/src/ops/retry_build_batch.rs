@@ -509,6 +509,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // client watching CodeBuild through EventBridge reacts to
         // (`crate::state::build_events`).
         crate::state::publish_build_state_changes(ctx.callback(), &state, &region).await;
+        // The builds this retry started RUN, exactly as the batch's first builds did
+        // (`crate::state::build_run::settle_due_builds_in_the_background`).
+        crate::state::settle_due_builds_in_the_background(ctx, &self.engine, &state, &region);
 
         Ok(RetryBuildBatchOutput {
             build_batch: Some(build_batch),

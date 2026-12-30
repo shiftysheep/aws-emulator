@@ -32,7 +32,13 @@
 //! 6. `DryRun` reports `DryRunOperation` and stores nothing — unless the request would have
 //!    been refused anyway, which is the answer it gets instead;
 //! 7. a `ClientToken` longer than this crate's bound is refused, and one at the bound is
-//!    accepted.
+//!    accepted;
+//! 8. a port range a filter scopes an end by is refused as the whole RANGE — the range member,
+//!    with `FilterPortRange(fromPort=…, toPort=…)` as its value — rather than as the one end
+//!    outside the published bound;
+//! 9. a create that names no destination at all, neither `Destination` nor
+//!    `FilterAtSource.DestinationAddress`, is refused `MissingParameter` for that requirement,
+//!    ahead of the form of any address it did state.
 //!
 //! Each table row is a distinct input along what the rules generalise over — what a path
 //! names (a resource pair, an interface pair, a source alone, a cross-account ARN), which
@@ -194,10 +200,14 @@ fn requests() -> Vec<(&'static str, PathRequest)> {
             },
         ),
         (
-            "a source and a protocol only",
+            "a source and a protocol, the destination named by address alone",
             PathRequest {
                 source: Some("tgw-0123456789abcdef0"),
                 protocol: Some("tcp"),
+                filter_at_source: Some(RequestFilter {
+                    destination_address: Some("10.0.2.7"),
+                    ..RequestFilter::default()
+                }),
                 ..PathRequest::default()
             },
         ),
@@ -455,19 +465,65 @@ fn expected_filter(filter: &RequestFilter) -> ReportedFilter {
 
 /// The path a request must be answered with, bar the three members the SERVICE owns (the id,
 /// the ARN and the creation date), which are asserted on their own form.
+///
+/// The model describes each END of a path twice — through the members that name it and through
+/// the filter at that end — and a request may not give both for one value, so the path reports
+/// each end BOTH ways whichever way it was asked for: the source address a member names is the
+/// source filter's own address and the destination address a member names is the destination
+/// filter's, each the other way round too, and the one port `DestinationPort` names is the
+/// source filter's destination port range of exactly that port (a range of several ports is no
+/// single port, so it fills no member).
 fn expected(request: &PathRequest) -> ReportedPath {
+    let mut filter_at_source = request.filter_at_source.as_ref().map(expected_filter);
+    let mut filter_at_destination = request.filter_at_destination.as_ref().map(expected_filter);
+    let source_address = request.source_ip.map(str::to_string).or_else(|| {
+        filter_at_source
+            .as_ref()
+            .and_then(|filter| filter.source_address.clone())
+    });
+    let destination_port_range = request
+        .destination_port
+        .map(|port| (Some(port.to_string()), Some(port.to_string())));
+    if source_address.is_some() || destination_port_range.is_some() {
+        let filter = filter_at_source.get_or_insert_with(ReportedFilter::default);
+        if filter.source_address.is_none() {
+            filter.source_address = source_address.clone();
+        }
+        if filter.destination_port_range.is_none() {
+            filter.destination_port_range = destination_port_range;
+        }
+    }
+    let destination_address = request
+        .destination_ip
+        .map(str::to_string)
+        .or_else(|| {
+            filter_at_source
+                .as_ref()
+                .and_then(|filter| filter.destination_address.clone())
+        })
+        .or_else(|| {
+            filter_at_destination
+                .as_ref()
+                .and_then(|filter| filter.destination_address.clone())
+        });
+    if destination_address.is_some() {
+        let filter = filter_at_destination.get_or_insert_with(ReportedFilter::default);
+        if filter.destination_address.is_none() {
+            filter.destination_address = destination_address.clone();
+        }
+    }
     ReportedPath {
         path_id: String::new(),
         path_arn: String::new(),
         created_date: String::new(),
         source: request.source.map(str::to_string),
         destination: request.destination.map(str::to_string),
-        source_ip: request.source_ip.map(str::to_string),
-        destination_ip: request.destination_ip.map(str::to_string),
+        source_ip: source_address,
+        destination_ip: destination_address,
         protocol: request.protocol.map(str::to_string),
         destination_port: request.destination_port.map(|port| port.to_string()),
-        filter_at_source: request.filter_at_source.as_ref().map(expected_filter),
-        filter_at_destination: request.filter_at_destination.as_ref().map(expected_filter),
+        filter_at_source,
+        filter_at_destination,
         tags: request
             .tags
             .iter()
@@ -641,8 +697,10 @@ async fn each_create_mints_a_path_of_its_own() {
 // ---------------------------------------------------------------------------
 
 /// RULE 3: a filter at one end beside a member describing that same end is refused with
-/// `InvalidParameterCombination` naming both parameters, and nothing is stored. The rows are
-/// each excluded pairing the model documents.
+/// `InvalidParameterCombination` in the sentence this surface words such a pair with — `The
+/// request can't include both the <member> and <filter> parameters.`, naming the member
+/// describing the end first and the filter scoping it second — and nothing is stored. The rows
+/// are each excluded pairing the model documents.
 #[tokio::test]
 async fn a_filter_cannot_be_combined_with_the_members_of_the_end_it_scopes() {
     let scoping = RequestFilter {
@@ -661,8 +719,8 @@ async fn a_filter_cannot_be_combined_with_the_members_of_the_end_it_scopes() {
                 filter_at_source: Some(scoping.clone()),
                 ..PathRequest::default()
             },
-            "FilterAtSource",
             "SourceIp",
+            "FilterAtSource",
         ),
         (
             "FilterAtSource beside DestinationPort",
@@ -674,8 +732,8 @@ async fn a_filter_cannot_be_combined_with_the_members_of_the_end_it_scopes() {
                 filter_at_source: Some(scoping.clone()),
                 ..PathRequest::default()
             },
-            "FilterAtSource",
             "DestinationPort",
+            "FilterAtSource",
         ),
         (
             "FilterAtDestination beside DestinationIp",
@@ -687,12 +745,12 @@ async fn a_filter_cannot_be_combined_with_the_members_of_the_end_it_scopes() {
                 filter_at_destination: Some(scoping.clone()),
                 ..PathRequest::default()
             },
-            "FilterAtDestination",
             "DestinationIp",
+            "FilterAtDestination",
         ),
     ];
 
-    for (case, request, first, second) in cases {
+    for (case, request, member, filter) in cases {
         let (router, engine) = super::ec2_query::emulator();
         let (status, body) = create(&router, &request, "token-combination").await;
         assert_eq!(
@@ -705,9 +763,11 @@ async fn a_filter_cannot_be_combined_with_the_members_of_the_end_it_scopes() {
             "case {case:?}: expected {INVALID_PARAMETER_COMBINATION}, got {body}"
         );
         let message = error_message(&body);
-        assert!(
-            message.contains(first) && message.contains(second),
-            "case {case:?}: expected the refusal to name {first} and {second}, got {message:?}"
+        let expected =
+            format!("The request can't include both the {member} and {filter} parameters.");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the message {expected:?}, got {message:?}"
         );
         assert_eq!(
             stored(&engine),
@@ -1343,5 +1403,324 @@ async fn an_address_member_that_is_no_address_is_refused() {
                 stored(&engine)
             );
         }
+    }
+}
+
+/// The published bounds of the modelled `Port`, which every end of a filter's port range
+/// targets: `smithy_query(query="shape",shape="Port")` is an integer with `range 0..65535`.
+const LOWEST_PORT: i32 = 0;
+const HIGHEST_PORT: i32 = 65535;
+
+/// One row of the port-range table: what the row is about, the range as the request paths it,
+/// the start and the end the request states under it, and the range the refusal must state —
+/// `None` for a request the published bounds admit.
+struct PortRangeCase<'a> {
+    case: &'a str,
+    range: &'a str,
+    from_port: Option<&'a str>,
+    to_port: Option<&'a str>,
+    refused_as: Option<String>,
+}
+
+/// RULE 8: a PORT RANGE a filter scopes an end by is refused as the RANGE whose value the
+/// service cannot use, not as the one end that is outside the published bound: the sentence names
+/// the range as the request paths it and states the whole range —
+/// `FilterPortRange(fromPort=<from>, toPort=<to>)` — with both ends as the request stated them,
+/// including the end that is inside the bound.
+///
+/// The rows span what the rule generalises over: which filter carries the range (at the source,
+/// at the destination), which range of it (the source range, the destination range), which end is
+/// outside the bound (the start, the end, both), which way it is outside (past the top, below the
+/// bottom), and whether the request stated one end or two — and each published bound itself is
+/// accepted at either end, so the rule refuses nothing the model admits.
+#[tokio::test]
+async fn a_filters_port_range_is_refused_as_the_whole_range() {
+    let lowest = LOWEST_PORT.to_string();
+    let highest = HIGHEST_PORT.to_string();
+    let past_the_top = (HIGHEST_PORT + 1).to_string();
+    let below_the_bottom = (LOWEST_PORT - 1).to_string();
+    // (case, the range as the request paths it, the start it states, the end it states, the range
+    // the sentence must state — `None` for a request the published bounds admit)
+    let rows: [PortRangeCase; 10] = [
+        PortRangeCase {
+            case: "the source filter's source range, one past the top",
+            range: "FilterAtSource.SourcePortRange",
+            from_port: Some("1024"),
+            to_port: Some(&past_the_top),
+            refused_as: Some(format!(
+                "FilterPortRange(fromPort=1024, toPort={past_the_top})"
+            )),
+        },
+        PortRangeCase {
+            case: "the source filter's destination range, one below the bottom",
+            range: "FilterAtSource.DestinationPortRange",
+            from_port: Some(&below_the_bottom),
+            to_port: Some("443"),
+            refused_as: Some(format!(
+                "FilterPortRange(fromPort={below_the_bottom}, toPort=443)"
+            )),
+        },
+        PortRangeCase {
+            case: "the destination filter's source range, both ends past the top",
+            range: "FilterAtDestination.SourcePortRange",
+            from_port: Some(&past_the_top),
+            to_port: Some("70000"),
+            refused_as: Some(format!(
+                "FilterPortRange(fromPort={past_the_top}, toPort=70000)"
+            )),
+        },
+        PortRangeCase {
+            case: "the destination filter's destination range, the end alone and past the top",
+            range: "FilterAtDestination.DestinationPortRange",
+            from_port: None,
+            to_port: Some("99999"),
+            refused_as: Some("FilterPortRange(fromPort=null, toPort=99999)".to_string()),
+        },
+        PortRangeCase {
+            case: "the destination filter's source range, the start alone and below the bottom",
+            range: "FilterAtDestination.SourcePortRange",
+            from_port: Some("-2"),
+            to_port: None,
+            refused_as: Some("FilterPortRange(fromPort=-2, toPort=null)".to_string()),
+        },
+        PortRangeCase {
+            case: "the source filter's source range, from the lowest published port to the highest",
+            range: "FilterAtSource.SourcePortRange",
+            from_port: Some(&lowest),
+            to_port: Some(&highest),
+            refused_as: None,
+        },
+        PortRangeCase {
+            case: "the destination filter's destination range, at the highest published port",
+            range: "FilterAtDestination.DestinationPortRange",
+            from_port: Some(&highest),
+            to_port: Some(&highest),
+            refused_as: None,
+        },
+        PortRangeCase {
+            case: "the source filter's destination range, the lowest published port alone",
+            range: "FilterAtSource.DestinationPortRange",
+            from_port: Some(&lowest),
+            to_port: None,
+            refused_as: None,
+        },
+        PortRangeCase {
+            case: "the destination filter's source range, the highest published port as its end \
+                   alone",
+            range: "FilterAtDestination.SourcePortRange",
+            from_port: None,
+            to_port: Some(&highest),
+            refused_as: None,
+        },
+        PortRangeCase {
+            case: "the source filter's source range, an ordinary range of ports",
+            range: "FilterAtSource.SourcePortRange",
+            from_port: Some("49152"),
+            to_port: Some(&highest),
+            refused_as: None,
+        },
+    ];
+
+    for PortRangeCase {
+        case,
+        range,
+        from_port,
+        to_port,
+        refused_as,
+    } in rows
+    {
+        let (router, engine) = super::ec2_query::emulator();
+        super::path_endpoint_estate::hold_path_endpoints(&router, &engine, REGION).await;
+        let mut call_params = vec![
+            param("ClientToken", &format!("token-{case}")),
+            param("Source", "eni-0123456789abcdef0"),
+            param("Destination", "eni-0fedcba9876543210"),
+            param("Protocol", "tcp"),
+        ];
+        if let Some(from_port) = from_port {
+            call_params.push(param(&format!("{range}.FromPort"), from_port));
+        }
+        if let Some(to_port) = to_port {
+            call_params.push(param(&format!("{range}.ToPort"), to_port));
+        }
+
+        let (status, body) = create_with(&router, &call_params).await;
+        let Some(refused_as) = refused_as else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a range inside the published bounds must be accepted, got \
+                 {status} with body {body}"
+            );
+            assert_eq!(
+                stored(&engine),
+                1,
+                "case {case:?}: expected the created path to be stored"
+            );
+            continue;
+        };
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, INVALID_PARAMETER_VALUE,
+            "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {code:?} in {body}"
+        );
+        let expected = format!("{range} ({refused_as}) is not valid");
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the message {expected:?}, got {message:?}"
+        );
+        assert_eq!(
+            stored(&engine),
+            0,
+            "case {case:?}: a refused create must store nothing, got {}",
+            stored(&engine)
+        );
+    }
+}
+
+/// The sentence EC2 answers a request that names no destination for the path with, naming the
+/// two parameters either of which names one.
+const DESTINATION_REQUIRED_MESSAGE: &str =
+    "The request must include either the Destination parameter or the \
+     FilterAtSource.DestinationAddress parameter. Add the required parameter and retry the \
+     request.";
+
+/// The destination address one row states that is no address at all, and the sentence it earns
+/// once the request does name a destination.
+const MALFORMED_DESTINATION_IP: &str = "10.20.30.a4";
+
+/// One row of the missing-destination table: what the row is about, the parameters the request
+/// states beside the path's source and protocol, and the code it must be refused with — `None`
+/// for a request that must be served.
+type DestinationCase = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    Option<&'static str>,
+);
+
+/// RULE 9: a path is analyzed TOWARD something, so a create that names no destination at all —
+/// neither the resource at that end (`Destination`) nor the address the source reaches it at
+/// (`FilterAtSource.DestinationAddress`) — is refused `MissingParameter` with that requirement,
+/// and nothing is stored. The requirement is answered BEFORE any address the request did state is
+/// held to the form an address takes, so a caller is told what the request is missing rather than
+/// sent to correct an address that was never the problem.
+///
+/// The rows span what the rule generalises over: which of the two parameters names the
+/// destination (each on its own, both together, neither), a filter at the source that carries no
+/// destination address, an address member that is no address stated beside it (the path's own
+/// destination address and its source address), the legacy destination address alone, and the
+/// filter at the DESTINATION, whose own destination address names no destination for the path.
+#[tokio::test]
+async fn a_create_that_names_no_destination_is_refused_for_the_missing_destination() {
+    // (case, the parameters the request states beside its source and protocol, the code it is
+    // refused with — `None` for a request that must be served)
+    let rows: [DestinationCase; 10] = [
+        ("no destination at all", &[], Some(MISSING_PARAMETER)),
+        (
+            "no destination, beside a destination address that is no address",
+            &[("DestinationIp", MALFORMED_DESTINATION_IP)],
+            Some(MISSING_PARAMETER),
+        ),
+        (
+            "no destination, beside a source address that is no address",
+            &[("SourceIp", "not-an-ip")],
+            Some(MISSING_PARAMETER),
+        ),
+        (
+            "no destination, beside the legacy destination address alone",
+            &[("DestinationIp", "10.0.2.7")],
+            Some(MISSING_PARAMETER),
+        ),
+        (
+            "a filter at the source carrying no destination address",
+            &[("FilterAtSource.SourceAddress", "10.0.1.4")],
+            Some(MISSING_PARAMETER),
+        ),
+        (
+            "the filter at the DESTINATION naming a destination address",
+            &[("FilterAtDestination.DestinationAddress", "10.0.2.7")],
+            Some(MISSING_PARAMETER),
+        ),
+        (
+            "the destination resource alone",
+            &[("Destination", "eni-0fedcba9876543210")],
+            None,
+        ),
+        (
+            "the source filter's destination address alone",
+            &[("FilterAtSource.DestinationAddress", "10.0.2.7")],
+            None,
+        ),
+        (
+            "both parameters at once",
+            &[
+                ("Destination", "eni-0fedcba9876543210"),
+                ("FilterAtSource.DestinationAddress", "10.0.2.7"),
+            ],
+            None,
+        ),
+        (
+            "the destination resource beside a destination address that is no address",
+            &[
+                ("Destination", "eni-0fedcba9876543210"),
+                ("DestinationIp", MALFORMED_DESTINATION_IP),
+            ],
+            Some(INVALID_PARAMETER_VALUE),
+        ),
+    ];
+
+    for (case, stated, refused_with) in rows {
+        let (router, engine) = super::ec2_query::emulator();
+        super::path_endpoint_estate::hold_path_endpoints(&router, &engine, REGION).await;
+        let mut call_params = vec![
+            param("ClientToken", &format!("token-{case}")),
+            param("Source", "eni-0123456789abcdef0"),
+            param("Protocol", "tcp"),
+        ];
+        call_params.extend(stated.iter().map(|(name, value)| param(name, value)));
+
+        let (status, body) = create_with(&router, &call_params).await;
+        let Some(refused_with) = refused_with else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a request that names a destination must be served, got {status} \
+                 with body {body}"
+            );
+            assert_eq!(
+                stored(&engine),
+                1,
+                "case {case:?}: expected the created path to be stored"
+            );
+            continue;
+        };
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, refused_with,
+            "case {case:?}: expected {refused_with}, got {code:?} in {body}"
+        );
+        let expected = if refused_with == MISSING_PARAMETER {
+            DESTINATION_REQUIRED_MESSAGE.to_string()
+        } else {
+            format!("DestinationIp ({MALFORMED_DESTINATION_IP}) is not valid")
+        };
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the message {expected:?}, got {message:?}"
+        );
+        assert_eq!(
+            stored(&engine),
+            0,
+            "case {case:?}: a refused create must store nothing, got {}",
+            stored(&engine)
+        );
     }
 }

@@ -97,6 +97,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
+
 use crate::ops::types::{
     EncryptionConfiguration, LoggingConfiguration, RoutingConfigurationListItem, Tag,
     TracingConfiguration, ENCRYPTION_TYPE_VALUES,
@@ -1382,6 +1384,9 @@ pub struct ActivityTask {
     /// ([`asl::ScheduledActivity::frames`]): what the walk continuing this execution
     /// re-enters to reach that state.
     pub frames: Vec<asl::ParkedFrame>,
+    /// The variables that were IN SCOPE at the state that scheduled this task, which the
+    /// walk continuing this execution reads there ([`asl::ScheduledActivity::variables`]).
+    pub variables: BTreeMap<String, Value>,
     /// Whether the state that scheduled this task was ABORTED by the failure of a
     /// sibling unit of the concurrent state around it ([`asl::Run::aborted_task`]).
     ///
@@ -1458,6 +1463,7 @@ impl ActivityTask {
             + self.input.len()
             + self.state_input.len()
             + self.retries_taken.len() * std::mem::size_of::<u64>()
+            + scope_bytes(&self.variables)
             + frames_bytes(&self.frames)
             + WORKER_NAME_RESERVE_BYTES
     }
@@ -1554,6 +1560,9 @@ pub struct PlannedActivityTask {
     pub retries_taken: Vec<u64>,
     /// The concurrent states the task is nested inside; see [`ActivityTask::frames`].
     pub frames: Vec<asl::ParkedFrame>,
+    /// The variables in scope at the scheduling state; see
+    /// [`ActivityTask::variables`].
+    pub variables: BTreeMap<String, Value>,
     /// Whether the state that scheduled it was aborted with the concurrent state
     /// around it; see [`ActivityTask::aborted`].
     pub aborted: bool,
@@ -1572,6 +1581,7 @@ impl PlannedActivityTask {
             + self.state_name.len()
             + self.input.len()
             + self.state_input.len()
+            + scope_bytes(&self.variables)
             + frames_bytes(&self.frames)
     }
 }
@@ -1658,6 +1668,9 @@ pub struct JobTask {
     /// ([`asl::ParkedJob::frames`]): what the walk continuing this execution
     /// re-enters to reach the parked state.
     pub frames: Vec<asl::ParkedFrame>,
+    /// The variables that were IN SCOPE at that state, which the walk continuing this
+    /// execution reads there ([`asl::ParkedJob::variables`]).
+    pub variables: BTreeMap<String, Value>,
     /// The bytes the store counts for this record, as every other record's are.
     pub retained_bytes: usize,
 }
@@ -1719,6 +1732,16 @@ fn frames_bytes(frames: &[asl::ParkedFrame]) -> usize {
         .sum()
 }
 
+/// The bytes the variables one suspended record keeps IN SCOPE hold: each one is a
+/// name the definition chose and a document the execution assigned, both of them a
+/// caller's own text, counted exactly as every other stored document is.
+fn scope_bytes(variables: &BTreeMap<String, Value>) -> usize {
+    variables
+        .iter()
+        .map(|(name, value)| name.len() + value.to_string().len())
+        .sum()
+}
+
 /// The job a planned run parked at, ready for the store to record: this is
 /// [`asl::ParkedJob`] with the walk's offset turned into an instant against the
 /// execution's own start.
@@ -1741,6 +1764,8 @@ pub struct PlannedJob {
     pub timeout_seconds: Option<u64>,
     /// See [`JobTask::frames`].
     pub frames: Vec<asl::ParkedFrame>,
+    /// See [`JobTask::variables`].
+    pub variables: BTreeMap<String, Value>,
 }
 
 impl PlannedJob {
@@ -1761,6 +1786,7 @@ impl PlannedJob {
             } else {
                 0
             }
+            + scope_bytes(&self.variables)
             + frames_bytes(&self.frames)
             // The two history events resolving the job appends to the execution
             // waiting at it: the one that reports the job's outcome and the one the

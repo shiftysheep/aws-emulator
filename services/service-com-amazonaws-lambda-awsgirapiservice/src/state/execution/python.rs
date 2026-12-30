@@ -3535,6 +3535,37 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
             Ok(vm.ctx.new_str(journal.chained_child(&document)).into())
         },
     );
+    // WHETHER THIS RUN MAY BE LET ON: "while an execution is paused, Lambda doesn't invoke your
+    // function", and an invocation in progress runs only "until the invocation reaches its next
+    // checkpoint" ([`DurableStepJournal::paused`]). So the run asks this before each checkpoint
+    // it reports, and a run whose execution is paused is SUSPENDED here — the EXECUTION's own
+    // wait rather than this run's, exactly as the wait between two readings of an open callback
+    // is — until the execution is running again. The answer says whether that wait was taken,
+    // because the reader is a loop, so no number of readings can spin.
+    let pausing = Arc::clone(session);
+    set_function(
+        vm,
+        &module,
+        "durable_paused",
+        move |_args: FuncArgs, vm: &VirtualMachine| {
+            let Some(journal) = pausing.durable() else {
+                // An invocation that is no durable execution's run has no execution anything
+                // could have paused.
+                return Ok(vm.ctx.new_str(String::from("{}")).into());
+            };
+            let answered = journal.paused();
+            if super::super::durable_steps::answer_is_paused(&answered) {
+                let waited = pausing.bounds().suspend(CALLBACK_POLL_SPAN);
+                return Ok(vm
+                    .ctx
+                    .new_str(super::super::durable_callbacks::answer_waited(
+                        &answered, waited,
+                    ))
+                    .into());
+            }
+            Ok(vm.ctx.new_str(answered).into())
+        },
+    );
     // ONE CALLBACK of that same durable execution: the wait the handler takes for something
     // OUTSIDE the execution to finish ([`super::super::durable_callbacks`]). The run MINTS the
     // callback through here — which is what appends the `CallbackStarted` event the id travels
@@ -3873,6 +3904,7 @@ const HOST_MODULE_FUNCTIONS: &[&str] = &[
     "zone",
     "durable",
     "durable_callback",
+    "durable_paused",
     "durable_invoked",
     "durable_chained_child",
     "ephemeral",

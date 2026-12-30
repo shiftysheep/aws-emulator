@@ -33,7 +33,11 @@
 //!   included;
 //! * every delete a safety rule blocks states the SAME dependent sentence, whichever
 //!   resource it addresses: the control panel the rules are scoped to, the cluster whose
-//!   panels hold them, or the routing control they name.
+//!   panels hold them, or the routing control they name;
+//! * a write that leaves a `@required` member of its rule out — the wait period included,
+//!   whose documentation names a default — is refused by the request validator ahead of the
+//!   operation and changes nothing, and a wait period the request does specify is stored
+//!   as it was given, whatever its value.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -1627,5 +1631,333 @@ async fn every_delete_a_safety_rule_blocks_states_the_one_dependent_sentence() {
             status, 200,
             "case {label} once no rule depends on it: expected 200, got {status} {deleted:?}"
         );
+    }
+}
+
+/// The member a create carries the rules of `kind` in, and the member an update carries
+/// them in (`smithy_query(query="operation",operation="CreateSafetyRule,UpdateSafetyRule")`).
+fn write_carrier(kind: &str, write: &str) -> &'static str {
+    match (kind, write) {
+        ("ASSERTION", "POST") => "AssertionRule",
+        ("ASSERTION", _) => "AssertionRuleUpdate",
+        (_, "POST") => "GatingRule",
+        (_, _) => "GatingRuleUpdate",
+    }
+}
+
+/// A `CreateSafetyRule` body carrying every member the model declares for a rule of
+/// `kind`, with the wait period `wait_period_ms`.
+fn whole_create_body(
+    kind: &str,
+    panel_arn: &str,
+    control: &str,
+    name: &str,
+    wait_period_ms: i32,
+) -> Value {
+    let member = if kind == "ASSERTION" {
+        json!({
+            ASSERTED_CONTROLS: [control],
+            "ControlPanelArn": panel_arn,
+            "Name": name,
+            "RuleConfig": rule_config("ATLEAST", false, 1),
+            "WaitPeriodMs": wait_period_ms
+        })
+    } else {
+        json!({
+            "ControlPanelArn": panel_arn,
+            GATING_CONTROLS: [control],
+            "Name": name,
+            "RuleConfig": rule_config("AND", false, 1),
+            TARGET_CONTROLS: [control],
+            "WaitPeriodMs": wait_period_ms
+        })
+    };
+    json!({ write_carrier(kind, "POST"): member })
+}
+
+/// An `UpdateSafetyRule` body carrying every member the model declares for an update of a
+/// rule of `kind`.
+fn whole_update_body(kind: &str, rule_arn: &str, name: &str, wait_period_ms: i32) -> Value {
+    json!({
+        write_carrier(kind, "PUT"): {
+            "Name": name,
+            "SafetyRuleArn": rule_arn,
+            "WaitPeriodMs": wait_period_ms
+        }
+    })
+}
+
+/// `body` without the member `member` of the structure it carries at `carrier` — one
+/// request that leaves exactly one `@required` member out.
+fn without(body: &Value, carrier: &str, member: &str) -> Value {
+    let mut stripped = body.clone();
+    stripped[carrier]
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("the {carrier} member of {body:?} is a structure"))
+        .remove(member);
+    stripped
+}
+
+/// The position in the body the validator names a member by: each member name with its
+/// initial letter lowered, joined with `.` — the body member the rule travels in, then the
+/// member inside it.
+fn member_path(carrier: &str, member: &str) -> String {
+    format!("{}.{}", lowered(carrier), lowered(member))
+}
+
+/// `name` with its initial letter lowered.
+fn lowered(name: &str) -> String {
+    let mut characters = name.chars();
+    characters.next().map_or_else(String::new, |first| {
+        format!("{}{}", first.to_lowercase(), characters.as_str())
+    })
+}
+
+/// The clause the request validator states ONE absent member with, written out here rather
+/// than read off the crate under test: the count of violations, then the position the
+/// member sits at in the body.
+fn absent_member_message(path: &str) -> String {
+    format!(
+        "1 validation error detected: Value null at '{path}' failed to satisfy constraint: \
+         Member must not be null"
+    )
+}
+
+/// RULE: every member of a safety-rule write the model marks `@required` has to be in the
+/// request — `@clientOptional` beside it is Smithy's statement that a CLIENT does not
+/// enforce presence, not that the service admits the member's absence — so a write that
+/// leaves one out is refused ahead of the operation by the request validator, with
+/// `ValidationException` (400) and the framework's clause for an absent member naming the
+/// position that member sits at in the body, and nothing is created or changed. A wait
+/// period, documented with a default of 5000 ms for the rules that carry one, is no
+/// exception: the member is `@required`
+/// (`smithy_query(query="shape",shape="NewAssertionRule,NewGatingRule,AssertionRuleUpdate,GatingRuleUpdate")`),
+/// so no request creates or updates a rule without naming one.
+///
+/// The rows span what the rule generalises over: both writes (the create and the update),
+/// both kinds of safety rule, and every `@required` member inside the carrier — the wait
+/// period, the name, the rule configuration and each kind's own control lists — except the
+/// control panel ARN, whose absence names no resource for the front door ahead of this
+/// layer and is answered there instead (`tests/all/create_safety_rule_rule_choice.rs`).
+#[tokio::test]
+async fn a_safety_rule_write_that_leaves_a_required_member_out_is_refused_before_the_operation() {
+    let router = router();
+    let (panel_arn, controls) = panel_with_controls(&router, "absent", 1).await;
+    let control = controls[0].clone();
+
+    // One stored rule of each kind, so every row can be shown to have changed nothing.
+    let mut stored: Vec<(&str, String)> = Vec::new();
+    for kind in ["ASSERTION", "GATING"] {
+        let carrier = write_carrier(kind, "POST");
+        let (status, created) = create_rule(
+            &router,
+            whole_create_body(
+                kind,
+                &panel_arn,
+                &control,
+                &format!("absent-{kind}-baseline"),
+                5_000,
+            ),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case the {kind} baseline rule: expected 200, got {status} {created:?}"
+        );
+        stored.push((
+            kind,
+            created[carrier]["SafetyRuleArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        ));
+    }
+    let listed_before = call(
+        &router,
+        "GET",
+        &format!("/controlpanel/{}/safetyrules", enc(&panel_arn)),
+        None,
+    )
+    .await;
+
+    // `(the member each row leaves out, which kind of rule it belongs to)`, for the create
+    // and then for the update of the rule of that kind.
+    let created_members: Vec<(&str, &str)> = vec![
+        ("WaitPeriodMs", "ASSERTION"),
+        ("WaitPeriodMs", "GATING"),
+        ("Name", "ASSERTION"),
+        ("Name", "GATING"),
+        ("RuleConfig", "ASSERTION"),
+        ("RuleConfig", "GATING"),
+        (ASSERTED_CONTROLS, "ASSERTION"),
+        (GATING_CONTROLS, "GATING"),
+        (TARGET_CONTROLS, "GATING"),
+    ];
+    let updated_members: Vec<(&str, &str)> = vec![
+        ("WaitPeriodMs", "ASSERTION"),
+        ("WaitPeriodMs", "GATING"),
+        ("Name", "ASSERTION"),
+        ("Name", "GATING"),
+    ];
+
+    let mut rows: Vec<(String, &str, Value, String)> = Vec::new();
+    for (member, kind) in created_members {
+        let carrier = write_carrier(kind, "POST");
+        let whole = whole_create_body(
+            kind,
+            &panel_arn,
+            &control,
+            &format!("absent-{kind}-{member}"),
+            5_000,
+        );
+        rows.push((
+            format!("a {kind} create with no {member}"),
+            "POST",
+            without(&whole, carrier, member),
+            member_path(carrier, member),
+        ));
+    }
+    for (member, kind) in updated_members {
+        let carrier = write_carrier(kind, "PUT");
+        let arn = stored
+            .iter()
+            .find(|(stored_kind, _)| *stored_kind == kind)
+            .map(|(_, arn)| arn.clone())
+            .unwrap_or_default();
+        let whole = whole_update_body(kind, &arn, &format!("absent-{kind}-{member}"), 60_000);
+        rows.push((
+            format!("a {kind} update with no {member}"),
+            "PUT",
+            without(&whole, carrier, member),
+            member_path(carrier, member),
+        ));
+    }
+
+    for (case, method, body, path) in &rows {
+        let (status, refused) = call(&router, method, "/safetyrule", Some(body.clone())).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected 400, got {status} {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case}: expected ValidationException, got {refused:?}"
+        );
+        let actual = message(&refused);
+        assert_eq!(
+            actual,
+            absent_member_message(path),
+            "case {case}: expected the absent-member clause naming {path}, got {actual:?}"
+        );
+
+        // The refusal left the store as it was: the panel's page is the same one, and each
+        // baseline rule still carries what it was created with.
+        let listed_after = call(
+            &router,
+            "GET",
+            &format!("/controlpanel/{}/safetyrules", enc(&panel_arn)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            listed_after, listed_before,
+            "case {case}: expected the panel's rules unchanged at {listed_before:?}, got \
+             {listed_after:?}"
+        );
+        for (kind, arn) in &stored {
+            let carrier = write_carrier(kind, "POST");
+            let read = describe(&router, arn).await;
+            assert_eq!(
+                (
+                    read[carrier]["Name"].clone(),
+                    read[carrier]["WaitPeriodMs"].clone()
+                ),
+                (json!(format!("absent-{kind}-baseline")), json!(5_000)),
+                "case {case}: expected the stored {kind} rule unchanged, got {read:?}"
+            );
+        }
+    }
+}
+
+/// RULE: the wait period a safety-rule write DOES specify is the one the rule carries and
+/// a later read projects, whatever its value: `WaitPeriodMs` targets a plain integer with
+/// no `@range` (`smithy_query(query="shape",shape="NewAssertionRule")`), so the control
+/// plane stores what the request asked for rather than holding it to a floor, a ceiling or
+/// a value of its own.
+///
+/// The rows span what the rule generalises over: both kinds of rule, both writes, and
+/// values from zero — the one that asks for no wait at all — through the one the member's
+/// documentation names as the service's default, to the largest the member's type holds.
+#[tokio::test]
+async fn a_safety_rule_write_stores_the_wait_period_it_specifies_whatever_its_value() {
+    let router = router();
+    let (panel_arn, controls) = panel_with_controls(&router, "specified", 1).await;
+    let control = controls[0].clone();
+
+    // The values a row asks for, each created with and then updated onto.
+    let wait_periods: [i32; 5] = [0, 1, 5_000, 60_000, i32::MAX];
+
+    for kind in ["ASSERTION", "GATING"] {
+        let carrier = write_carrier(kind, "POST");
+        for (index, specified) in wait_periods.iter().enumerate() {
+            let case = format!("a {kind} rule created with a wait period of {specified}");
+            let name = format!("specified-{kind}-{index}");
+            let (status, created) = create_rule(
+                &router,
+                whole_create_body(kind, &panel_arn, &control, &name, *specified),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case}: expected CreateSafetyRule 200, got {status} {created:?}"
+            );
+            assert_eq!(
+                created[carrier]["WaitPeriodMs"],
+                json!(specified),
+                "case {case}: expected the answer to carry {specified}, got {:?}",
+                created[carrier]["WaitPeriodMs"]
+            );
+
+            // Read back through the reader a caller would use, so the value was PERSISTED
+            // rather than answered once.
+            let arn = created[carrier]["SafetyRuleArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let read = describe(&router, &arn).await;
+            assert_eq!(
+                read[carrier]["WaitPeriodMs"],
+                json!(specified),
+                "case {case}: expected the stored rule to carry {specified}, got {:?}",
+                read[carrier]["WaitPeriodMs"]
+            );
+
+            // And the update of that same rule moves it onto the next value in the table,
+            // so the update path stores what it is given too.
+            let next = wait_periods[(index + 1) % wait_periods.len()];
+            let case = format!("a {kind} rule updated to a wait period of {next}");
+            let (status, updated) = call(
+                &router,
+                "PUT",
+                "/safetyrule",
+                Some(whole_update_body(kind, &arn, &name, next)),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case}: expected UpdateSafetyRule 200, got {status} {updated:?}"
+            );
+            let read = describe(&router, &arn).await;
+            assert_eq!(
+                (
+                    updated[carrier]["WaitPeriodMs"].clone(),
+                    read[carrier]["WaitPeriodMs"].clone()
+                ),
+                (json!(next), json!(next)),
+                "case {case}: expected the answer and the stored rule to carry {next}, got \
+                 {updated:?} and {read:?}"
+            );
+        }
     }
 }

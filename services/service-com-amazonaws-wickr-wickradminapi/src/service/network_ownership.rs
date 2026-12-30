@@ -100,7 +100,13 @@ impl<Op: Operation, Inner: ErasedOperation> ErasedOperation for OwnershipFirst<O
                     FORBIDDEN_ERROR_STATUS,
                 ) {
                     Ok(response) => {
-                        record_denial(ctx, Op::NAME, started.elapsed());
+                        crate::service::resolved_id_label::record_refusal(
+                            ctx,
+                            Op::NAME,
+                            started.elapsed(),
+                            FORBIDDEN_ERROR_STATUS,
+                            FORBIDDEN_ERROR,
+                        );
                         // Answered in the same envelope as every other response of this
                         // service, by the one function that puts it there.
                         return crate::service::response_envelope::enveloped(response);
@@ -126,10 +132,12 @@ impl<Op: Operation, Inner: ErasedOperation> ErasedOperation for OwnershipFirst<O
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // Not an operation of its own: the request is signed (or not) as the MODEL
-        // says for the operation it names, so authentication is decided by the
-        // modelled operation this check stands in front of.
-        None
+        // Transparent, exactly as `run` is: whatever the operation this value fronts
+        // declares is what this route declares. The framework reads the MODELLED
+        // operation's schemes first and falls back to the registered operation's only
+        // where the model names none, so delegating here is what keeps a wrapper from
+        // reporting fewer schemes than the operation it stands in front of.
+        self.inner.auth_schemes()
     }
 }
 
@@ -148,29 +156,49 @@ fn label_outside_the_modelled_shape<Op: Operation>(
     !service_common::validation::refusing_violations::<Op>(protocol, req).is_empty()
 }
 
-/// Record a denial answered above as the operation row the framework sequence would
-/// have recorded, so a denied request is not a hole in the telemetry series: the same
-/// classification (from the status and error shape this denial carries), the same
-/// folded handle (this service's signing name and the operation's own name), and the
-/// same already sanitized request metadata. Everything is gated on a client
-/// collecting, exactly as the framework gates it.
-fn record_denial(
-    ctx: &OperationContext<'_>,
-    operation: &'static str,
-    latency: std::time::Duration,
-) {
-    if !emulator_telemetry::recording_active() {
-        return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_smithy_runtime_api::http::StatusCode;
+    use aws_smithy_types::body::SdkBody;
+
+    /// The schemes a fronted operation declares, which this wrapper must report as its own.
+    const SIGNED: &[&str] = &["aws.auth#sigv4"];
+
+    /// An operation that declares `SIGNED`, standing in for the wrapper this value fronts.
+    struct SignedInner;
+
+    impl ErasedOperation for SignedInner {
+        fn run<'r>(
+            &'r self,
+            _svc: &'r dyn Service,
+            _req: &'r RtRequest,
+            _ctx: &'r OperationContext<'r>,
+        ) -> BoxFuture<'r, RtResponse> {
+            Box::pin(async {
+                RtResponse::new(
+                    StatusCode::try_from(200).expect("200 is a status"),
+                    SdkBody::empty(),
+                )
+            })
+        }
+
+        fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+            Some(SIGNED)
+        }
     }
-    let handle =
-        emulator_telemetry::OperationHandle::folded(ctx.identity().signing_name_static(), operation);
-    emulator_telemetry::record_generated_operation_with_handle(
-        &handle,
-        latency,
-        Some(emulator_telemetry::OperationFailure::classify(
-            FORBIDDEN_ERROR_STATUS,
-            FORBIDDEN_ERROR,
-        )),
-        smithy_server_runtime::RequestTelemetry::from_headers(&ctx.parts().headers).into_metadata(),
-    );
+
+    /// RULE: the wrapper is transparent for `auth_schemes` as it is for `run`, so fronting an
+    /// operation cannot drop the schemes it declares.
+    #[test]
+    fn the_wrapper_reports_the_schemes_of_the_operation_it_fronts() {
+        let fronted: OwnershipFirst<crate::ops::get_network::GetNetwork<::engine::InMemoryEngine>, SignedInner> =
+            OwnershipFirst::new(SignedInner);
+        assert_eq!(
+            fronted.auth_schemes(),
+            SignedInner.auth_schemes(),
+            "case \"a signed operation\": expected the fronted operation's schemes, got {:?}",
+            fronted.auth_schemes()
+        );
+    }
 }

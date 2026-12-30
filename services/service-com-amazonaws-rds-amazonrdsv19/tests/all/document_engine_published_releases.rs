@@ -24,6 +24,7 @@
 //! uses (`crate::db_instances::emulator`), so a catalog that only lines up inside the process
 //! cannot pass.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use service_com_amazonaws_rds_amazonrdsv19::state::DOCDB_PARAMETER_GROUP_FAMILIES;
@@ -31,11 +32,177 @@ use service_com_amazonaws_rds_amazonrdsv19::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_engine_versions::{versions, Version};
-use crate::db_instances::{call, emulator, expect_ok, subtrees, text, texts, REGION};
+use crate::db_instances::{
+    call, emulator, expect_ok, member_names, subtrees, text, texts, REGION,
+};
 use crate::engine_default_parameters::reported;
 
 /// The engine whose two control planes share this front door's catalogs.
 const ENGINE: &str = "docdb";
+
+/// The elements EVERY engine-version record of this engine carries, whichever view of the one
+/// door answers the request, in sorted order.
+///
+/// Source: the members the document control plane's own report declares
+/// (`smithy_query(query="shape", shape="DBEngineVersion")` against
+/// `services/service-com-amazonaws-docdb-amazonrdsv19/smithy-model`) less the two of them the
+/// door renders for no release of this engine — the engine-wide description, a release of this
+/// engine being described by its version description alone, and the Serverless v2 limits, which
+/// no release of it differs in — and the elements the one door renders on every engine-version
+/// record beside the modelled ones: the line the release belongs to, the release within that
+/// line, whether the door still offers it, and the per-version capability set.
+///
+/// It is the record ONE door publishes, so it is the same set from both views: the Amazon RDS
+/// view, which an SDK document client reaches because it signs `rds`, adds no member of its own
+/// model to it (`describe_db_engine_versions::record_is_the_document_control_planes`).
+const PUBLISHED_RECORD_ELEMENTS: [&str; 22] = [
+    "DBEngineVersionDescription",
+    "DBParameterGroupFamily",
+    "Engine",
+    "EngineVersion",
+    "ExportableLogTypes",
+    "MajorEngineVersion",
+    "MinorEngineVersion",
+    "Status",
+    "SupportedCACertificateIdentifiers",
+    "SupportsBabelfish",
+    "SupportsCertificateRotationWithoutRestart",
+    "SupportsCluster",
+    "SupportsDataGroups",
+    "SupportsGlobalDatabases",
+    "SupportsIntegrations",
+    "SupportsLimitlessDatabase",
+    "SupportsLocalWriteForwarding",
+    "SupportsLogExportsToCloudwatchLogs",
+    "SupportsParallelQuery",
+    "SupportsRDSProxy",
+    "SupportsReadReplica",
+    "ValidUpgradeTarget",
+];
+
+/// The elements EVERY upgrade target of such a record carries, in sorted order: the five its
+/// own `UpgradeTarget` declares (`smithy_query(query="shape", shape="UpgradeTarget")` against
+/// the same model) and the four the door renders on a target — the target's own line and
+/// release within it, and the two upgrade capabilities of reaching it.
+const PUBLISHED_TARGET_ELEMENTS: [&str; 9] = [
+    "AutoUpgrade",
+    "Description",
+    "Engine",
+    "EngineVersion",
+    "IsMajorVersionUpgrade",
+    "MajorEngineVersion",
+    "MinorEngineVersion",
+    "SupportsDataGroups",
+    "SupportsSnapshotUpgrade",
+];
+
+/// What one engine-version record publishes, by element: the record's own elements with their
+/// reported text, and its upgrade targets as the releases they name.
+///
+/// Read off the ANSWER rather than off a projection, so an element a view adds of its own shows
+/// up here; the targets are reduced to the releases they name because each target's own
+/// elements are asserted on its own.
+fn published_elements(record: &Version) -> BTreeMap<String, Vec<String>> {
+    member_names(&record.xml)
+        .into_iter()
+        .map(|name| {
+            let values = match name.as_str() {
+                "ValidUpgradeTarget" => subtrees(&record.xml, "UpgradeTarget")
+                    .iter()
+                    .map(|target| text(target, "EngineVersion"))
+                    .collect(),
+                _ => texts(&record.scalars, &name),
+            };
+            (name, values)
+        })
+        .collect()
+}
+
+/// The element names of `carried`, sorted, so a set is compared as a set.
+fn sorted_names<T>(carried: &BTreeMap<String, T>) -> Vec<String> {
+    carried.keys().cloned().collect()
+}
+
+/// [`PUBLISHED_RECORD_ELEMENTS`] and [`PUBLISHED_TARGET_ELEMENTS`] as owned, sorted names.
+fn published(names: &[&str]) -> Vec<String> {
+    let mut sorted: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
+    sorted.sort();
+    sorted
+}
+
+#[tokio::test]
+async fn both_views_publish_one_record_per_release_of_this_engine() {
+    let router = both_views();
+    let own = expect_ok(
+        "the view an SDK document client reaches",
+        call(&router, "DescribeDBEngineVersions", &[("Engine", ENGINE)]).await,
+    );
+    let document = document_view_report(&router).await;
+
+    let expected_record = published(&PUBLISHED_RECORD_ELEMENTS);
+    let expected_target = published(&PUBLISHED_TARGET_ELEMENTS);
+
+    // The record each view publishes for each release, by release, so the two views are
+    // compared release for release and not merely report for report.
+    let mut by_view: Vec<BTreeMap<String, BTreeMap<String, Vec<String>>>> = Vec::new();
+    let mut targets_seen = 0_usize;
+    for (view, body) in [
+        ("the view an SDK document client reaches", &own),
+        ("the document control plane's own view", &document),
+    ] {
+        let mut records: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+        let reported = versions(body);
+        assert_eq!(
+            reported.len(),
+            PUBLISHED.len(),
+            "case {view:?}: expected one record per published release, got {body}"
+        );
+        for record in &reported {
+            let case = format!("{view} / {}", record.engine_version);
+            let carried = published_elements(record);
+            assert_eq!(
+                sorted_names(&carried),
+                expected_record,
+                "case {case:?}: expected the elements this door publishes on a record of this \
+                 engine, got {}",
+                record.xml
+            );
+            for target in subtrees(&record.xml, "UpgradeTarget") {
+                targets_seen += 1;
+                let reached = text(&target, "EngineVersion");
+                let mut names = member_names(&target);
+                names.sort();
+                assert_eq!(
+                    names,
+                    expected_target,
+                    "case {case:?} -> {reached}: expected the elements this door publishes on an \
+                     upgrade target of this engine, got {target}"
+                );
+            }
+            records.insert(record.engine_version.clone(), carried);
+        }
+        by_view.push(records);
+    }
+    assert!(
+        targets_seen > 0,
+        "case \"the engine's upgrade paths\": this engine publishes an in-place upgrade path, so \
+         the rule over a target cannot be vacuous"
+    );
+
+    // ONE record per release: what the two views publish for a release is the same record,
+    // element for element and value for value.
+    let (first, second) = (&by_view[0], &by_view[1]);
+    for (release, record) in first {
+        let other = second.get(release).unwrap_or_else(|| {
+            panic!("case {release:?}: both views publish a record of every release of this engine")
+        });
+        assert_eq!(
+            record, other,
+            "case {release:?}: the one door publishes ONE record of a release, so both of its \
+             views must answer the same elements with the same values"
+        );
+    }
+}
 
 /// The releases this front door publishes for [`ENGINE`], OLDEST FIRST, as `(release, the line
 /// it belongs to, the release within that line, its parameter-group family, the releases it can

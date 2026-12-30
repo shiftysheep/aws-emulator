@@ -305,7 +305,7 @@ async fn a_malformed_resume_token_states_the_fixed_class_message() {
 }
 
 // ===========================================================================
-// RULE B. The table-name form reports a member by the first rule it breaks
+// RULE B. The table-name form reports a member by every rule it breaks
 // ===========================================================================
 
 /// The clause the form's FLOOR earns for `name`, at the member path `member`.
@@ -334,14 +334,15 @@ async fn a_name_outside_its_form_states_the_clause_the_rule_it_breaks_earns() {
     // envelope declares is the number of clauses stated.
     let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
         (
-            // The empty name is outside the floor AND the pattern, and the table-naming
-            // member is reported once, by the floor; the request breaks two other members
-            // beside it, so three clauses are stated and counted as three.
+            // The empty name is outside the floor AND the pattern, so the table-naming
+            // member earns a clause for each; the request breaks two other members beside
+            // it, so four clauses are stated and counted as four.
             "a keyed read with an empty name, no key and an empty projection list",
             "GetItem",
             json!({"TableName": "", "AttributesToGet": []}),
             vec![
                 below_the_form("tableName", ""),
+                outside_the_pattern("tableName", ""),
                 absent_clause("key"),
                 "Value '[]' at 'attributesToGet' failed to satisfy constraint: Member must have \
                  length greater than or equal to 1"
@@ -375,11 +376,15 @@ async fn a_name_outside_its_form_states_the_clause_the_rule_it_breaks_earns() {
         ),
         (
             // The same value on an operation that resolves a table the account already holds,
-            // where the member admits an ARN as well as a name: the form reports it once.
+            // where the member admits an ARN as well as a name: the form reports every rule
+            // the value broke there too.
             "a settings reader with an empty name",
             "DescribeTimeToLive",
             json!({"TableName": ""}),
-            vec![below_the_form("tableName", "")],
+            vec![
+                below_the_form("tableName", ""),
+                outside_the_pattern("tableName", ""),
+            ],
         ),
     ];
 

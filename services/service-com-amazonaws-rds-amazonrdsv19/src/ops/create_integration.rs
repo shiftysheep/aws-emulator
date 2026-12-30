@@ -250,7 +250,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(CreateIntegrationError::invalid_parameter_value)?;
         }
         let tags = input.tags.unwrap_or_default();
-        crate::state::check_tags(&tags).map_err(CreateIntegrationError::invalid_parameter_value)?;
+        crate::state::check_created_tags(&tags, crate::state::tag_key_origin(ctx))
+            .map_err(CreateIntegrationError::invalid_parameter_value)?;
 
         // `SourceArn` is pattern-constrained to an RDS `cluster` or `db` ARN, so the
         // boundary has already refused anything else; which of the two it names decides

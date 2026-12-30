@@ -91,13 +91,93 @@ pub async fn object_read_refusal<Eng: ::std::marker::Send + ::std::marker::Sync 
     }
     // Asked of Amazon S3 BEFORE any store is reached, because it is the awaited half.
     let sealed = object_kms_seal(client, location).await?;
-    let sentence = key_withholds_decrypt(engine, region, role_arn, partition, location, &sealed)?;
+    let sentence = key_withholds_decrypt(
+        engine, region, role_arn, None, partition, location, &sealed,
+    )?;
     Some(s3_refusal_detail(&sentence))
+}
+
+/// WHO a read of an object is made as, and where.
+///
+/// A service that reads an object AS a caller-supplied role does so under a SESSION of that
+/// role, in the Region the call addressed; the four together are what both halves of the read's
+/// authorization are decided against, so they travel as one rather than as four arguments the
+/// callers could pass in the wrong order.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadingIdentity<'a> {
+    /// The Region the read is made in, which is the endpoint the object and its key live at.
+    pub region: &'a str,
+    /// The role the read is made as, AS THE CALLER SENT IT.
+    pub role_arn: &'a str,
+    /// The name the session of that role was opened under
+    /// ([`super::admission::TEMPLATE_PREVIEW_SESSION`] for the objects a worker UI template
+    /// references), which is the identity a refusal names.
+    pub session: &'a str,
+    /// The partition the ARNs of this read carry.
+    pub partition: &'a str,
+}
+
+/// Why one object cannot be read by a SESSION of the execution role — the sentence Amazon S3
+/// answers the holder of a pre-signed address with — and `None` when nothing in force refuses
+/// the read.
+///
+/// The same two halves [`object_read_refusal`] settles, for a read whose refusal names the
+/// IDENTITY THAT SIGNED rather than the leg of a job that failed: a service that reads an object
+/// AS a caller-supplied role does so under a session of it, and the refusal of such a read names
+/// that session, the action it asked for and the resource it asked for
+/// ([`::service_common::iam_authorization::not_authorized_by_identity_policy`]) — the object
+/// itself for the read Amazon S3 refuses, and the KEY for one KMS refused, which Amazon S3
+/// relays as its own.
+pub async fn object_session_read_refusal<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    client: &::aws_sdk_s3::Client,
+    read_as: ReadingIdentity<'_>,
+    location: &S3Location,
+) -> Option<String> {
+    let ReadingIdentity {
+        region,
+        role_arn,
+        session,
+        partition,
+    } = read_as;
+    let principal = ::service_common::iam_role::assumed_role_session_arn(role_arn, session);
+    if object_read_is_unauthorized(ctx, client, region, role_arn, partition, location).await {
+        return Some(
+            ::service_common::iam_authorization::not_authorized_by_identity_policy(
+                &principal,
+                GET_OBJECT_ACTION,
+                // Amazon S3 quotes the object ARN a refused read names, as the refusals of its
+                // other actions do (`super::admission::s3_listing_refusal` quotes the bucket).
+                &format!("\"{}\"", location.object_arn(partition)),
+                &::service_common::iam_authorization::no_identity_policy_allows(GET_OBJECT_ACTION),
+            ),
+        );
+    }
+    // Asked of Amazon S3 BEFORE any store is reached, because it is the awaited half.
+    let sealed = object_kms_seal(client, location).await?;
+    // Relayed as KMS worded it for that session: Amazon S3 answers a read it could not open the
+    // object's data key for with what the key's own service said about it.
+    key_withholds_decrypt(
+        engine,
+        region,
+        role_arn,
+        Some(&principal),
+        partition,
+        location,
+        &sealed,
+    )
 }
 
 /// The sentence KMS words for the `kms:Decrypt` it REFUSES the execution role on the key the
 /// object is sealed under, and `None` when nothing KMS answered refuses it (see the module
 /// docs).
+///
+/// `session_principal` is the assumed-role SESSION the read is made under, where the caller
+/// states one: a role is never acted as directly, so the refusal of such a read names that
+/// session, while the documents in force and the spellings a key-policy statement grants to are
+/// the ROLE's either way. `None` leaves the role itself as what the sentence names, which is
+/// what a job's own `FailureReason` reports.
 ///
 /// Synchronous, and holds no guard of this service's own: it reads IAM's records and then KMS's,
 /// each the owning service's own store on this same engine.
@@ -106,6 +186,7 @@ fn key_withholds_decrypt<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
     engine: &Eng,
     region: &str,
     role_arn: &str,
+    session_principal: Option<&str>,
     partition: &str,
     location: &S3Location,
     sealed: &SealedUnder,
@@ -113,7 +194,14 @@ fn key_withholds_decrypt<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
     let state = kms::service_state(engine)?;
     // The role's own identity-based documents are read out of IAM's store HERE, before KMS's
     // store is locked below: no two of those locks are held at once.
-    let caller = kms::authorization::role_caller(engine, role_arn);
+    let mut caller = kms::authorization::role_caller(engine, role_arn);
+    if let Some(session) = session_principal {
+        // A statement naming either spelling grants to this caller — the session STS reports and
+        // the role behind it — and the refusal names the session, which is the identity that
+        // signed.
+        caller.principals.push(session.to_string());
+        caller.arn = session.to_string();
+    }
     let store = state.lock();
     // A reference this Region's KMS resolves no key for says nothing about the role: what such
     // an object's read answers is Amazon S3's own, and it is not about permission.

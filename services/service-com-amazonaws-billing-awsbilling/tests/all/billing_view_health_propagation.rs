@@ -144,7 +144,11 @@ fn read_health(view: &Value) -> (String, Vec<String>) {
 /// long a loaded host takes over a round trip; a span's worth of it puts the
 /// change in the past, so the span has elapsed without the test waiting for the
 /// clock.
-fn stamp_definition_change(engine: &Arc<engine::InMemoryEngine>, arn: &str, ago: Duration) {
+pub(crate) fn stamp_definition_change(
+    engine: &Arc<engine::InMemoryEngine>,
+    arn: &str,
+    ago: Duration,
+) {
     let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
     let mut state = state.lock();
     let view = state

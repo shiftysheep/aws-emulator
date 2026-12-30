@@ -43,14 +43,15 @@
 //! ## How this service states a request refused before a handler ran
 //!
 //! In the envelope AWS states a constraint refusal in — `N validation error(s) detected: `
-//! over one clause per broken constraint — with the two arms of that sentence this service
+//! over one clause per broken constraint — with the arms of that sentence this service
 //! words differently from the framework: a value outside a member's `@pattern` is stated
 //! against the input position and the expression ALONE, and the expression is quoted the
 //! way the service publishes it rather than as the model writes it; a value outside a
 //! member's `@range` is stated against the member path and the bound alone, reflecting the
-//! number back no more than the first arm reflects the string. [`withholds_value`] holds
-//! that half of both and the shared renderer holds the rest, so the words cannot drift per
-//! crate.
+//! number back no more than the first arm reflects the string; and a member the request did
+//! not carry at all is stated against the member path and the requirement alone, with no
+//! token standing in for a value that was never sent. [`withholds_value`] holds that half of
+//! all three and the shared renderer holds the rest, so the words cannot drift per crate.
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
@@ -69,13 +70,22 @@ use std::sync::Arc;
 /// <min>`. The decision is the CONSTRAINT CLASS's and not the member's, because the same
 /// member states its value for one requirement and withholds it for another.
 ///
+/// True, finally, for a member the request did not carry at all: there IS no submitted
+/// value to state, so the clause names the member path and the requirement alone —
+/// `Value at '<member path>' failed to satisfy constraint: Member must not be null` —
+/// rather than the framework's stand-in `null`, whatever member of whatever operation was
+/// absent and however deep in the request it sits.
+///
 /// Every other class keeps the clause the framework builds, which opens
 /// `Value '<submitted>' at …`, so a string refused for its `@length` still echoes what the
 /// caller sent.
 fn withholds_value(violation: &Violation) -> bool {
     matches!(
         violation.kind,
-        ViolationKind::Pattern(_) | ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
+        ViolationKind::Pattern(_)
+            | ViolationKind::MinValue(_)
+            | ViolationKind::MaxValue(_)
+            | ViolationKind::MissingRequiredMember
     )
 }
 
@@ -156,7 +166,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // Two classes of this service's constraint sentence drop the value half the
+        // Three classes of this service's constraint sentence drop the value half the
         // framework writes in front of the member path. A `@pattern` violation is
         // stated against the input position and the expression alone, with no
         // `'<submitted>'` clause after `Value`, and the expression is quoted as the
@@ -165,9 +175,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // than part of the expression itself. A NUMERIC bound violation — a member
         // outside its modelled `@range` — is stated the same way, against the member
         // path and the bound alone: `Value at '<member path>' failed to satisfy
-        // constraint: Member must have value greater than or equal to <min>`. The CHECK
-        // still runs the model's pattern and bounds as written; only the quoting
-        // changes.
+        // constraint: Member must have value greater than or equal to <min>`. And a member
+        // the request carried no value for at all is stated the same way, because there is
+        // no submitted value to state: `Value at '<member path>' failed to satisfy
+        // constraint: Member must not be null`, with nothing standing in for the value that
+        // never arrived. The CHECK still runs the model's required members, pattern and
+        // bounds as written; only the quoting changes.
         //
         // Both renderings, the envelope, the member paths and every other
         // requirement are the shared renderer's

@@ -21,20 +21,19 @@
 //! # Which HOST the reported URL names
 //!
 //! The console substitution point a template of the service's own catalog carries
-//! ([`super::CATALOG_CONSOLE_PLACEHOLDER`]) stands for the AWS management console the deep
-//! link opens in — `entityUrlTemplate` is "[t]he URL returned to the CodePipeline console" —
-//! so a reported link resolves it to the console base of the PARTITION the Region read for
-//! belongs to ([`console_base`]), and the template's own fixed path, query and fragment — the
-//! Region point among them — follow it unchanged. The authority of a reported link is a
-//! property of the resource it names, not of the request that read it: a link resolved onto
-//! the address this process is reached at would name the service's own API endpoint, which
-//! serves no console page, and would publish this environment's bind address in a modelled
-//! response member.
+//! ([`super::CATALOG_CONSOLE_PLACEHOLDER`]) is the one substitution point a reported link
+//! composes an AUTHORITY for: the template writes it as a point rather than as a host, so the
+//! origin the resolved link opens on is this service's own to fill in. A URL this service
+//! hands a caller to FOLLOW leads back to this emulator, so the point resolves to the
+//! endpoint the reading request reached this emulator at ([`super::announced_origin`]) — the
+//! one address a client of this emulator resolves and dials — and the template's own fixed
+//! path, query and fragment, the Region point among them, follow that origin unchanged. A
+//! link announced on a console host of AWS's own would send every follower of it off this
+//! emulator entirely, to an origin that knows nothing of the emulated account.
 //!
 //! A template that names its OWN host — a partner's page, or one a caller registered with a
 //! custom action type — keeps that host, because that text is the partner's or the caller's
-//! own and this service reports it rather than composing it. The console point is the one
-//! substitution point a reported link resolves an authority for.
+//! own and this service reports it rather than composing it.
 //!
 //! The CATALOG read is NOT a caller of the same expander, and that is the rule's other
 //! half: a published `ActionTypeSettings` member is a TEMPLATE for its reader to resolve, so
@@ -62,9 +61,9 @@ const CONFIG_REFERENCE_PREFIX: &str = "{Config:";
 const MAX_URL: usize = 2_048;
 
 /// The settings the action type `id` publishes for a read in `region`, with its console
-/// substitution point resolved onto that Region's partition console ([`console_base`]), or
-/// `None` when this account can reach no action type with that identity, or that action type
-/// publishes none.
+/// substitution point resolved onto `origin`, the endpoint the read reached this emulator at
+/// ([`super::announced_origin`]), or `None` when this account can reach no action type with
+/// that identity, or that action type publishes none.
 ///
 /// [`action_entity_url`] is the only caller, because only a link this service resolves for the
 /// caller to follow has an authority at all — a template a listing publishes keeps the console
@@ -79,12 +78,13 @@ pub fn action_type_settings(
     store: &ComAmazonawsCodepipelineCodepipeline20150709State,
     id: &ActionTypeId,
     region: &str,
+    origin: &str,
 ) -> Option<ActionTypeSettings> {
     let settings = match store.registered_action_type(&ActionTypeKey::from_id(id)) {
         Some(record) => record.settings.clone(),
         None => built_in_action_type(id)?.record().settings,
     }?;
-    Some(resolve_settings_placeholders(&settings, region))
+    Some(resolve_settings_placeholders(&settings, region, origin))
 }
 
 /// The `ActionState$entityUrl` of the declared action `action`, or `None` when its action
@@ -97,16 +97,17 @@ pub fn action_type_settings(
 /// really acted on rather than the unresolved `#{namespace.key}` text.
 ///
 /// `region` is the Region the state is being read for: it is what the template's own Region
-/// point carries, and whose partition console the link opens on ([`console_base`], see the
-/// module note).
+/// point carries. `origin` is the endpoint the read reached this emulator at, which the
+/// template's console point resolves onto (see the module note).
 pub fn action_entity_url(
     store: &ComAmazonawsCodepipelineCodepipeline20150709State,
     action: &ActionDeclaration,
     execution: Option<&PipelineExecutionRecord>,
     region: &str,
+    origin: &str,
 ) -> Option<String> {
     let template =
-        action_type_settings(store, &action.action_type_id, region)?.entity_url_template?;
+        action_type_settings(store, &action.action_type_id, region, origin)?.entity_url_template?;
     let variables = execution
         .map(PipelineExecutionRecord::resolution_variables)
         .unwrap_or_default();
@@ -120,62 +121,30 @@ pub fn action_entity_url(
 /// resolved for this read.
 ///
 /// This is what a reader of ONE action's state does to the template its action type
-/// publishes: the console placeholder resolves to the management console of `region`'s own
-/// partition ([`console_base`]) and the Region placeholder to `region` itself. The per-action
-/// substitution points (`{Config:<property>}`, `{RevisionId}`, `{ExternalExecutionId}`) are
-/// left to [`resolve_url_template`], which fills them from the action being reported. A
-/// template naming neither placeholder — a partner's own page, or one a caller registered —
-/// resolves to itself, host and all.
+/// publishes: the console placeholder resolves to `origin`, the endpoint the read reached
+/// this emulator at ([`super::announced_origin`]), and the Region placeholder to `region`
+/// itself. The per-action substitution points (`{Config:<property>}`, `{RevisionId}`,
+/// `{ExternalExecutionId}`) are left to [`resolve_url_template`], which fills them from the
+/// action being reported. A template naming neither placeholder — a partner's own page, or
+/// one a caller registered — resolves to itself, host and all.
 ///
 /// A LISTING of the action types resolves none of this: it publishes the template
 /// ([`ComAmazonawsCodepipelineCodepipeline20150709State::action_type_catalog`]).
 ///
-/// `region` is a Region label (`super::request_region` admits nothing else) and the console
-/// base is one of the stated hosts, so no address this process is served at and no other text
-/// a request chose is written into the result.
+/// `region` is a Region label (`super::request_region` admits nothing else) and `origin` is
+/// the address this emulator answered the read on, so no other text a request chose is
+/// written into the result.
 #[must_use]
-pub fn resolve_catalog_placeholders(template: &str, region: &str) -> String {
+pub fn resolve_catalog_placeholders(template: &str, region: &str, origin: &str) -> String {
     template
-        .replace(super::CATALOG_CONSOLE_PLACEHOLDER, &console_base(region))
+        .replace(super::CATALOG_CONSOLE_PLACEHOLDER, origin)
         .replace(super::CATALOG_REGION_PLACEHOLDER, region)
 }
 
-/// The AWS management console host of each partition whose Region codes carry a label prefix
-/// of their own.
-///
-/// Source: the console host each partition is administered through — the China Regions
-/// (`cn-`) through `console.amazonaws.cn` and the GovCloud Regions (`us-gov-`) through
-/// `console.amazonaws-us-gov.com`. Every prefix ends in a hyphen, so no entry can swallow a
-/// longer Region prefix and the order of the entries carries no meaning.
-const PARTITION_CONSOLE_HOSTS: [(&str, &str); 2] = [
-    ("cn-", "console.amazonaws.cn"),
-    ("us-gov-", "console.amazonaws-us-gov.com"),
-];
-
-/// The console host of the commercial partition, which every Region code naming no other
-/// partition belongs to.
-const COMMERCIAL_CONSOLE_HOST: &str = "console.aws.amazon.com";
-
-/// The base a deep link into the AWS management console of `region`'s partition opens on:
-/// HTTPS, that partition's console host ([`PARTITION_CONSOLE_HOSTS`]) and no trailing slash,
-/// so the path, query and fragment a template carries follow it unchanged.
-///
-/// Matching is case-insensitive, as a Region name read off a credential scope is. The console
-/// is served over HTTPS and nothing else, so the scheme is fixed here rather than taken from
-/// the request.
-#[must_use]
-pub fn console_base(region: &str) -> String {
-    let folded = region.to_ascii_lowercase();
-    let host = PARTITION_CONSOLE_HOSTS
-        .iter()
-        .find(|(prefix, _)| folded.starts_with(prefix))
-        .map_or(COMMERCIAL_CONSOLE_HOST, |(_, host)| *host);
-    format!("https://{host}")
-}
-
 /// `settings` with every member's console and Region substitution points resolved for a read
-/// in `region` ([`resolve_catalog_placeholders`]), member by member: the four members are four
-/// links into the same read, so one of them cannot be resolved without the others.
+/// in `region` answered at `origin` ([`resolve_catalog_placeholders`]), member by member: the
+/// four members are four links into the same read, so one of them cannot be resolved without
+/// the others.
 ///
 /// This serves the reader of ONE action ([`action_type_settings`]); a listing of the action
 /// types publishes the stored members instead.
@@ -183,11 +152,12 @@ pub fn console_base(region: &str) -> String {
 pub fn resolve_settings_placeholders(
     settings: &ActionTypeSettings,
     region: &str,
+    origin: &str,
 ) -> ActionTypeSettings {
     let resolved = |template: &Option<String>| {
         template
             .as_deref()
-            .map(|template| resolve_catalog_placeholders(template, region))
+            .map(|template| resolve_catalog_placeholders(template, region, origin))
     };
     ActionTypeSettings {
         third_party_configuration_url: resolved(&settings.third_party_configuration_url),

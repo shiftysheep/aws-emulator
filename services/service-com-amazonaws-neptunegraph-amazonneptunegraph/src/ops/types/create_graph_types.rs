@@ -12,7 +12,7 @@ use super::*;
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-neptunegraph-amazonneptunegraph.json");
 
 #[smithy_macros::smithy(shape = "com.amazonaws.neptunegraph#CreateGraphInput")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct CreateGraphInput {
     pub graph_name: String,
     pub tags: Option<std::collections::HashMap<String, String>>,
@@ -22,11 +22,11 @@ pub struct CreateGraphInput {
     pub replica_count: Option<i32>,
     pub deletion_protection: Option<bool>,
     pub provisioned_memory: Option<i32>,
-    pub compute_configuration: Option<ComputeConfiguration>,
+    pub compute_configuration: ComputeConfiguration,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.neptunegraph#CreateGraphOutput")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct CreateGraphOutput {
     pub id: String,
     pub name: String,
@@ -35,7 +35,7 @@ pub struct CreateGraphOutput {
     pub status_reason: Option<String>,
     pub create_time: Option<::aws_smithy_types::DateTime>,
     pub provisioned_memory: Option<i32>,
-    pub compute_configuration: Option<ComputeConfiguration>,
+    pub compute_configuration: ComputeConfiguration,
     pub endpoint: Option<String>,
     pub public_connectivity: Option<bool>,
     pub vector_search_configuration: Option<VectorSearchConfiguration>,

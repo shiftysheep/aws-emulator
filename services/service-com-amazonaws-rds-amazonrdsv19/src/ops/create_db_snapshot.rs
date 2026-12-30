@@ -166,6 +166,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(CreateDBSnapshotError::invalid_parameter_value)?;
         let source_identifier = input.db_instance_identifier.to_ascii_lowercase();
 
+        // `Tags` are STORED on the snapshot, so the published tag bounds are checked before
+        // anything is stored, and the reserved namespaces `Tag$Key` and `Tag$Value` publish
+        // bind the caller that named them: a key or value under one refuses the whole request
+        // and takes no snapshot, while the in-process path a resource is provisioned for a
+        // stack on still carries the records AWS writes there itself
+        // ([`crate::state::check_created_tags`]). Only the REQUEST's own list is held to the
+        // reserved namespaces; the keys the snapshot inherits from the source instance below
+        // are that instance's.
+        crate::state::check_created_tags(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(CreateDBSnapshotError::invalid_parameter_value)?;
+
         // No store means this service was mounted on an engine it has no state in,
         // so it cannot serve the operation at all. Unreachable with the engine the
         // router builds; 501 is the honest answer, never a fabricated snapshot.

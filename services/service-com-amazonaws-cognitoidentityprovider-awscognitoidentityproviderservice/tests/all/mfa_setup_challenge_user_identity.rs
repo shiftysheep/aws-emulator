@@ -23,13 +23,26 @@
 //!    `^[A-Za-z0-9-_=.]+$` admits
 //!    (`smithy_query(query="shape",shape="TokenModelType,AuthenticationResultType")`), and
 //!    not one undelimited run of characters.
+//! 4. The `ChallengeParameters` an `MFA_SETUP` challenge is served with carry EXACTLY the
+//!    entries Amazon Cognito emits for that challenge — the user it is outstanding for under
+//!    `USER_ID_FOR_SRP` and the methods it may be satisfied by under `MFAS_CAN_SETUP` — and
+//!    nothing beside them, `USERNAME` in particular: the model places no required keys in
+//!    `ChallengeParametersType`
+//!    (`smithy_query(query="operation",operation="InitiateAuth")`), so the key set is
+//!    recorded behaviour, and the resolved name is not echoed into the parameters of this
+//!    challenge. A client that reads the map as the authoritative set of inputs for its next
+//!    `RespondToAuthChallenge` therefore finds only what the challenge states. The rule holds
+//!    for every response that CARRIES the challenge, whichever operation served it.
 //!
 //! The rows span what rule 2 generalises over: every NAME a pool resolves one of its users
 //! by — the stored username, that username in another capitalization on a pool that
 //! compares usernames without case, an `email` alias, that alias in another
 //! capitalization, and a `preferred_username` alias — each driven through BOTH halves of
 //! the sign-in surface (`InitiateAuth` and `AdminInitiateAuth`), which are separate
-//! response serializers.
+//! response serializers. Rule 4 is asserted on every `MFA_SETUP` challenge those rows serve,
+//! and spans the fourth thing it generalises over — which OPERATION serves the challenge —
+//! by driving the two challenge-response operations as well, where the setup is what a
+//! sign-in still owes after the password change a temporary password earned.
 //!
 //! The harness — the emulator, the one call, the pool, the app client and the arithmetic of
 //! a one-time password — is the one `crate::software_token_setup` owns, so this suite drives
@@ -66,6 +79,22 @@ const USER_ID_FOR_SRP: &str = "USER_ID_FOR_SRP";
 /// The `ChallengeParameters` entry of an `MFA_SETUP` challenge listing the methods the user
 /// may set up.
 const MFAS_CAN_SETUP: &str = "MFAS_CAN_SETUP";
+
+/// The `ChallengeParameters` entry other challenges of this API name their user in, which an
+/// `MFA_SETUP` challenge does NOT carry.
+const CHALLENGE_USERNAME: &str = "USERNAME";
+
+/// The entries an `MFA_SETUP` challenge's `ChallengeParameters` carry, and the whole of
+/// them.
+const SETUP_CHALLENGE_PARAMETERS: [&str; 2] = [USER_ID_FOR_SRP, MFAS_CAN_SETUP];
+
+/// The `ChallengeNameType` value a user holding a password an administrator set as temporary
+/// is answered with before anything else about its sign-in is settled.
+const NEW_PASSWORD_REQUIRED: &str = "NEW_PASSWORD_REQUIRED";
+
+/// A password an administrator creates a user with as TEMPORARY, which the user owes a change
+/// of before its sign-in reaches a second factor.
+const TEMPORARY_PASSWORD: &str = "Temp-Passw0rd!2024";
 
 /// The modelled bounds of a `Session` (`SessionType`: length 20..4096).
 const SESSION_LENGTH: (usize, usize) = (20, 4096);
@@ -191,6 +220,12 @@ impl Half {
 
     /// The request body of a password sign-in naming the user `presented`.
     fn sign_in_body(self, fixture: &Fixture, presented: &str) -> Value {
+        self.sign_in_body_with(fixture, presented, GOOD_PASSWORD)
+    }
+
+    /// The request body of a sign-in naming the user `presented` and presenting `password`,
+    /// which a row holding a temporary password signs in with.
+    fn sign_in_body_with(self, fixture: &Fixture, presented: &str, password: &str) -> Value {
         let mut body = Map::new();
         if self == Self::Admin {
             body.insert("UserPoolId".to_string(), json!(fixture.user_pool_id));
@@ -199,7 +234,7 @@ impl Half {
         body.insert("AuthFlow".to_string(), json!(self.auth_flow()));
         body.insert(
             "AuthParameters".to_string(),
-            json!({ "USERNAME": presented, "PASSWORD": GOOD_PASSWORD }),
+            json!({ "USERNAME": presented, "PASSWORD": password }),
         );
         Value::Object(body)
     }
@@ -260,6 +295,31 @@ fn methods_to_set_up(case: &str, payload: &Value) -> Vec<String> {
     serde_json::from_str(listed).unwrap_or_else(|error| {
         panic!("case {case:?}: {MFAS_CAN_SETUP} must parse as JSON ({error}), got {listed:?}")
     })
+}
+
+/// Assert RULE 4 of the challenge in `payload`: its `ChallengeParameters` carry exactly
+/// [`SETUP_CHALLENGE_PARAMETERS`], so no `USERNAME` entry is echoed into them.
+fn assert_setup_challenge_parameters(case: &str, payload: &Value) {
+    let parameters = payload["ChallengeParameters"]
+        .as_object()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: a challenge carries its parameters as a map, got {payload}")
+        });
+    assert!(
+        !parameters.contains_key(CHALLENGE_USERNAME),
+        "case {case:?}: the {MFA_SETUP} challenge carries no {CHALLENGE_USERNAME} entry, got {}",
+        payload["ChallengeParameters"]
+    );
+    let mut carried: Vec<&str> = parameters.keys().map(String::as_str).collect();
+    carried.sort_unstable();
+    let mut expected: Vec<&str> = SETUP_CHALLENGE_PARAMETERS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(
+        carried, expected,
+        "case {case:?}: expected the {MFA_SETUP} challenge to carry exactly {expected:?}, got \
+         {carried:?} in {}",
+        payload["ChallengeParameters"]
+    );
 }
 
 /// Whether `value` satisfies the modelled `TokenModelType` pattern `^[A-Za-z0-9-_=.]+$`.
@@ -374,10 +434,10 @@ const NAME_CASES: &[NameCase] = &[
     },
 ];
 
-/// RULES 1 and 2: a pool that requires a second factor answers the sign-in of a user
+/// RULES 1, 2 and 4: a pool that requires a second factor answers the sign-in of a user
 /// holding none with the `MFA_SETUP` challenge — a session, the methods to set up, and the
-/// RESOLVED username — and mints no token for it, however the request named that user and
-/// whichever half of the surface it came through.
+/// RESOLVED username under those entries alone — and mints no token for it, however the
+/// request named that user and whichever half of the surface it came through.
 #[tokio::test]
 async fn the_setup_challenge_reports_the_resolved_user_and_no_token() {
     for (index, row) in NAME_CASES.iter().enumerate() {
@@ -422,6 +482,7 @@ async fn the_setup_challenge_reports_the_resolved_user_and_no_token() {
                 vec![SOFTWARE_TOKEN_MFA.to_string()],
                 "case {case:?}: expected the pool's offered method, got {payload}"
             );
+            assert_setup_challenge_parameters(&case, &payload);
         }
     }
 }
@@ -466,6 +527,7 @@ async fn the_setup_challenge_enrols_a_factor_and_the_sign_in_vends_a_shaped_refr
             "case {case:?}: expected the {MFA_SETUP} challenge, got {challenge}"
         );
         let challenge_session = session_of(&case, &challenge);
+        assert_setup_challenge_parameters(&case, &challenge);
 
         // The session the challenge handed out is what carries the enrolment: the
         // association mints the key the authenticator is provisioned with, and the
@@ -555,5 +617,114 @@ async fn the_setup_challenge_enrols_a_factor_and_the_sign_in_vends_a_shaped_refr
             "case {case:?}: expected the challenge to name the stored username {stored:?}, \
              got {again}"
         );
+    }
+}
+
+/// RULES 1, 2 and 4 for the challenge a CHALLENGE RESPONSE serves: a sign-in that settles its
+/// first factor by answering the password change a temporary password owes still owes the
+/// setup, and the `MFA_SETUP` challenge `RespondToAuthChallenge` and
+/// `AdminRespondToAuthChallenge` carry it in reports the same entries as the one a sign-in
+/// carries \u2014 the resolved user and the methods to set up, and no echoed `USERNAME`.
+///
+/// The preceding `NEW_PASSWORD_REQUIRED` challenge is asserted in the same rows: it DOES name
+/// its user under `USERNAME`, so the entry is absent from the setup challenge because that
+/// challenge does not carry it, not because this service drops it everywhere.
+#[tokio::test]
+async fn the_setup_challenge_a_challenge_response_serves_carries_the_same_parameters() {
+    // The rows differ along the operation that SERVES the setup challenge \u2014 the two
+    // challenge-response serializers \u2014 and along the name the sign-in presented, which the
+    // challenge resolves to the stored username either way.
+    for (index, (half, presented)) in [
+        (Half::SelfService, "ada"),
+        (Half::Admin, "Ada@Example.com"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let emulator = emulator();
+        let case = format!("answering the password change through {}", half.respond());
+        let fixture = fixture(&emulator, &format!("mfa-setup-respond-{index}"), true).await;
+        let stored = "ada";
+        // A user an administrator created with a TEMPORARY password owes a password change
+        // before its sign-in reaches the second factor the pool requires.
+        ok(
+            &emulator,
+            "AdminCreateUser",
+            &json!({
+                "UserPoolId": fixture.user_pool_id,
+                "Username": stored,
+                "UserAttributes": EMAIL_HOLDER
+                    .iter()
+                    .map(|(name, value)| json!({ "Name": name, "Value": value }))
+                    .collect::<Vec<Value>>(),
+                "TemporaryPassword": TEMPORARY_PASSWORD,
+                "MessageAction": "SUPPRESS",
+            }),
+        )
+        .await;
+
+        let (status, challenge) = dispatch(
+            &emulator,
+            half.initiate(),
+            &half.sign_in_body_with(&fixture, presented, TEMPORARY_PASSWORD),
+            half.signed(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the sign-in is served, got {status} with {challenge}"
+        );
+        assert_eq!(
+            challenge["ChallengeName"],
+            json!(NEW_PASSWORD_REQUIRED),
+            "case {case:?}: expected the {NEW_PASSWORD_REQUIRED} challenge, got {challenge}"
+        );
+        assert_eq!(
+            challenge["ChallengeParameters"][CHALLENGE_USERNAME],
+            json!(stored),
+            "case {case:?}: expected the {NEW_PASSWORD_REQUIRED} challenge to name its user \
+             under {CHALLENGE_USERNAME}, got {challenge}"
+        );
+        let session = session_of(&case, &challenge);
+
+        let (status, served) = dispatch(
+            &emulator,
+            half.respond(),
+            &half.respond_body(
+                &fixture,
+                NEW_PASSWORD_REQUIRED,
+                &session,
+                json!({ "USERNAME": stored, "NEW_PASSWORD": GOOD_PASSWORD }),
+            ),
+            half.signed(),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the answer is served, got {status} with {served}"
+        );
+        assert_eq!(
+            served["ChallengeName"],
+            json!(MFA_SETUP),
+            "case {case:?}: expected the sign-in to still owe {MFA_SETUP}, got {served}"
+        );
+        assert_eq!(
+            served["AuthenticationResult"],
+            Value::Null,
+            "case {case:?}: a challenged sign-in mints no token, got {served}"
+        );
+        let _session = session_of(&case, &served);
+        assert_eq!(
+            served["ChallengeParameters"][USER_ID_FOR_SRP],
+            json!(stored),
+            "case {case:?}: expected the challenge to name the stored username {stored:?}, \
+             got {served}"
+        );
+        assert_eq!(
+            methods_to_set_up(&case, &served),
+            vec![SOFTWARE_TOKEN_MFA.to_string()],
+            "case {case:?}: expected the pool's offered method, got {served}"
+        );
+        assert_setup_challenge_parameters(&case, &served);
     }
 }

@@ -352,6 +352,204 @@ async fn a_nested_body_member_past_its_length_maximum_quotes_the_value_and_both_
     );
 }
 
+/// The modelled `@pattern` of each member a row of the table below gets wrong, beside the
+/// `@length` bounds the same values break. Source:
+/// `smithy_query(query="shape",shape="CloudwatchLogGroupArn,EventBridgeEndpointId,PipeTargetEventBridgeEventBusParameters,ArnOrUrl")`
+/// over
+/// `services/service-com-amazonaws-pipes-pipes/smithy-model/com-amazonaws-pipes-pipes.json`
+/// — `CloudwatchLogGroupArn` `@length(1, 1600)`, `EventBridgeEndpointId` `@length(1, 50)`,
+/// `EventBridgeDetailType` `@length(1, 128)`, `ArnOrUrl` `@length(1, 1600)`.
+const LOG_GROUP_ARN_PATTERN: &str = r"^(^arn:aws([a-z]|\-)*:logs:([a-z]{2,4}((-gov)|(-de)|(-iso([a-z]?)))?-[a-z]+(-\d{1})?):(\d{12}):log-group:[\.\-_/#A-Za-z0-9]{1,512}(:\*)?)$";
+const ENDPOINT_ID_PATTERN: &str = r"^[A-Za-z0-9\-]+[\.][A-Za-z0-9\-]+$";
+const MAX_LOG_GROUP_ARN: usize = 1600;
+const MAX_ENDPOINT_ID: usize = 50;
+const MIN_ENDPOINT_ID: usize = 1;
+const MAX_DETAIL_TYPE: usize = 128;
+const MAX_SOURCE: usize = 1600;
+
+/// The finding the body-schema validator states for a string past its `@length` maximum.
+fn too_long(value: &str, max: usize) -> String {
+    format!(
+        "string \"{value}\" is too long (length: {}, maximum allowed: {max})",
+        value.chars().count()
+    )
+}
+
+/// The finding it states for a string under its `@length` minimum — the mirror of
+/// [`too_long`], naming the minimum the value had to reach.
+fn too_short(value: &str, min: usize) -> String {
+    format!(
+        "string \"{value}\" is too short (length: {}, required minimum: {min})",
+        value.chars().count()
+    )
+}
+
+/// The finding it states for a string outside its `@pattern`.
+fn no_match(pattern: &str, value: &str) -> String {
+    format!("ECMA 262 regex \"{pattern}\" does not match input string \"{value}\"")
+}
+
+/// One row of the table below: a request whose values break SEVERAL modelled constraints,
+/// and the findings the refusal has to list, in order.
+struct ManyBroken {
+    /// Also the pipe's name, so every row is independent.
+    case: &'static str,
+    source: String,
+    /// The members merged into the request body, carrying the values that break the rules.
+    body: Value,
+    /// The findings the refusal states, in the order it states them.
+    findings: Vec<String>,
+}
+
+/// RULE: a request that breaks SEVERAL modelled constraints is refused with one finding per
+/// constraint inside the one pair of brackets, and the findings are listed by CLASS: every
+/// value under a `@length` minimum first, then every value outside its `@pattern`, then every
+/// value over a `@length` maximum — the same order whether the classes are broken by one
+/// value or by different members of the request.
+///
+/// The rows differ along which member carries the value and so which expression and which
+/// bound (an ARN member bounded at 1600 characters, an endpoint id bounded at 50, a detail
+/// type bounded at 128, the source member bounded at 1600), along where in the body the member
+/// sits (two structures down in the log configuration, two down in the target parameters, at
+/// the top level), along which classes one value breaks (a minimum and an expression, an
+/// expression and a maximum), along how far past the bound the value is, and along whether
+/// the broken classes belong to one member or to two.
+#[tokio::test]
+async fn the_findings_of_one_refusal_are_listed_by_constraint_class() {
+    let log_group_arn = format!(
+        "arn:aws:logs:::log-group:{}",
+        "g".repeat(MAX_LOG_GROUP_ARN + 1 - "arn:aws:logs:::log-group:".len())
+    );
+    let endpoint_id = "e".repeat(MAX_ENDPOINT_ID + 1);
+    let far_past_endpoint_id = "endpoint".repeat(MAX_ENDPOINT_ID);
+    let long_source = "orders".repeat(MAX_SOURCE);
+    let long_detail_type = "d".repeat(MAX_DETAIL_TYPE + 1);
+
+    let rows = vec![
+        ManyBroken {
+            // One value, past its maximum and outside its expression: the expression first.
+            case: "loggrouparnpastitsmaximum",
+            source: SOURCE_SQS.to_string(),
+            body: json!({"LogConfiguration": {
+                "Level": "INFO",
+                "CloudwatchLogsLogDestination": {"LogGroupArn": log_group_arn},
+            }}),
+            findings: vec![
+                no_match(LOG_GROUP_ARN_PATTERN, &log_group_arn),
+                too_long(&log_group_arn, MAX_LOG_GROUP_ARN),
+            ],
+        },
+        ManyBroken {
+            case: "endpointidonepastitsmaximum",
+            source: SOURCE_SQS.to_string(),
+            body: json!({"TargetParameters": {
+                "EventBridgeEventBusParameters": {"EndpointId": endpoint_id},
+            }}),
+            findings: vec![
+                no_match(ENDPOINT_ID_PATTERN, &endpoint_id),
+                too_long(&endpoint_id, MAX_ENDPOINT_ID),
+            ],
+        },
+        ManyBroken {
+            case: "endpointidfarpastitsmaximum",
+            source: SOURCE_SQS.to_string(),
+            body: json!({"TargetParameters": {
+                "EventBridgeEventBusParameters": {"EndpointId": far_past_endpoint_id},
+            }}),
+            findings: vec![
+                no_match(ENDPOINT_ID_PATTERN, &far_past_endpoint_id),
+                too_long(&far_past_endpoint_id, MAX_ENDPOINT_ID),
+            ],
+        },
+        ManyBroken {
+            // A value UNDER its minimum is outside its expression too, and the minimum comes
+            // first — the other side of the order the two rows above pin.
+            case: "endpointidunderitsminimum",
+            source: SOURCE_SQS.to_string(),
+            body: json!({"TargetParameters": {
+                "EventBridgeEventBusParameters": {"EndpointId": ""},
+            }}),
+            findings: vec![
+                too_short("", MIN_ENDPOINT_ID),
+                no_match(ENDPOINT_ID_PATTERN, ""),
+            ],
+        },
+        ManyBroken {
+            // TWO members, each breaking a different class: the order holds across them, so
+            // the minimum one member is under is stated before the maximum the other is over.
+            case: "endpointidunderitsminimumbesidealongdetailtype",
+            source: SOURCE_SQS.to_string(),
+            body: json!({"TargetParameters": {"EventBridgeEventBusParameters": {
+                "EndpointId": "",
+                "DetailType": long_detail_type,
+            }}}),
+            findings: vec![
+                too_short("", MIN_ENDPOINT_ID),
+                no_match(ENDPOINT_ID_PATTERN, ""),
+                too_long(&long_detail_type, MAX_DETAIL_TYPE),
+            ],
+        },
+        ManyBroken {
+            case: "sourcepastitsmaximum",
+            source: long_source.clone(),
+            body: json!({}),
+            findings: vec![
+                no_match(ARN_OR_URL_PATTERN, &long_source),
+                too_long(&long_source, MAX_SOURCE),
+            ],
+        },
+    ];
+
+    for row in rows {
+        let router = router();
+        let refused = create(
+            &router,
+            row.case,
+            create_body(&row.source, TARGET_LAMBDA, row.body.clone()),
+        )
+        .await;
+        assert_refused(
+            row.case,
+            &refused,
+            &format!("[{}]", row.findings.join(", ")),
+        );
+        let described = describe(&router, row.case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {:?}: a refused CreatePipe must have stored no pipe, got {described:?}",
+            row.case
+        );
+    }
+
+    // ONE member, two values, so the findings are told apart by the value alone: a key
+    // identifier whose characters its expression admits but whose length is past the maximum
+    // is reported by the length finding only, while the same length carrying a character the
+    // expression excludes is reported by both findings, the expression first.
+    let inside_the_expression = "k".repeat(MAX_KMS_KEY + 1);
+    let outside_the_expression = format!("{} ", "k".repeat(MAX_KMS_KEY));
+    for (case, value, findings) in [
+        (
+            "kmskeypastitsmaximum",
+            inside_the_expression.clone(),
+            vec![too_long(&inside_the_expression, MAX_KMS_KEY)],
+        ),
+        (
+            "kmskeypastitsmaximumandoutsideitspattern",
+            outside_the_expression.clone(),
+            vec![
+                no_match(KMS_KEY_PATTERN, &outside_the_expression),
+                too_long(&outside_the_expression, MAX_KMS_KEY),
+            ],
+        ),
+    ] {
+        let router = router();
+        let mut body = minimal_body(SOURCE_SQS, TARGET_LAMBDA);
+        body["KmsKeyIdentifier"] = json!(value);
+        let refused = create(&router, case, body).await;
+        assert_refused(case, &refused, &format!("[{}]", findings.join(", ")));
+    }
+}
+
 /// RULE: a `@httpQuery` value that is EMPTY where the model requires at least one
 /// character never arrives as a parameter, so the refusal names that member alone — with
 /// the modelled `ValidationException`, not the code the tagging layer answers a broken tag

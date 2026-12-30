@@ -68,7 +68,9 @@ async fn create_domain(emulator: &Emulator, name: &str, instance_type: &str) -> 
 }
 
 /// The values a refusal's bracketed set lists, in the order it lists them.
-fn listed(answer: &Answer, case: &str) -> Vec<String> {
+///
+/// Shared with the sibling suites that read the accepted-value set back.
+pub(crate) fn listed(answer: &Answer, case: &str) -> Vec<String> {
     let stated = message(answer, case);
     stated
         .rsplit_once("enum value set: [")

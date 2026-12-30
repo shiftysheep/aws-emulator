@@ -180,6 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides this call before anything of this service is read or written
+        // (`crate::service::authorization`). The association is about a protected OPERATION of
+        // the account rather than about one key, so the decision is taken over every resource.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::EVERY_RESOURCE,
+        )
+        .map_err(AssociateMpaTeamErrorModeled::AccessDeniedException)?;
         // `Action`'s `MpaOperation` value set, `MpaTeamArn`'s 20..2048 length and its
         // approval-team ARN pattern, and `RequesterComment`'s 200-character maximum are
         // all modelled, so the centralized walk has already refused anything outside them

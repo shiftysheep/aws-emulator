@@ -762,8 +762,14 @@ fn seed() -> ComAmazonawsGeomapsMapsserviceState {
             object_content_type: ASSET_OBJECT_MEDIA_TYPE.to_string(),
         },
         static_maps: StaticMapRecord {
-            // `GetStaticMapResponse$Blob` documents the body as a jpeg.
-            content_type: "image/jpeg".to_string(),
+            // The media type a static-map render is served under. The model
+            // fixes none — `GetStaticMapResponse$ContentType` is a plain string
+            // bound to the `Content-Type` header — and the member documentation
+            // on `Blob` calls the body a jpeg, but the recorded response for a
+            // render carries `image/png` and a body that opens with the PNG
+            // signature, so a lossless PNG is what this catalog serves and
+            // announces (see `assets::render_static_map`).
+            content_type: "image/png".to_string(),
             cache_control: "max-age=300".to_string(),
             pricing_bucket: Some("StaticMaps".to_string()),
         },

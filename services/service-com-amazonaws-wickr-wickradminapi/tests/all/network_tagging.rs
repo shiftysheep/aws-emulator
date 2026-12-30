@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_wickr_wickradminapi::state::{
-    NETWORK_GONE_MESSAGE, NETWORK_TAGS_MAX, NETWORK_TAG_RESOURCE_ARN,
+    NETWORK_TAGS_MAX, NETWORK_TAG_RESOURCE_ARN, TAG_RESOURCE_GONE_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -36,7 +36,7 @@ const NOT_FOUND_STATUS: u16 = 404;
 /// field-level refusal a handler returns travels at.
 const VALIDATION_STATUS: u16 = 422;
 
-/// The error shape this API names for a network it cannot resolve, as the restJson1
+/// The error shape this API names for a resource it cannot resolve, as the restJson1
 /// discriminator spells it.
 const NOT_FOUND_SHAPE: &str = "ResourceNotFoundError";
 
@@ -652,7 +652,8 @@ async fn a_write_past_the_bound_is_refused_and_writes_nothing() {
 }
 
 /// RULE: a request naming a network by an ARN this endpoint did not mint for a network of
-/// this account is refused as the resource not being found.
+/// this account is refused as the RESOURCE not being found — in the tag surface's own
+/// sentence, whichever of the three operations was asked.
 ///
 /// The rows span how an ARN can fail to name a network here while still being a
 /// `NetworkResourceArn`: an id no create minted, the ARN of a network that was deleted,
@@ -738,9 +739,9 @@ async fn an_arn_naming_no_network_of_this_account_is_not_found() {
             );
             let message = answer["message"].as_str().unwrap_or_default();
             assert_eq!(
-                message, NETWORK_GONE_MESSAGE,
+                message, TAG_RESOURCE_GONE_MESSAGE,
                 "case {case:?} via {operation}: expected the fixed sentence \
-                 {NETWORK_GONE_MESSAGE:?}, got {message:?}"
+                 {TAG_RESOURCE_GONE_MESSAGE:?}, got {message:?}"
             );
         }
     }

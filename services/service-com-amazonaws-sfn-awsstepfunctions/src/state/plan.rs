@@ -585,6 +585,9 @@ pub fn plan_job_reply(
 /// `start` is the execution's own start, which the context object (`$$`) reports; `now` is
 /// the instant the wait ran out, which the continuation's own events are stamped from.
 ///
+/// `scope` is the variables that suspension carried, which the states from there on read
+/// ([`asl::ParkedWait::variables`]).
+///
 /// `None` when the definition no longer declares that state, so there is no continuation
 /// to record.
 #[allow(clippy::too_many_arguments)]
@@ -598,6 +601,7 @@ pub fn plan_wait_reply(
     frames: &[asl::ParkedFrame],
     entered_at: Option<i64>,
     retries_taken: &[u64],
+    scope: &BTreeMap<String, Value>,
     previous_event_id: i64,
     tasks: &dyn integration::Tasks,
 ) -> Option<Planned> {
@@ -613,6 +617,7 @@ pub fn plan_wait_reply(
             from,
             frames,
             entered_at,
+            scope,
             elapsed,
             first_walked_event_id(previous_event_id, false),
             EXECUTION_SETTLE_DELAY,
@@ -627,6 +632,7 @@ pub fn plan_wait_reply(
             frames,
             entered_at,
             retries_taken,
+            scope,
             elapsed,
             first_walked_event_id(previous_event_id, false),
             EXECUTION_SETTLE_DELAY,
@@ -659,6 +665,11 @@ pub fn plan_wait_reply(
 /// the instant the entry is made at, which its own events are stamped from.
 ///
 /// `None` when the definition no longer declares that state, so there is no continuation
+/// `entered_at` is the id of the event the preserved history holds the state's entry at,
+/// and `scope` the variables the suspension carried, which that state reads again
+/// ([`asl::ParkedWait::variables`]).
+///
+/// `None` when the definition declares no such state any more, so there is nothing
 /// to record.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_map_run_reply(
@@ -670,6 +681,7 @@ pub fn plan_map_run_reply(
     from: &asl::RedriveStep,
     frames: &[asl::ParkedFrame],
     entered_at: Option<i64>,
+    scope: &BTreeMap<String, Value>,
     previous_event_id: i64,
     tasks: &dyn integration::Tasks,
 ) -> Option<Planned> {
@@ -684,6 +696,7 @@ pub fn plan_map_run_reply(
         from,
         frames,
         entered_at,
+        scope,
         elapsed,
         first_walked_event_id(previous_event_id, false),
         EXECUTION_SETTLE_DELAY,
@@ -1127,6 +1140,7 @@ fn plan_from_run(
         state_input: parked.raw_input.to_string(),
         map_run_arn: parked.map_run_arn,
         frames: parked.frames,
+        variables: parked.variables,
     });
     if !run.waiting.is_empty() || !run.refreshed.is_empty() {
         let mut history = opened;
@@ -1192,6 +1206,9 @@ fn plan_from_run(
             // And the retrier budget a park that is a retry INTERVAL carries, which the
             // continuation's own attempt is counted against.
             retries_taken: parked.retries_taken,
+            // And the scope the states from there on read
+            // ([`asl::ParkedWait::variables`]).
+            variables: parked.variables,
         };
         return Planned {
             opening: history,
@@ -1308,6 +1325,7 @@ fn planned_activity_task(
         heartbeat_seconds: scheduled.heartbeat_seconds,
         retries_taken: scheduled.retries_taken,
         frames: scheduled.frames,
+        variables: scheduled.variables,
         aborted,
     }
 }
@@ -1361,6 +1379,9 @@ pub struct PlannedWait {
     /// The budget the state's retriers have spent, for a park that is a retry INTERVAL;
     /// empty for a `Wait` state's own span ([`asl::ParkedWait::retries_taken`]).
     pub retries_taken: Vec<u64>,
+    /// The variables that were in scope at that state, which the continuation reads
+    /// there ([`asl::ParkedWait::variables`]).
+    pub variables: BTreeMap<String, Value>,
 }
 
 impl PlannedWait {
@@ -1372,6 +1393,7 @@ impl PlannedWait {
             + self.state_name.len()
             + self.state_input.len()
             + self.retries_taken.len() * std::mem::size_of::<u64>()
+            + super::scope_bytes(&self.variables)
             + super::frames_bytes(&self.frames)
     }
 }
@@ -1395,6 +1417,9 @@ pub struct PlannedMapRunPark {
     /// The concurrent states that `Map` state is nested inside, outermost first, as the
     /// walk recomputed them ([`asl::ParkedMapRun::frames`]).
     pub frames: Vec<asl::ParkedFrame>,
+    /// The variables that were in scope at that state, which the entry the clock makes
+    /// reads there ([`asl::ParkedWait::variables`]).
+    pub variables: BTreeMap<String, Value>,
 }
 
 impl PlannedMapRunPark {
@@ -1404,6 +1429,7 @@ impl PlannedMapRunPark {
             + self.state_name.len()
             + self.state_input.len()
             + self.map_run_arn.len()
+            + super::scope_bytes(&self.variables)
             + super::frames_bytes(&self.frames)
     }
 }
@@ -1425,5 +1451,6 @@ fn planned_job(parked: asl::ParkedJob, start: SystemTime) -> PlannedJob {
         parked_at: after(start, parked.at),
         timeout_seconds: parked.timeout_seconds,
         frames: parked.frames,
+        variables: parked.variables,
     }
 }

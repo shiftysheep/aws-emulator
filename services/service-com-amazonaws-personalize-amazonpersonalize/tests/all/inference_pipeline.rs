@@ -44,6 +44,15 @@ mod import_readiness;
 #[path = "inference_pipeline/recipe_catalog.rs"]
 mod recipe_catalog;
 
+/// The MODELLED outcome every `CreateDatasetImportJob` submission is answered with, and
+/// the chain that import carries through to an inference the runtime plane serves. It
+/// needs only services this crate's own harness mounts — the control plane, Amazon S3 and
+/// the runtime plane on one engine — so it lives here rather than with the cross-service
+/// tests, whose one test binary links every service crate. A child module for the same
+/// reason as the two above it.
+#[path = "inference_pipeline/dataset_import_job_modelled_outcomes.rs"]
+mod dataset_import_job_modelled_outcomes;
+
 /// The region every request is signed for, and every minted ARN is scoped to.
 const REGION: &str = "us-east-1";
 /// The account id every emulated ARN carries (`emulator_server::EMULATOR_ACCOUNT_ID`).
@@ -1282,6 +1291,7 @@ async fn an_import_that_cannot_be_carried_out_fails_the_job_and_the_pipeline() {
                     "jobName": format!("refused-{}", short_hash(&location)),
                     "datasetArn": dataset,
                     "dataSource": {"dataLocation": location},
+                    "roleArn": format!("arn:aws:iam::{ACCOUNT}:role/PersonalizeImport"),
                 }),
             )
             .await;
@@ -1306,6 +1316,7 @@ async fn an_import_that_cannot_be_carried_out_fails_the_job_and_the_pipeline() {
                 "jobName": "incremental-first",
                 "datasetArn": dataset,
                 "dataSource": {"dataLocation": format!("s3://{BUCKET}/{suffix}/history.csv")},
+                "roleArn": format!("arn:aws:iam::{ACCOUNT}:role/PersonalizeImport"),
                 "importMode": "INCREMENTAL",
             }),
         )

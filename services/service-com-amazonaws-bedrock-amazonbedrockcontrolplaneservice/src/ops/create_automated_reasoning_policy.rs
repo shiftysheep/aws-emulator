@@ -18,12 +18,13 @@
 //! may hold is refused with `TooManyTagsException`. The `kmsKeyId` a request names is
 //! resolved against the service that OWNS keys before anything is minted, and one AWS KMS
 //! holds no key for is refused with the modelled `ValidationException` (HTTP 400)
-//! ([`crate::state::unresolvable_kms_key_id`]). A key that IS there has to admit the
-//! authorization this service needs to encrypt the policy under it: the grant is taken on the
-//! caller's behalf before anything is written ([`crate::state::kms_grant`]), so a caller whose
-//! permissions do not reach the key earns the modelled `AccessDeniedException` (HTTP 403) with
-//! this service's own sentence for such a key, everything else AWS KMS says about the key is
-//! relayed as that same `ValidationException`, and nothing is minted either way.
+//! ([`crate::state::unresolvable_kms_key_id`]). A key that IS there has to be one the policy
+//! could be encrypted under: a key whose lifecycle state admits no cryptographic use is refused
+//! with that same `ValidationException` in this service's own sentence for that class
+//! ([`crate::state::unusable_kms_key_state`]), and a CALLER the authorities in force on the key
+//! do not reach for the operations envelope encryption is made of earns the modelled
+//! `AccessDeniedException` (HTTP 403) with this operation's own sentence for such a key
+//! ([`crate::state::kms_key_permission`]). Nothing is minted either way.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -208,6 +209,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // A key that IS there has to be one this service could encrypt the policy under, which
+        // is two further pre-conditions on a resource AWS KMS owns, both asked before anything
+        // is minted. The key's own lifecycle STATE is the first: a key whose deletion is
+        // scheduled, or whose owner disabled it, performs no cryptographic operation at all, so
+        // the create is refused in this service's own sentence for that class rather than in the
+        // words of the call it made to AWS KMS
+        // ([`crate::state::unusable_kms_key_state`]).
+        if let Some(refusal) =
+            crate::state::unusable_kms_key_state(ctx, &region, input.kms_key_id.as_deref()).await
+        {
+            return Err(
+                CreateAutomatedReasoningPolicyErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(refusal),
+                    },
+                )
+                .into(),
+            );
+        }
+        // And the CALLER's own authorization on the key is the second: Amazon Bedrock encrypts
+        // the policy under a key of the caller's with the caller's own permissions, so a
+        // principal the authorities in force on that key do not reach for the operations
+        // envelope encryption is made of
+        // ([`crate::state::kms_key_permission::ENCRYPTION_KEY_OPERATIONS`]) is refused with the
+        // modelled `AccessDeniedException` and nothing is minted.
+        if crate::state::kms_key_permission::caller_may_not_use(
+            &*self.engine,
+            ctx,
+            &region,
+            input.kms_key_id.as_deref(),
+            &crate::state::kms_key_permission::ENCRYPTION_KEY_OPERATIONS,
+        ) {
+            return Err(
+                CreateAutomatedReasoningPolicyErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(
+                            crate::state::kms_key_permission::NO_KMS_KEY_PERMISSION.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
         let now = ::std::time::SystemTime::now();
         // A variable whose TYPE the definition does not define makes the definition no formal
         // logic at all — a rule over it constrains nothing — so such a definition is refused
@@ -362,64 +406,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let arn = crate::state::automated_reasoning_policy_arn(&region, &id);
 
-        // The AUTHORIZATION a policy encrypted under a customer managed key needs on that key,
-        // taken on the caller's behalf with no store of this service held: a key AWS KMS will
-        // not let this service take that grant on is a key the policy could never be encrypted
-        // under, so the create is refused and nothing is written
-        // ([`crate::state::kms_grant`]). The grant is confined to THIS policy by the ARN it acts
-        // on behalf of.
-        let kms_grants = match crate::state::kms_grant::take(
-            &*self.engine,
-            ctx,
-            &region,
-            input.kms_key_id.as_deref(),
-            &arn,
-            // No encryption context: this emulator records one for a guardrail's key use
-            // ([`crate::state::kms_grant::GUARDRAIL_ENCRYPTION_CONTEXT_KEY`]) and none for a
-            // policy's, and a constraint nothing states is not invented — the grant is confined
-            // to this one policy by its `SourceArn` either way.
-            None,
-        )
-        .await
-        {
-            Ok(grants) => grants,
-            Err(refusal) => {
-                // Which of the two modelled errors words it is what AWS KMS answered, the same
-                // way the guardrail create words it: a caller whose permissions do not reach the
-                // key is an authorization refusal, stated in this service's OWN fixed sentence
-                // for such a key ([`crate::state::kms_grant::INSUFFICIENT_KMS_PERMISSIONS`]),
-                // and everything else KMS said about the key — the lifecycle state it is in, the
-                // kind of key it is — is reported against the request in KMS's own words.
-                return Err(if refusal.unauthorized() {
-                    CreateAutomatedReasoningPolicyErrorModeled::AccessDeniedException(
-                        AccessDeniedException {
-                            message: Some(
-                                crate::state::kms_grant::INSUFFICIENT_KMS_PERMISSIONS.to_string(),
-                            ),
-                        },
-                    )
-                } else {
-                    CreateAutomatedReasoningPolicyErrorModeled::ValidationException(
-                        ValidationException {
-                            message: Some(refusal.stated),
-                        },
-                    )
-                }
-                .into());
-            }
-        };
-
         // The name was free when the id above was minted, and a create that lost it in between
-        // writes no policy — so the authorization just taken is given back rather than left on
-        // the key for a policy that does not exist. Read under a guard of its own, which is
-        // released before the retirement below: no store of this service is held across a call
-        // into another.
+        // writes no policy. Read under a guard of its own, which is released before the answer
+        // below: no store of this service is held across a call into another.
         let lost_the_name = state
             .lock()
             .automated_reasoning_policy_names
             .contains_key(&name_key);
         if lost_the_name {
-            crate::state::kms_grant::retire(ctx, &region, &kms_grants).await;
             return Err(
                 CreateAutomatedReasoningPolicyErrorModeled::ConflictException(ConflictException {
                     message: Some(format!(
@@ -443,7 +437,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             definition: input.policy_definition,
             description: input.description,
             kms_key_arn,
-            kms_grants,
             tags: input.tags.unwrap_or_default(),
             created_at: now,
             updated_at: now,

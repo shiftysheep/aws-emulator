@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether the CALLER may read the customer managed key an evaluation job names.
+//! Whether the CALLER may use the customer managed key a request names.
 //!
-//! An evaluation job encrypted under a customer managed key is submitted by a session that has
-//! to be able to READ that key: Amazon Bedrock resolves the key the request names before it
-//! accepts the job, and a session whose permissions do not reach the key is told so rather than
-//! having a job created under a key it cannot see. The refusal is the modelled
-//! `ValidationException` (`@httpError(400)`), answered before anything is minted.
+//! A resource encrypted under a customer managed key is submitted by a session that has to be
+//! able to use that key: Amazon Bedrock resolves the key the request names before it accepts the
+//! resource, and a session whose permissions do not reach the key is told so rather than having
+//! a resource created under a key it cannot use. WHICH use is asked about is the operation's —
+//! an evaluation job is submitted by a session that has to READ the key, while a resource whose
+//! contents this service encrypts needs the whole of envelope encryption
+//! ([`ENCRYPTION_KEY_OPERATIONS`]) — and so is the error the refusal is answered under and the
+//! sentence it carries, each operation wording the fixed text of its own error class. It is
+//! answered before anything is minted.
 //!
 //! Whether the authorities in force reach the key is a decision only the service that OWNS keys
 //! can make — the key's own key policy, the identity-based policies of the calling principal and
@@ -43,8 +47,27 @@ use ::service_com_amazonaws_kms_trentservice::state as kms_store;
 pub const NO_PERMISSION_TO_DESCRIBE_KEY: &str =
     "Session does not have permission to describe KMS keyArn.";
 
+/// What `CreateAutomatedReasoningPolicy` answers a request whose customer managed key the
+/// CALLING principal may not use.
+///
+/// RECORDED behaviour, and the FIXED text of that error class: it interpolates nothing — not the
+/// key, not the principal, not the permission that was missing — and it states the remediation,
+/// so one sentence answers every way the authorities in force fail to reach the key. Beside
+/// [`NO_PERMISSION_TO_DESCRIBE_KEY`] and
+/// [`super::kms_grant::INSUFFICIENT_KMS_PERMISSIONS`] for the same reason those two are apart:
+/// Amazon Bedrock words this error class per operation.
+pub const NO_KMS_KEY_PERMISSION: &str = "The role you provided doesn't have permissions to \
+     access the KMS key you provided. Check your permissions and try again.";
+
 /// The KMS operation a session reading a key performs, as that service's model names it.
 const DESCRIBE_KEY: &str = "DescribeKey";
+
+/// The KMS operations ENCRYPTING a resource's contents under a customer managed key makes of
+/// that key: reading the key, asking it for a data key for the contents, and decrypting that
+/// data key to read them back — envelope encryption, which is the whole of what this service
+/// does with such a key ([`super::kms_grant::GRANT_OPERATIONS`] is the same use, as the
+/// authorization a guardrail's key carries for it).
+pub const ENCRYPTION_KEY_OPERATIONS: [&str; 3] = [DESCRIBE_KEY, "GenerateDataKey", "Decrypt"];
 
 /// Why the calling session may not read the customer managed key `kms_key_id` names, or `None`
 /// when it may — which is also the answer for a request naming no key and for every answer that
@@ -61,8 +84,38 @@ pub fn unreadable_kms_key<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
     region: &str,
     kms_key_id: Option<&str>,
 ) -> Option<String> {
-    let requested = kms_key_id.filter(|value| !value.is_empty())?;
-    let state = kms_store::service_state(engine)?;
+    caller_may_not_use(engine, ctx, region, kms_key_id, &[DESCRIBE_KEY])
+        .then(|| NO_PERMISSION_TO_DESCRIBE_KEY.to_string())
+}
+
+/// Whether the authorities in force on the customer managed key `kms_key_id` names do NOT reach
+/// it for the calling principal, for EVERY one of `operations` — the use this service would make
+/// of the key on that principal's behalf.
+///
+/// `false` for a request naming no key, and for every answer that establishes nothing: an
+/// emulator with no AWS KMS mounted to ask and an identifier that resolves to no key of this
+/// endpoint decide nothing, so the request stands (see the module docs).
+///
+/// The decision is the one that service's own handlers take for the request they serve, stated
+/// as arriving through this service's regional endpoint ([`super::kms_grant::via_service`]).
+/// `operations` is a SET of permissions the caller needs ALL of: the use is only reachable where
+/// every operation it is made of is.
+///
+/// Call it with NO store of this service held.
+#[must_use]
+pub fn caller_may_not_use<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kms_key_id: Option<&str>,
+    operations: &[&str],
+) -> bool {
+    let Some(requested) = kms_key_id.filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    let Some(state) = kms_store::service_state(engine) else {
+        return false;
+    };
     // The principal the decision is about, resolved before the key store is locked: it reads the
     // STS and IAM stores, which are never reached while another service's guard is held.
     let caller = kms_store::authorization::caller(engine, ctx);
@@ -71,17 +124,18 @@ pub fn unreadable_kms_key<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
     let kms_store::KeyRef::Found(key) = store.resolve(region, requested) else {
         // No key of this endpoint to decide anything about; whether the identifier names one at
         // all is the other question (see the module docs).
-        return None;
+        return false;
     };
-    kms_store::authorization::authorize_use(
-        &caller,
-        &store,
-        region,
-        key,
-        kms_store::authorization::RequestedUse::through_service(DESCRIBE_KEY, &via_service),
-        None,
-        None,
-    )
-    .err()
-    .map(|_| NO_PERMISSION_TO_DESCRIBE_KEY.to_string())
+    operations.iter().any(|operation| {
+        kms_store::authorization::authorize_use(
+            &caller,
+            &store,
+            region,
+            key,
+            kms_store::authorization::RequestedUse::through_service(operation, &via_service),
+            None,
+            None,
+        )
+        .is_err()
+    })
 }

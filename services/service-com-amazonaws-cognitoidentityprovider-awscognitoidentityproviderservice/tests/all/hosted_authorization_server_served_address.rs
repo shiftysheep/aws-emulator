@@ -5,17 +5,19 @@
 //!
 //! RULE: **the address this emulator publishes for the hosted authorization server of a user
 //! pool it holds is an address this emulator ANSWERS that pool's managed login and OAuth2
-//! paths at — the endpoint the pool was created through — and it is published for every name
-//! the pool's domain is reached under, while a domain naming no pool of this emulator
-//! publishes no address at all.**
+//! paths at — the pool's own hosted-UI labels over the zone the endpoint it was created
+//! through sits in — and it is published for every name the pool's domain is reached under,
+//! while a domain naming no pool of this emulator publishes no address at all.**
 //!
-//! Why the address and not the pool's published hosted domain: a service that redirects a
+//! Why those labels and not Amazon Cognito's own host: a service that redirects a
 //! browser to a pool's sign-in hands the client an address it DIALS with the configuration it
 //! already has (an Application Load Balancer rule whose action is `authenticate-cognito` is
 //! the caller this reading exists for), and a host in Amazon Cognito's own zone — "a prefix
 //! value of myprefix for a user pool in the us-east-1 Region results in a domain of
 //! myprefix.auth.us-east-1.amazoncognito.com" (`CreateUserPoolDomain$Domain` in this
-//! service's model) — resolves nowhere near this process. `DomainDescriptionType$Domain` keeps
+//! service's model) — resolves nowhere near this process, while the labels in FRONT of that
+//! zone are what identify the domain being signed in to and travel onto the zone this emulator
+//! answers in. `DomainDescriptionType$Domain` keeps
 //! naming the domain as it was created, which is a different question: this reading answers
 //! where the server behind it ANSWERS.
 //!
@@ -38,12 +40,17 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
-use crate::hosted_sign_in_form_token::{encoded, ok, send, CSRF_FIELD, LOCAL_HOST};
+use crate::hosted_sign_in_form_token::{encoded, ok, send_addressed, CSRF_FIELD, LOCAL_HOST};
 
 /// The Region this suite's calls are signed for (`crate::hosted_sign_in_form_token`'s
 /// credential scope), which is the Region its pools live in and the Region a prefix domain's
 /// fully-qualified name carries.
 const REGION: &str = "us-east-1";
+
+/// The zone this emulator announces a name of its own in while it is reached at an ADDRESS, as
+/// every call of this suite reaches it (`LOCAL_HOST`): RFC 6761 reserves `localhost` and
+/// every name falling within it for the loopback interface that address names.
+const SERVED_ZONE: &str = "localhost";
 
 /// The callback the fixture app client registers, which the authorization request below
 /// states.
@@ -67,6 +74,18 @@ fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 /// under.
 fn fully_qualified(prefix: &str) -> String {
     format!("{prefix}.auth.{REGION}.amazoncognito.com")
+}
+
+/// The `host:port` THIS EMULATOR serves the hosted authorization server of the prefix domain
+/// `prefix` at: the labels Amazon Cognito's own form writes in front of its zone
+/// (`<prefix>.auth.<region>`, that same member), over the zone this emulator answers in
+/// ([`SERVED_ZONE`]) and on the port the calls of this suite reach it at.
+fn served_authority(prefix: &str) -> String {
+    let port = LOCAL_HOST
+        .rsplit_once(':')
+        .expect("the address this suite reaches the emulator at names a port")
+        .1;
+    format!("{prefix}.auth.{REGION}.{SERVED_ZONE}:{port}")
 }
 
 /// One name a domain may be stated by, and the address it must publish.
@@ -126,9 +145,9 @@ async fn the_published_authorization_server_is_the_address_this_emulator_serves_
     )
     .await;
 
-    // The address this emulator answers this pool's hosted pages at: the endpoint the pool was
-    // created through, which is the authority every call above addressed it by.
-    let served = format!("https://{LOCAL_HOST}");
+    // The address this emulator answers this pool's hosted pages at: this domain's own labels
+    // over the zone the authority every call above addressed it by sits in.
+    let served = format!("https://{}", served_authority(prefix));
     let rows = [
         Named {
             case: "the prefix the domain was created under",
@@ -180,7 +199,15 @@ async fn the_published_authorization_server_is_the_address_this_emulator_serves_
             ("scope", "openid email"),
         ])
     );
-    let answered = send(&router, "GET", &authorize, &[], "").await;
+    let answered = send_addressed(
+        &router,
+        &served_authority(prefix),
+        "GET",
+        &authorize,
+        &[],
+        "",
+    )
+    .await;
     assert_eq!(
         answered.status, FOUND,
         "case {case:?}: expected HTTP {FOUND} at {served}{authorize}, got {answered:?}"
@@ -198,7 +225,15 @@ async fn the_published_authorization_server_is_the_address_this_emulator_serves_
         sign_in.starts_with("/login?"),
         "case {case:?}: expected the pool's own sign-in page, got {location:?}"
     );
-    let page = send(&router, "GET", &sign_in, &[], "").await;
+    let page = send_addressed(
+        &router,
+        &served_authority(prefix),
+        "GET",
+        &sign_in,
+        &[],
+        "",
+    )
+    .await;
     assert_eq!(
         page.status, 200,
         "case {case:?}: expected the sign-in page at {location}, got {page:?}"

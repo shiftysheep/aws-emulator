@@ -198,12 +198,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // "Gets a specific version of a configuration bundle by its version
             // identifier": the version the request names, on whatever branch it was
-            // committed to, never the latest one as a substitute. A `versionId`
-            // this bundle holds no commit for — including one another bundle
-            // minted — is the same modelled 404, in the family's own words.
+            // committed to, never the latest one as a substitute. The BUNDLE in the
+            // path resolved above, so a `versionId` this bundle holds no commit for
+            // — including one another bundle of the account minted — is a miss one
+            // level in, reported as the version it is.
             let version = record.version(&input.version_id).ok_or_else(|| {
                 GetConfigurationBundleVersionErrorModeled::ResourceNotFoundException(
-                    crate::state::configuration_bundle_not_found(),
+                    crate::state::configuration_bundle_version_not_found(),
                 )
             })?;
             let fenced = version

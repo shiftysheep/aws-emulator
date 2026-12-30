@@ -2,8 +2,9 @@
 
 //! @op ListProductApiPages
 //! IMPLEMENTED: reports a `ProductApiPageSummaryNoBody` for every API page the product
-//! the path names holds, one bounded page of results at a time. `@readonly`: it writes
-//! nothing at all.
+//! the path names holds, one bounded page of results at a time. `@readonly`: the only
+//! write is the transition the clock already made due — a page whose content generation
+//! fell due is `AVAILABLE` from that instant whether or not anybody listed it.
 //!
 //! The store keys a product's API pages by `productApiPageId`, so one deterministic
 //! order serves every caller and a `nextToken` naming the page a result page stopped on
@@ -199,7 +200,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 max_results.clamp(1, crate::state::DEFAULT_MAX_RESULTS)
             });
 
-        let store = state.lock();
+        let mut store = state.lock();
+        // A page whose content generation fell due is `AVAILABLE` from that instant
+        // onward, so a listing reports the same status every other reader of the page
+        // does.
+        store.settle(crate::state::now_millis());
         let Some(product) = store.products.get(&input.product_id) else {
             return Err(product_not_found().into());
         };

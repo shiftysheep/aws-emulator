@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHETHER the window a metric alarm's decision record names had CLOSED by the time the
-//! evaluation that recorded it ran, read where a client reads it: the state-update items
-//! `DescribeAlarmHistory` serves.
+//! WHICH window a metric alarm's decision record names, read where a client reads it: the
+//! state-update items `DescribeAlarmHistory` serves.
 //!
 //! ONE rule, asserted over a table: **the newest window a rolling (sliding) evaluation grades is
 //! the latest span of exactly `Period` seconds, anchored on the granularity the series it grades
-//! has values at, that has CLOSED — the granule the clock is in being still published into, so no
-//! window reaching into it is graded, whatever the width of the period against that granularity.
-//! The span a record names is the latest one the alarm could read, and its aggregate is of exactly
-//! the granules inside it.**
+//! has values at, that the range has ADVANCED INTO — the granule the clock is in included, that
+//! range advancing with the evaluation rather than with the calendar, whatever the width of the
+//! period against that granularity. The span a record names is the latest one the alarm could
+//! read, and its aggregate is of exactly the granules inside it.**
 //!
 //! A period is one datapoint out of every observation stamped inside it — "CloudWatch aggregates
 //! all data points with time stamps that fall within each one-hour period"
@@ -21,8 +20,9 @@
 //! its members, `SlidingWindow` or `WallClockWindow`. If you don't set `EvaluationWindow`, the
 //! alarm uses a `SlidingWindow` by default."
 //! (`smithy_query(query="shape",shape="EvaluationWindow")`), a sliding window being the one that
-//! "advances each time the alarm is evaluated, forming a rolling time window" — it advances by the
-//! granularity the series has values at, which for a regular-resolution series is the minute:
+//! "advances each time the alarm is evaluated, forming a rolling time window" and the one to
+//! choose "when you need the fastest detection" — it advances by the granularity the series has
+//! values at, which for a regular-resolution series is the minute:
 //! "Setting this to 60 specifies this metric as regular resolution, which CloudWatch stores at
 //! 1-minute resolution."
 //! (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`). What the
@@ -37,8 +37,8 @@
 //! and whether the alarm names a `SlidingWindow` or leaves the member out and takes the same
 //! window by default. Every row publishes one datapoint per whole minute, each carrying a value no
 //! other minute carries, and the newest of them INSIDE the minute the clock is in — so the Sum the
-//! record reports names exactly the minutes that went into it, and a window reaching into the open
-//! minute would be visible both in its end and in its aggregate.
+//! record reports names exactly the minutes that went into it, and the open minute the range has
+//! advanced into is visible both in the window's end and in its aggregate.
 //!
 //! The second test is the other half of the rule, which only two successive evaluations can show:
 //! the anchor is the minute the evaluation ran in, so the graded window SLIDES by the minute
@@ -86,10 +86,10 @@ const MINUTES_PUBLISHED: u32 = 14;
 
 /// How much of the minute a row needs ahead of it before it publishes: enough for the publish and
 /// the evaluation that follows it to fall in the same minute the newest datapoint is stamped in,
-/// so the rule is exercised on a minute that really is still open. Nothing is asserted about the
-/// span — a crossed boundary only closes that minute, which the rule allows — so this is room,
-/// not a deadline.
-const MINUTE_ROOM_SECS: f64 = 5.0;
+/// so the rule is exercised on the minute that really is the open one. Nothing is asserted about
+/// the span — a crossed boundary only carries the range into the next granule, which the rule
+/// allows — so this is room, not a deadline.
+const MINUTE_ROOM_SECS: f64 = 20.0;
 
 /// One row of the first table.
 #[derive(Clone, Copy, Debug)]
@@ -222,19 +222,25 @@ fn ledger_of(series: &[(f64, f64)]) -> BTreeMap<i64, f64> {
     folded
 }
 
-/// The Sum of the minutes `[start, end)` holds and how many minutes that is, or `None` when the
-/// suite published no datapoint for one of them — in which case the aggregate cannot be checked
-/// against the ledger at all.
+/// The Sum of the minutes of `[start, end)` this suite published, and how many of them that is.
+///
+/// A minute the suite published nothing into contributes nothing to either: the evaluator folds a
+/// window out of the observations stamped inside it, so an empty minute adds neither to the Sum
+/// nor to the sample count. Which is what lets the aggregate of a window reaching into the minute
+/// the clock is in be checked whether or not the clock has moved on to a minute the suite
+/// published nothing into.
 fn published_window(ledger: &BTreeMap<i64, f64>, start: f64, end: f64) -> Option<(f64, f64)> {
     let mut sum = 0.0;
     let mut minutes = 0.0;
     let mut at = start;
     while at < end - DOCUMENT_INSTANT_TOLERANCE_SECS {
-        sum += *ledger.get(&minute_key(at))?;
-        minutes += 1.0;
+        if let Some(published) = ledger.get(&minute_key(at)) {
+            sum += *published;
+            minutes += 1.0;
+        }
         at += MINUTE_SECS;
     }
-    Some((sum, minutes))
+    (minutes > 0.0).then_some((sum, minutes))
 }
 
 /// The minute `secs` falls in, taken from the CALENDAR fields of that instant rather than from the
@@ -363,20 +369,21 @@ async fn until_records(
 }
 
 /// Assert THE RULE over one history item: the window its record names is the latest span of
-/// `period` seconds, anchored on the minute, that the series can hold no further value inside, and
-/// the span the record opens at reaches the whole look-back back from that window's end — which is
+/// `period` seconds, anchored on the minute, that the rolling range has advanced into, and the
+/// span the record opens at reaches the whole look-back back from that window's end — which is
 /// answered, for the assertions that follow.
-fn assert_window_had_closed(
+fn assert_window_is_the_one_the_range_advanced_into(
     case: &str,
     stamp: f64,
     record: &Value,
     period: f64,
     look_back: f64,
 ) -> f64 {
-    // The newest window this alarm could read ends where the minute the clock is in BEGAN: that
-    // minute is still being published into, so the series has no value for it that the evaluation
-    // can conclude anything from, whatever the width of the alarm's own period.
-    let newest_end = minute_start(stamp);
+    // The newest window this alarm could read ends where the minute the clock is in ENDS: a
+    // rolling range "advances each time the alarm is evaluated", so it reaches the granule the
+    // newest measurement of the series was aggregated into, whatever the width of the alarm's own
+    // period.
+    let newest_end = minute_start(stamp) + MINUTE_SECS;
     let query_date = instant_of(case, record, "queryDate");
     assert!(
         (query_date - stamp).abs() < DOCUMENT_INSTANT_TOLERANCE_SECS,
@@ -417,7 +424,7 @@ fn assert_window_had_closed(
 }
 
 #[tokio::test]
-async fn every_graded_window_had_closed_when_its_history_item_was_recorded() {
+async fn every_graded_window_is_the_one_the_rolling_range_had_advanced_into() {
     // Every row watches its own series, so all of them are configured on ONE emulator and the
     // evaluation delay is waited out once rather than per row.
     let router = build_router();
@@ -440,7 +447,8 @@ async fn every_graded_window_had_closed_when_its_history_item_was_recorded() {
         // state update once its evaluation is due.
         let records = until_records(&router, name, 1).await;
         for (stamp, record) in &records {
-            let newest_end = assert_window_had_closed(case, *stamp, record, period, look_back);
+            let newest_end =
+                assert_window_is_the_one_the_range_advanced_into(case, *stamp, record, period, look_back);
             let cited = cited_datapoints(record);
             assert!(
                 !cited.is_empty(),
@@ -456,8 +464,7 @@ async fn every_graded_window_had_closed_when_its_history_item_was_recorded() {
                     point.at
                 );
                 // THE RULE: the window ends no later than the newest one the alarm could read, so
-                // a minute the series may still be published into for THIS window was never
-                // aggregated into it.
+                // no granule the range has not advanced into was aggregated into it.
                 assert!(
                     point.at + period <= newest_end + DOCUMENT_INSTANT_TOLERANCE_SECS,
                     "case {case:?}: the window [{}, {}) the evaluation at {stamp} graded reaches \
@@ -471,8 +478,8 @@ async fn every_graded_window_had_closed_when_its_history_item_was_recorded() {
                     published_window(&ledger, point.at, point.at + period)
                 else {
                     panic!(
-                        "case {case:?}: the window [{}, {}) names a minute this suite published \
-                         no datapoint for, so its aggregate cannot be checked; {record}",
+                        "case {case:?}: the window [{}, {}) names no minute this suite published a \
+                         datapoint for, so its aggregate cannot be checked; {record}",
                         point.at,
                         point.at + period
                     )
@@ -497,8 +504,8 @@ async fn every_graded_window_had_closed_when_its_history_item_was_recorded() {
                     point.value
                 );
             }
-            // The newest window graded is the LATEST one the alarm could read: the grading is held
-            // to the windows whose granules are all in, and it is not held back any further.
+            // The newest window graded is the LATEST one the alarm could read: the grading reaches
+            // the granule the range has advanced into, and is not held back any further.
             let newest = cited.last().copied().expect("a cited datapoint");
             assert!(
                 (newest.at + period - newest_end).abs() < DOCUMENT_INSTANT_TOLERANCE_SECS,
@@ -590,9 +597,9 @@ async fn the_graded_window_re_anchors_with_the_minute() {
     .await;
     let records = until_records(&router, name, 2).await;
 
-    // Every record of them names a window that had closed when its own item was stamped.
+    // Every record of them names the window its own evaluation's range had advanced into.
     for (stamp, record) in &records {
-        assert_window_had_closed(case, *stamp, record, period, period);
+        assert_window_is_the_one_the_range_advanced_into(case, *stamp, record, period, period);
     }
     let (last_stamp, last_record) = records
         .last()

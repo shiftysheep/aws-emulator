@@ -279,23 +279,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// This operation's channel for the refusals this API's write path answers
-/// ([`crate::state::RoutingControlUpdateRefusal`]): the refusals themselves are the ones
-/// [`crate::service::handler_refusal`] states for every handler, and only the wrap into
-/// this operation's error enum is local.
+/// ([`crate::state::RoutingControlUpdateRefusal`]): the refusals themselves, and which
+/// modelled class each of them is, are what
+/// [`crate::service::handler_refusal::routing_control_update_refused`] states for every
+/// handler of that write path, and only the wrap into this operation's error enum — the two
+/// variants named below — is local.
 fn update_refused(
     refusal: crate::state::RoutingControlUpdateRefusal,
 ) -> UpdateRoutingControlStateError {
-    match refusal {
-        crate::state::RoutingControlUpdateRefusal::RoutingControlNotFound(
-            routing_control_arn,
-        ) => UpdateRoutingControlStateErrorModeled::ResourceNotFoundException(
-            crate::service::handler_refusal::routing_control_not_found(&routing_control_arn),
-        ),
-        crate::state::RoutingControlUpdateRefusal::SafetyRule(violation) => {
-            UpdateRoutingControlStateErrorModeled::ValidationException(
-                crate::service::handler_refusal::safety_rule_violation(violation),
-            )
-        }
-    }
+    crate::service::handler_refusal::routing_control_update_refused(
+        refusal,
+        UpdateRoutingControlStateErrorModeled::ResourceNotFoundException,
+        UpdateRoutingControlStateErrorModeled::ValidationException,
+    )
     .into()
 }

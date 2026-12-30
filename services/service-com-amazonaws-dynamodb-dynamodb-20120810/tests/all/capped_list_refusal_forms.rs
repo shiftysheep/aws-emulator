@@ -7,11 +7,15 @@
 //! names the member and states the bound it broke — and WHAT ELSE that clause states follows
 //! the END of the bound the value is outside of:
 //!
-//! * past the MAXIMUM every capped list of STRUCTURES QUOTES the rejected list in the object
+//! * past the MAXIMUM a capped list of STRUCTURES QUOTES the rejected list in the object
 //!   form this service renders a refused structure value in, under the path the request
-//!   validator reports the member at — the PartiQL transaction's statement list
+//!   validator reports the member at, where the operation states its clauses that way — the
+//!   PartiQL transaction's statement list
 //!   (`crate::partiql_transaction_statement_cap` drives that form over the members a statement
-//!   states) and the two TRANSACTIONAL action lists alike
+//!   states);
+//! * the two TRANSACTIONAL action lists state the member by its wire spelling and the bound
+//!   alone, with nothing of the rejected list beside it, which is the form those surfaces
+//!   state every bound of their own input in
 //!   (`crate::transact_items_cap_refusal` drives it over the shapes those actions come in);
 //! * below the MINIMUM — the empty list — there is no element to quote, so a transactional
 //!   list states the member by its wire spelling and the bound alone.
@@ -31,7 +35,7 @@ use crate::emulator::{call, emulator, error_code, message};
 use crate::partiql_transaction_statement_cap::{
     coral_statement, quoted_cap_message, statement_text, statements,
 };
-// The transactional lists' own quoting is the other sibling's to state, over the shapes of the
+// The transactional lists' own form is the other sibling's to state, over the shapes of the
 // actions those lists carry.
 use crate::transact_items_cap_refusal::expected_cap_message;
 
@@ -76,19 +80,19 @@ async fn every_capped_list_states_the_form_its_member_is_refused_in() {
 
     // Each row: the case, the operation, the request one element past the cap, and the WHOLE
     // message it earns — the bound it broke at the member the refusal names, with the
-    // rejected list quoted where that member's refusal quotes it.
+    // rejected list quoted only where that member's refusal quotes it.
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a transactional read one past the cap",
             "TransactGetItems",
             json!({"TransactItems": gets(CAP + 1)}),
-            expected_cap_message(&gets(CAP + 1)),
+            expected_cap_message(),
         ),
         (
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": puts(CAP + 1)}),
-            expected_cap_message(&puts(CAP + 1)),
+            expected_cap_message(),
         ),
         (
             "a PartiQL transaction one past the same cap",

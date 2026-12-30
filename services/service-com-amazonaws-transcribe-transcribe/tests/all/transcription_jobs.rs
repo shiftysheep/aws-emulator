@@ -352,6 +352,24 @@ impl Transcribe {
         .await
     }
 
+    /// [`Self::job_settled`] for the Medical Scribe job family, whose members that loop
+    /// takes are its own.
+    pub(crate) async fn medical_scribe_job_settled(
+        &self,
+        name: &str,
+        region: Option<&str>,
+    ) -> Value {
+        self.job_settled(
+            "GetMedicalScribeJob",
+            "MedicalScribeJobName",
+            "MedicalScribeJob",
+            "MedicalScribeJobStatus",
+            name,
+            region,
+        )
+        .await
+    }
+
     /// [`Self::job_settled`] for the Call Analytics job family, whose members that loop
     /// takes are its own.
     pub(crate) async fn call_analytics_job_settled(

@@ -296,10 +296,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
         // The model's own `restJson1`, with one framing correction on the way out: a
-        // tag mutation's success carries no content, so it carries no body rather
-        // than the empty JSON object the renderer writes for a members-less output
-        // structure (see [`no_content_framing`]). Every answer that does carry
-        // content is left exactly as rendered.
+        // success at the no-content status carries no body rather than the empty JSON
+        // object the renderer writes for a members-less output structure — which is the
+        // two tag mutations, the operations whose `@http` code the model leaves defaulted
+        // (see [`no_content_framing`]). Every answer at any other status, the members-less
+        // `202` of the configuration update among them, is left exactly as rendered.
         Some(&self.protocol)
     }
 }

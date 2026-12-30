@@ -29,8 +29,8 @@ use service_com_amazonaws_dsql_dsql::ops::types::{KinesisTargetDefinition, Targe
 use service_com_amazonaws_dsql_dsql::state::{
     fingerprint_early_access, fingerprint_metric_groups, fingerprint_multi_region,
     fingerprint_optional, fingerprint_source, fingerprint_tags, fingerprint_target,
-    request_fingerprint, ComAmazonawsDsqlDsqlState, RecordedCall, RecordedClusterCreation,
-    RequestedEarlyAccess, TokenScope, POLICY_VERSION_MEMBER,
+    fingerprint_versions, request_fingerprint, ComAmazonawsDsqlDsqlState, RecordedCall,
+    RecordedClusterCreation, RequestedEarlyAccess, TokenScope, POLICY_VERSION_MEMBER,
     RECORDED_RESULT_UNAVAILABLE_MESSAGE, STATUS_ACTIVE, STATUS_CREATING, STATUS_MEMBER,
     STATUS_UPDATING, STREAM_STATUS_CREATING,
 };
@@ -259,13 +259,15 @@ fn fingerprint(which: Replay, target: &Target) -> String {
             request_fingerprint(&parts)
         }
         // `identifier`, `deletionProtectionEnabled`, `kmsEncryptionKey`,
-        // `multiRegionProperties`, `metricGroups`, `recoveryPeriodInDays`.
+        // `multiRegionProperties`, `metricGroups`, `versions`,
+        // `recoveryPeriodInDays`.
         Replay::UpdateCluster => request_fingerprint(&[
             target.cluster.clone(),
             true.to_string(),
             fingerprint_optional(None::<&str>),
             fingerprint_multi_region(None),
             fingerprint_metric_groups(None),
+            fingerprint_versions(None),
             fingerprint_optional(None::<&str>),
         ]),
         // `clusterIdentifier`, `ordering`, `format`, `targetDefinition`, `tags`.

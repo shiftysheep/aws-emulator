@@ -11,22 +11,24 @@
 //! not dropped: against an authority that DOES resolve, each one still states its own fault,
 //! and each is still ahead of every write.
 //!
+//! One member is judged AHEAD of the authority rather than after it — the request's tag set,
+//! whose keys are judged before anything is resolved — so the tag writes are not rows here;
+//! `crate::request_validation_order` is where that ordering is pinned.
+//!
 //! The rows differ along what the rule generalises over: which operation carries the CA's
-//! ARN (paginated reads, a grant, both tag writes, the update and both replica creates),
-//! which OTHER member of the request is unusable and how (a continuation token nothing
-//! issued, an unsupported principal, an incomplete action set, a reserved tag key, a status
-//! no caller assigns, a request asking for no update at all, a replica Region that is the
-//! primary's own), and which way the ARN names no authority (a fresh id, another account,
-//! another Region, another partition).
+//! ARN (paginated reads, a grant, the update and both replica creates), which OTHER member
+//! of the request is unusable and how (a continuation token nothing issued, an unsupported
+//! principal, an incomplete action set, a status no caller assigns, a request asking for no
+//! update at all, a replica Region that is the primary's own), and which way the ARN names
+//! no authority (a fresh id, another account, another Region, another partition).
 //!
 //! Every call goes over the wire through the harness in [`super::private_ca_lifecycle`].
 
 use serde_json::{json, Value};
 use service_com_amazonaws_acmpca_acmprivateca::state::{
     invalid_next_token_message, ACTIONS_IN_MODEL_ORDER, CA_NOT_FOUND_MESSAGE,
-    INCOMPLETE_PERMISSION_ACTIONS_MESSAGE, REPLICA_REGION_IS_THE_PRIMARYS_MESSAGE,
-    RESERVED_TAG_MESSAGE, STATUS_DELETED, SUPPORTED_PERMISSION_PRINCIPALS,
-    UNSUPPORTED_PRINCIPAL_MESSAGE, UPDATABLE_STATUSES,
+    INCOMPLETE_PERMISSION_ACTIONS_MESSAGE, REPLICA_REGION_IS_THE_PRIMARYS_MESSAGE, STATUS_DELETED,
+    SUPPORTED_PERMISSION_PRINCIPALS, UNSUPPORTED_PRINCIPAL_MESSAGE, UPDATABLE_STATUSES,
 };
 
 use crate::private_ca_lifecycle::{active_ca, Emulator, ACCOUNT, REGION};
@@ -37,9 +39,6 @@ const NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// A continuation token no listing of this service ever issued.
 const UNISSUED_TOKEN: &str = "not-a-token-at-all";
-
-/// A tag key no resource of this service can carry: the `aws:` prefix is reserved.
-const RESERVED_TAG_KEY: &str = "aws:private-ca";
 
 /// One row: the operation, how the request's other member is unusable, the body that member
 /// goes in (built around the CA ARN under test), the error code that member's own check
@@ -124,30 +123,6 @@ fn rows() -> Vec<Row> {
             },
             own_code: "ValidationException",
             own_message: Some(INCOMPLETE_PERMISSION_ACTIONS_MESSAGE.to_string()),
-        },
-        Row {
-            case: "TagCertificateAuthority with a reserved tag key",
-            operation: "TagCertificateAuthority",
-            body: |arn| {
-                json!({
-                    "CertificateAuthorityArn": arn,
-                    "Tags": [{"Key": RESERVED_TAG_KEY, "Value": "no"}],
-                })
-            },
-            own_code: "InvalidTagException",
-            own_message: Some(RESERVED_TAG_MESSAGE.to_string()),
-        },
-        Row {
-            case: "UntagCertificateAuthority with a reserved tag key",
-            operation: "UntagCertificateAuthority",
-            body: |arn| {
-                json!({
-                    "CertificateAuthorityArn": arn,
-                    "Tags": [{"Key": RESERVED_TAG_KEY, "Value": "no"}],
-                })
-            },
-            own_code: "InvalidTagException",
-            own_message: Some(RESERVED_TAG_MESSAGE.to_string()),
         },
         Row {
             case: "UpdateCertificateAuthority requesting a status no caller assigns",

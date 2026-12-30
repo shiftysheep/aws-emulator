@@ -4,23 +4,24 @@
 //!
 //! The assertions are RULES over a table of inputs, not one recorded case:
 //! `DescribeServices` names the services the catalog holds, `GetAttributeValues`
-//! returns the distinct values the SAME products carry, each `Filter` type selects
-//! exactly the products its documented comparison selects, a page boundary is carried
-//! by an opaque `NextToken`, and the `PriceListArn` `ListPriceLists` reports resolves
-//! to a stable URL serving a file rendered from the same catalog.
+//! returns the vocabulary the service PUBLISHES for an attribute, each `Filter` type
+//! selects exactly the products its documented comparison selects, a page boundary is
+//! carried by an opaque `NextToken`, and the `PriceListArn` `ListPriceLists` reports
+//! resolves to a stable URL serving a file rendered from the same catalog.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pricing_awspricelistservice::state::{
-    render_price_list_file, PricingState,
+    published_attribute_values, render_price_list_file, PricingState,
 };
 
 use super::pricing_support::{
-    all_attribute_values, all_offer_documents, attribute_values, call, column_of, csv_rows, err,
-    is_loopback, list_member, offer_attribute, offer_dimension_values, offer_documents, ok,
-    product_sku, router, router_with_engine, service_codes, service_entry, split_https_url,
-    ARN_PREFIX, JAN_1_2022, JAN_1_2024, JUL_1_2024,
+    all_attribute_values, all_items, all_offer_documents, attribute_values, call, column_of,
+    csv_rows, err, error_message, is_loopback, list_member, offer_attribute,
+    offer_dimension_values, offer_documents, ok, product_sku, router, router_with_engine,
+    service_codes, service_entry, split_https_url, ARN_PREFIX, JAN_1_2022, JAN_1_2024,
+    JUL_1_2024, MAX_PAGE,
 };
 
 #[tokio::test]
@@ -71,10 +72,11 @@ async fn describe_services_reports_the_catalog_and_its_attribute_names() {
         );
 
         // Every attribute name reported must have values, and those values must be the
-        // ones the service's own products publish for it — a product metadata attribute
-        // or one of the offer document's own dimensions. Both sides are PAGED to the end:
-        // a service whose products or values outrun one page would otherwise be compared
-        // on two different page boundaries.
+        // vocabulary the service PUBLISHES for it: the values its own products carry,
+        // together with the published set of a pair the API publishes a wider one for
+        // (`published_attribute_values`, the same source `GetAttributeValues` reads). Both
+        // sides are PAGED to the end: a service whose products or values outrun one page
+        // would otherwise be compared on two different page boundaries.
         let documents =
             all_offer_documents(&router, &json!({ "ServiceCode": service_code })).await;
         for name in &names {
@@ -88,15 +90,20 @@ async fn describe_services_reports_the_catalog_and_its_attribute_names() {
                 "case {service_code}/{name}: an attribute DescribeServices reports must \
                  have values, got {values:?}"
             );
-            let from_products: BTreeSet<String> = documents
+            let published: BTreeSet<String> = documents
                 .iter()
                 .flat_map(|document| offer_dimension_values(document, name))
+                .chain(
+                    published_attribute_values(service_code, name)
+                        .iter()
+                        .map(|value| (*value).to_string()),
+                )
                 .collect();
             assert_eq!(
                 values.iter().cloned().collect::<BTreeSet<String>>(),
-                from_products,
-                "case {service_code}/{name}: GetAttributeValues must return the values \
-                 the products GetProducts returns actually carry"
+                published,
+                "case {service_code}/{name}: GetAttributeValues must return the values the \
+                 service publishes for the attribute"
             );
         }
     }
@@ -123,11 +130,13 @@ async fn describe_services_reports_the_catalog_and_its_attribute_names() {
 async fn get_attribute_values_returns_the_distinct_values_of_the_attribute() {
     let router = router();
 
-    // Rows differ in service, attribute and the number of distinct values the seeded
-    // products carry for it; the expected sets come from those products, which the
-    // previous test pins against GetProducts. Each list is sorted, which is the order
-    // the catalog reports its values in. An attribute whose published value set outruns
-    // one page — `instanceType` — is covered by `published_catalog.rs`, which pages it.
+    // Rows differ in service, attribute and the number of distinct values the service
+    // publishes for it; the expected sets are the published vocabulary of the pair — the
+    // values the seeded products carry (which the previous test pins against GetProducts)
+    // together with the set the API publishes beyond them. Each list is sorted, which is
+    // the order the catalog reports its values in. An attribute whose published value set
+    // outruns one page — `instanceType` — is covered by `published_catalog.rs`, which
+    // pages it.
     let cases: &[(&str, &str, &[&str])] = &[
         (
             // The instance families the Price List API reports for EC2 compute.
@@ -155,8 +164,15 @@ async fn get_attribute_values_returns_the_distinct_values_of_the_attribute() {
             ],
         ),
         ("AmazonEC2", "locationType", &["AWS Region"]),
-        // The tenancies the Price List API publishes a separate compute SKU for.
-        ("AmazonEC2", "tenancy", &["Dedicated", "Shared"]),
+        // The tenancies the Price List API publishes for EC2: every way the hardware an
+        // hour is billed on can be dedicated, the dedicated HOST and the products the
+        // dimension does not apply to included — wider than the compute SKUs this catalog
+        // prices a separate product for.
+        (
+            "AmazonEC2",
+            "tenancy",
+            &["Dedicated", "Host", "NA", "Reserved", "Shared"],
+        ),
         (
             "AmazonS3",
             "storageClass",
@@ -193,8 +209,12 @@ async fn get_attribute_values_returns_the_distinct_values_of_the_attribute() {
              got {response}"
         );
 
-        // Each value selects at least one product, and every product it selects carries
-        // exactly that value.
+        // Each value the catalog prices a product for selects at least one, and every
+        // product it selects carries exactly that value. A value the API publishes for the
+        // pair that this catalog prices no product for selects an empty page instead — a
+        // legitimate empty selection, since the vocabulary is the API's and not a promise
+        // that this catalog prices every combination of it.
+        let published = published_attribute_values(service_code, attribute_name);
         for value in &actual {
             let products = ok(
                 &router,
@@ -206,11 +226,14 @@ async fn get_attribute_values_returns_the_distinct_values_of_the_attribute() {
             )
             .await;
             let documents = offer_documents(&products);
-            assert!(
-                !documents.is_empty(),
-                "case {service_code}/{attribute_name}={value}: expected at least one \
-                 product, got {products}"
-            );
+            if documents.is_empty() {
+                assert!(
+                    published.contains(&value.as_str()),
+                    "case {service_code}/{attribute_name}={value}: a value no published \
+                     vocabulary states must select at least one product, got {products}"
+                );
+                continue;
+            }
             for document in &documents {
                 assert_eq!(
                     offer_attribute(document, attribute_name).as_deref(),
@@ -619,8 +642,11 @@ async fn paginated_reads_walk_the_whole_result_set_once() {
     ];
 
     for (operation, mut body, page_size, items_member) in cases.iter().cloned() {
-        let unpaged = ok(&router, operation, &body).await;
-        let expected = list_member(&unpaged, items_member);
+        // The whole selected set, walked to the end at the largest page the operations
+        // accept: a selection wider than one page — the price lists the API publishes per
+        // Region — is not what one call answers, so the expectation is the walk, not a
+        // single response.
+        let expected = all_items(&router, operation, &body, items_member).await;
         assert!(
             expected.len() > usize::try_from(page_size).expect("a small page size"),
             "case {operation}: the test needs more items than one page to page over, got \
@@ -845,9 +871,11 @@ async fn list_price_lists_selects_by_service_currency_region_and_effective_date(
         "ListPriceLists must report the stored ARNs, not freshly randomized ones"
     );
 
-    // An unfiltered listing covers exactly the Regions the service reports products
-    // in, within the partition the currency belongs to — a count derived from the
-    // catalog rather than written down here, so a stray record fails the row.
+    // An unfiltered listing covers every Region the service reports products in, within
+    // the partition the currency belongs to — and MORE: the API publishes a price list per
+    // Region of the service's footprint, which is wider than the Regions this catalog seeds
+    // products in, so the listing has to be PAGED to be read whole and its breadth outruns
+    // one maximum page.
     for service_code in ["AmazonEC2", "AmazonS3", "AWSLambda"] {
         let product_regions: BTreeSet<String> = attribute_values(
             &ok(
@@ -860,7 +888,7 @@ async fn list_price_lists_selects_by_service_currency_region_and_effective_date(
         .into_iter()
         .filter(|region| !region.starts_with("cn-"))
         .collect();
-        let listed = ok(
+        let listed = all_items(
             &router,
             "ListPriceLists",
             &json!({
@@ -868,17 +896,27 @@ async fn list_price_lists_selects_by_service_currency_region_and_effective_date(
                 "CurrencyCode": "USD",
                 "EffectiveDate": JUL_1_2024,
             }),
+            "PriceLists",
         )
         .await;
-        let listed_regions: BTreeSet<String> = list_member(&listed, "PriceLists")
+        let listed_regions: BTreeSet<String> = listed
             .iter()
             .filter_map(|entry| entry.get("RegionCode").and_then(Value::as_str))
             .map(str::to_string)
             .collect();
-        assert_eq!(
-            listed_regions, product_regions,
-            "case {service_code}: the USD price lists must cover exactly the Regions the \
-             service reports products in"
+        assert!(
+            product_regions.is_subset(&listed_regions),
+            "case {service_code}: every Region the service reports products in must have a \
+             USD price list, missing {:?}",
+            product_regions
+                .difference(&listed_regions)
+                .collect::<Vec<&String>>()
+        );
+        assert!(
+            listed_regions.len() > usize::try_from(MAX_PAGE).expect("a small page"),
+            "case {service_code}: the API publishes more price lists than one maximum page, \
+             got {}",
+            listed_regions.len()
         );
     }
 
@@ -926,9 +964,9 @@ async fn list_price_lists_selects_by_service_currency_region_and_effective_date(
         }
     }
 
-    // A code the catalog publishes no price lists for selects no record, which is an
-    // empty PriceLists list rather than a refusal.
-    let unknown = ok(
+    // A `ServiceCode` the API publishes no service for is a resource this operation
+    // RESOLVES and cannot: a refusal rather than a page.
+    let unknown = err(
         &router,
         "ListPriceLists",
         &json!({
@@ -936,11 +974,14 @@ async fn list_price_lists_selects_by_service_currency_region_and_effective_date(
             "CurrencyCode": "USD",
             "EffectiveDate": JAN_1_2024,
         }),
+        400,
+        "ResourceNotFoundException",
     )
     .await;
-    assert!(
-        list_member(&unknown, "PriceLists").is_empty(),
-        "case an unknown ServiceCode: expected an empty PriceLists, got {unknown}"
+    assert_eq!(
+        error_message(&unknown),
+        "The specified service does not exist.",
+        "case an unknown ServiceCode: expected the API's fixed sentence, got {unknown}"
     );
 }
 

@@ -12,7 +12,7 @@
 //! | Shape | What the overlay adds |
 //! |---|---|
 //! | `Table` | `CatalogIdentifier`, `DatabaseId`, `IsRowFilteringEnabled` — the catalog and database identity the Data Catalog attributes every table it answers with to, and the row-filtering flag it reports beside the table's row-level security policy |
-//! | `Database` | `CatalogIdentifier`, `DatabaseId` — the same attribution on a database, carried wherever a database is answered, by the read of ONE database and by a database LISTING alike ([`crate::state::DatabaseEntry::to_listed_database`]) |
+//! | `Database` | `CatalogIdentifier`, `DatabaseId` — the same attribution on a database, carried by the read of ONE database and by an unprojected database LISTING alike ([`crate::state::DatabaseEntry::to_listed_database`]); an entry an `AttributesToGet` projected carries neither ([`crate::state::projected_database`]) |
 //! | `Catalog` | `CatalogIdentifier`, `CatalogType` — the catalog a read is served from, under both the id a client keys on and the KIND of catalog it is |
 //! | `Blueprint` | `Version` — the version of the definition a registration holds |
 //! | `JobRun` | `ExecutionArguments` — the effective arguments the run ran with, which every read of a run answers with beside its own; `UpgradeAnalysisMetadata` — the auto-upgrade assessment a run of a job on the automatic release channel was observed under |

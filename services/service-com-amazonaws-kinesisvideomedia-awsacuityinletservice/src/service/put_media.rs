@@ -78,6 +78,7 @@ use ::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state as 
 use ::smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
 use crate::service::addressing::{self, RequestAddress};
+use crate::service::fragment_notification;
 use crate::service::matroska::{self, ContainerFault, SubmittedCluster};
 use crate::state;
 
@@ -250,6 +251,29 @@ impl Refusal {
     }
 }
 
+/// What ONE ingest session took, as the write answers it.
+///
+/// The session's whole write happens under this service's store lock and nothing is
+/// awaited while that lock is held, so the write hands back what it took and the work that
+/// FOLLOWS it — the acknowledgement stream the producer reads, and the announcement every
+/// persisted fragment owes its stream's notification destination — is done from this value
+/// with the store unlocked.
+#[derive(Debug)]
+struct Ingested {
+    /// The acknowledgements of every Cluster the session RECEIVED, in submission order.
+    acknowledgements: Vec<::serde_json::Value>,
+    /// The `PERSISTED` acknowledgement of each of those Clusters, which a session a fault
+    /// ended reports none of.
+    persisted: Vec<::serde_json::Value>,
+    /// The fault that ENDED the session, or `None` for a session that ran to the end of its
+    /// container.
+    fault: Option<::serde_json::Value>,
+    /// How many frames the session's Clusters carried, for the log.
+    ingested_frames: usize,
+    /// Every fragment the session really persisted, in the order it took them.
+    persisted_fragments: Vec<fragment_notification::PersistedFragment>,
+}
+
 /// The ingest plane of this service, as the one [`ErasedOperation`] it is served
 /// through.
 ///
@@ -360,16 +384,16 @@ impl<Eng: Send + Sync + 'static> PutMediaIngest<Eng> {
         // ones that name a stream here — another stream of the account and an identifier
         // the registry holds nothing for alike resolve to no stream this host serves, and
         // both are the one unresolvable-stream fault.
-        let served_here = addressed.is_some_and(|stream_arn| {
+        let served_here = addressed.filter(|stream_arn| {
             addressing::serves_the_addressed_stream(
                 &*self.engine,
                 &RequestAddress::of_request(req),
-                &stream_arn,
+                stream_arn,
             )
         });
-        if !served_here {
+        let Some(stream_arn) = served_here else {
             return stream_not_found().response();
-        }
+        };
 
         // Reading the container — up to one request's ceiling of media, re-framed Cluster
         // by Cluster — is CPU-bound, so it runs on the blocking pool and not on the async
@@ -387,115 +411,145 @@ impl<Eng: Send + Sync + 'static> PutMediaIngest<Eng> {
             Err(_) => return store_unavailable().response(),
         };
 
-        let mut store = store.lock();
+        // Everything the session TAKES happens under this service's own store lock, and
+        // nothing is awaited while it is held: the block below is the whole of the write,
+        // and what it answers is what the session took ([`Ingested`]).
+        let Ingested {
+            mut acknowledgements,
+            persisted,
+            fault,
+            ingested_frames,
+            persisted_fragments,
+        } = {
+            let mut store = store.lock();
 
-        // The acknowledgement stream is in the order the session's events happen in: a
-        // fragment is BUFFERING while the service is taking it and RECEIVED once it has
-        // the whole of it, which is as the container streams in — and PERSISTED only
-        // after it has been stored, which is behind the receiving. So the receipt of
-        // every Cluster is acknowledged first, in submission order, and the storing of
-        // them follows.
-        let mut acknowledgements: Vec<::serde_json::Value> = Vec::new();
-        let mut persisted: Vec<::serde_json::Value> = Vec::new();
-        let mut fault: Option<::serde_json::Value> = None;
-        // The timecode ordering is a property of the SESSION: a Cluster's timecode is read
-        // against this connection's own timecode type and producer start, so the only
-        // fragment it can be behind is one the SAME connection submitted before it. A new
-        // connection states a new baseline — a RELATIVE session's timecodes legitimately
-        // restart at 0, naming instants its predecessor's offsets already covered — so
-        // nothing in it is compared against what another session left, and the log is kept
-        // in time order where it is written instead
-        // ([`state::ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::ingest_fragment`]).
-        let mut previous: Option<SystemTime> = None;
-        let mut ingested_frames = 0usize;
-        for cluster in clusters {
-            // The number this fragment was RECEIVED under, which every acknowledgement of
-            // it carries — the fault acknowledgements below included, since the fault was
-            // found in a fragment the service had already taken in.
-            let received_as = store.received_fragment_number(&*self.engine, &region, name, arn);
-            // When the producer says this fragment was captured: the instant the log is
-            // ordered by, and so the value a submitted Cluster is compared AT — the
-            // timecode itself is read against a session's own timecode type and producer
-            // start, which the session that wrote the fragment before it need not share.
-            let producer_instant = session.producer_instant(&cluster);
-            // "A cluster timecode moving backwards" ends the session at that Cluster: a
-            // session states one run of timecodes, so a Cluster captured before the one
-            // this connection submitted ahead of it cannot follow it. The Clusters already
-            // taken stay ingested.
-            if previous.is_some_and(|held| producer_instant < held) {
-                fault = Some(error_acknowledgement(
-                    FRAGMENT_TIMECODE_LESSER_THAN_PREVIOUS,
-                    FRAGMENT_TIMECODE_LESSER_THAN_PREVIOUS_ID,
-                    Some(cluster.timecode),
-                    received_as.as_deref(),
-                ));
-                break;
-            }
-            // A frame on a track the container never declared cannot be played back: a
-            // reader handed the chunk has no `TrackEntry` to decode it with. The session
-            // ends at that Cluster.
-            if let Some(track) = cluster.undeclared_track {
-                ::tracing::debug!(
-                    operation = "PutMedia",
-                    track,
-                    "a submitted block names a track the container did not declare"
-                );
-                fault = Some(error_acknowledgement(
-                    TRACK_NUMBER_MISMATCH,
-                    TRACK_NUMBER_MISMATCH_ID,
-                    Some(cluster.timecode),
-                    received_as.as_deref(),
-                ));
-                break;
-            }
-            // A fragment cannot have been captured at an instant the service has not
-            // reached: the timecode names a moment that has not happened, so there is no
-            // instant to record it at and the session ends at that Cluster. The service's
-            // own clock is the only reference it has for "now", and a producer's runs a
-            // little ahead or behind it ([`PRODUCER_CLOCK_SKEW_ALLOWANCE`]).
-            if producer_instant > received_at + PRODUCER_CLOCK_SKEW_ALLOWANCE {
-                fault = Some(error_acknowledgement(
-                    INVALID_PRODUCER_TIMESTAMP,
-                    INVALID_PRODUCER_TIMESTAMP_ID,
-                    Some(cluster.timecode),
-                    received_as.as_deref(),
-                ));
-                break;
-            }
-            let Some(fragment_number) = store.ingest_fragment(
-                &*self.engine,
-                &region,
-                name,
-                arn,
-                state::ProducedFragment {
-                    chunk: cluster.document,
+            // The acknowledgement stream is in the order the session's events happen in: a
+            // fragment is BUFFERING while the service is taking it and RECEIVED once it has
+            // the whole of it, which is as the container streams in — and PERSISTED only
+            // after it has been stored, which is behind the receiving. So the receipt of
+            // every Cluster is acknowledged first, in submission order, and the storing of
+            // them follows.
+            let mut acknowledgements: Vec<::serde_json::Value> = Vec::new();
+            let mut persisted: Vec<::serde_json::Value> = Vec::new();
+            let mut fault: Option<::serde_json::Value> = None;
+            // The timecode ordering is a property of the SESSION: a Cluster's timecode is
+            // read against this connection's own timecode type and producer start, so the
+            // only fragment it can be behind is one the SAME connection submitted before
+            // it. A new connection states a new baseline — a RELATIVE session's timecodes
+            // legitimately restart at 0, naming instants its predecessor's offsets already
+            // covered — so nothing in it is compared against what another session left, and
+            // the log is kept in time order where it is written instead
+            // ([`state::ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::ingest_fragment`]).
+            let mut previous: Option<SystemTime> = None;
+            let mut ingested_frames = 0usize;
+            // What this session PERSISTED, in the order it took them: the fragments the
+            // stream's notification configuration is owed an announcement of, published
+            // once this write is finished and this store is unlocked
+            // ([`crate::service::fragment_notification`]).
+            let mut persisted_fragments: Vec<fragment_notification::PersistedFragment> =
+                Vec::new();
+            for cluster in clusters {
+                // The number this fragment was RECEIVED under, which every acknowledgement
+                // of it carries — the fault acknowledgements below included, since the fault
+                // was found in a fragment the service had already taken in.
+                let received_as = store.received_fragment_number(&*self.engine, &region, name, arn);
+                // When the producer says this fragment was captured: the instant the log is
+                // ordered by, and so the value a submitted Cluster is compared AT — the
+                // timecode itself is read against a session's own timecode type and producer
+                // start, which the session that wrote the fragment before it need not share.
+                let producer_instant = session.producer_instant(&cluster);
+                // "A cluster timecode moving backwards" ends the session at that Cluster: a
+                // session states one run of timecodes, so a Cluster captured before the one
+                // this connection submitted ahead of it cannot follow it. The Clusters
+                // already taken stay ingested.
+                if previous.is_some_and(|held| producer_instant < held) {
+                    fault = Some(error_acknowledgement(
+                        FRAGMENT_TIMECODE_LESSER_THAN_PREVIOUS,
+                        FRAGMENT_TIMECODE_LESSER_THAN_PREVIOUS_ID,
+                        Some(cluster.timecode),
+                        received_as.as_deref(),
+                    ));
+                    break;
+                }
+                // A frame on a track the container never declared cannot be played back: a
+                // reader handed the chunk has no `TrackEntry` to decode it with. The session
+                // ends at that Cluster.
+                if let Some(track) = cluster.undeclared_track {
+                    ::tracing::debug!(
+                        operation = "PutMedia",
+                        track,
+                        "a submitted block names a track the container did not declare"
+                    );
+                    fault = Some(error_acknowledgement(
+                        TRACK_NUMBER_MISMATCH,
+                        TRACK_NUMBER_MISMATCH_ID,
+                        Some(cluster.timecode),
+                        received_as.as_deref(),
+                    ));
+                    break;
+                }
+                // A fragment cannot have been captured at an instant the service has not
+                // reached: the timecode names a moment that has not happened, so there is no
+                // instant to record it at and the session ends at that Cluster. The
+                // service's own clock is the only reference it has for "now", and a
+                // producer's runs a little ahead or behind it
+                // ([`PRODUCER_CLOCK_SKEW_ALLOWANCE`]).
+                if producer_instant > received_at + PRODUCER_CLOCK_SKEW_ALLOWANCE {
+                    fault = Some(error_acknowledgement(
+                        INVALID_PRODUCER_TIMESTAMP,
+                        INVALID_PRODUCER_TIMESTAMP_ID,
+                        Some(cluster.timecode),
+                        received_as.as_deref(),
+                    ));
+                    break;
+                }
+                let Some(fragment_number) = store.ingest_fragment(
+                    &*self.engine,
+                    &region,
+                    name,
+                    arn,
+                    state::ProducedFragment {
+                        chunk: cluster.document,
+                        producer_timestamp: producer_instant,
+                        server_timestamp: received_at,
+                        duration_millis: cluster.span_millis,
+                    },
+                ) else {
+                    // The stream resolved a moment ago and no longer does: the control plane
+                    // removed it mid-session, which is the same request-level fault.
+                    return stream_not_found().response();
+                };
+                // The Cluster just taken is the one the NEXT Cluster of this session is
+                // taken against.
+                previous = Some(producer_instant);
+                persisted_fragments.push(fragment_notification::PersistedFragment {
+                    stream_arn: stream_arn.clone(),
+                    fragment_number: fragment_number.clone(),
                     producer_timestamp: producer_instant,
                     server_timestamp: received_at,
-                    duration_millis: cluster.span_millis,
-                },
-            ) else {
-                // The stream resolved a moment ago and no longer does: the control plane
-                // removed it mid-session, which is the same request-level fault.
-                return stream_not_found().response();
-            };
-            // The Cluster just taken is the one the NEXT Cluster of this session is taken
-            // against.
-            previous = Some(producer_instant);
-            for event in [EVENT_BUFFERING, EVENT_RECEIVED] {
-                acknowledgements.push(fragment_acknowledgement(
-                    event,
+                });
+                for event in [EVENT_BUFFERING, EVENT_RECEIVED] {
+                    acknowledgements.push(fragment_acknowledgement(
+                        event,
+                        cluster.timecode,
+                        &fragment_number,
+                    ));
+                }
+                persisted.push(fragment_acknowledgement(
+                    EVENT_PERSISTED,
                     cluster.timecode,
                     &fragment_number,
                 ));
+                ingested_frames += cluster.frames;
             }
-            persisted.push(fragment_acknowledgement(
-                EVENT_PERSISTED,
-                cluster.timecode,
-                &fragment_number,
-            ));
-            ingested_frames += cluster.frames;
-        }
-        drop(store);
+            Ingested {
+                acknowledgements,
+                persisted,
+                fault,
+                ingested_frames,
+                persisted_fragments,
+            }
+        };
         // The PERSISTED acknowledgements of the session, which a producer reads only
         // while the session is live: a fault ENDS it at the Cluster that carried the
         // fault, so a session that ended that way reports none at all. What it had
@@ -519,6 +573,20 @@ impl<Eng: Send + Sync + 'static> PutMediaIngest<Eng> {
             submitted_bytes,
             "ingested a media session"
         );
+
+        // Every fragment this session persisted is then ANNOUNCED on the destination the
+        // stream's notification configuration names, which is what a configured stream's
+        // consumers wait for. Asked once the write is finished and this store is unlocked,
+        // and for every fragment the session really took — a fault ends the session at the
+        // Cluster that carried it, and what was taken before it stays persisted, so it is
+        // announced like any other persisted fragment.
+        fragment_notification::announce_persisted_fragments(
+            &*self.engine,
+            ctx.callback(),
+            &region,
+            &persisted_fragments,
+        )
+        .await;
 
         acknowledgement_stream(&acknowledgements)
     }

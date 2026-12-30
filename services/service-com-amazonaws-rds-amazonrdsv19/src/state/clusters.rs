@@ -38,6 +38,14 @@ pub struct ClusterMembership {
     /// off the instances: whether anything runs on the Limitless database is a fact about
     /// those records, so a copy on the cluster would still claim one a delete took away.
     pub limitless_database: Option<LimitlessDatabase>,
+    /// `DBClusterGroupIdentifier` and `DBClusterGroupUpgradeWave`: the DB cluster group this
+    /// cluster is a member of, and `None` for one that belongs to none — both members are
+    /// "returned only for a DB cluster that belongs to a DB cluster group".
+    ///
+    /// Read from the GROUP's own member list, as the members above are read off the instances
+    /// ([`ComAmazonawsRdsAmazonrdsv19State::cluster_group_membership_of`]): a copy on the
+    /// cluster would still name a group a `RemoveDBClusterFromDBClusterGroup` took it out of.
+    pub cluster_group: Option<ClusterGroupMembership>,
 }
 
 /// A stored DB cluster: everything the service persists about it.
@@ -1418,6 +1426,18 @@ impl DbClusterRecord {
                 master_user_password: Some(MASKED_PENDING_MASTER_USER_PASSWORD.to_string()),
                 ..ClusterPendingModifiedValues::default()
             }),
+            // The DB CLUSTER GROUP this cluster is a member of and the upgrade wave it holds
+            // in it, both "returned only for a DB cluster that belongs to a DB cluster group" —
+            // read off that group's own member list ([`ClusterMembership::cluster_group`]), so
+            // a cluster that belongs to none reports neither.
+            db_cluster_group_identifier: membership
+                .cluster_group
+                .as_ref()
+                .map(|group| group.group_identifier.clone()),
+            db_cluster_group_upgrade_wave: membership
+                .cluster_group
+                .as_ref()
+                .map(|group| group.upgrade_wave),
             // "Specifies whether the DB cluster contains data groups that you created": a
             // cluster of this service holds none, so it reports that it contains none.
             custom_data_group_present: Some(false),

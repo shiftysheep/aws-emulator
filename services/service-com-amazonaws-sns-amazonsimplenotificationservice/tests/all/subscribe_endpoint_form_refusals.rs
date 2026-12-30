@@ -13,6 +13,10 @@
 //!   ARN-addressed protocol, a value without an ARN's six `arn:`-led fields — so the
 //!   sentence states the FORM required, `Invalid parameter: <Service> endpoint ARN`, where
 //!   `<Service>` is the AWS service the protocol string names;
+//! * the protocol addresses a mailbox or a phone rather than a resource, so the sentence
+//!   names the kind of reference the value was not: `Invalid parameter: Email address` for
+//!   the email family, and `Invalid SMS endpoint: <endpoint>` for `sms`, which carries the
+//!   number a caller has to correct;
 //! * SNS read it and did not accept it — an ARN of another service, or of the same service
 //!   naming another kind of resource — so the sentence names the input MEMBER,
 //!   `Invalid parameter: Endpoint`, and nothing else. A request carrying no endpoint at
@@ -34,6 +38,28 @@ const INVALID_PARAMETER: &str = "InvalidParameter";
 /// The sentence for a value SNS read as the protocol's kind of reference and did not
 /// accept — the input member's name, with nothing of the request in it.
 const MEMBER_REFUSAL: &str = "Invalid parameter: Endpoint";
+
+/// The sentence for a value the email-family protocols could not read as a mailbox: the
+/// kind of reference it was not, with nothing of the request in it.
+const EMAIL_REFUSAL: &str = "Invalid parameter: Email address";
+
+/// The sentence for a value `sms` could not read as a phone number: the kind of endpoint it
+/// was not, and the number the request carried.
+fn sms_refusal(endpoint: &str) -> String {
+    format!("Invalid SMS endpoint: {endpoint}")
+}
+
+/// The sentence a value SNS DID read as the protocol's kind of reference, and did not
+/// accept, is refused with: the member's own name for every protocol addressed by a
+/// resource reference, and the protocol's own sentence where it addresses a mailbox or a
+/// phone instead.
+fn wrong_reference_refusal(protocol: &str, endpoint: &str) -> String {
+    match protocol {
+        "email" | "email-json" => EMAIL_REFUSAL.to_string(),
+        "sms" => sms_refusal(endpoint),
+        _ => MEMBER_REFUSAL.to_string(),
+    }
+}
 
 /// `(protocol, a value that is not an ARN at all, the sentence it is refused with)`.
 ///
@@ -109,21 +135,22 @@ const NOT_AN_ARN: &[(&str, &str, &str)] = &[
         MEMBER_REFUSAL,
     ),
     // The protocols whose endpoint is not an ARN at all: a value SNS cannot read as their
-    // kind of reference has no ARN form to ask for, so it keeps the member's name.
+    // kind of reference has no ARN form to ask for, so the sentence names the kind of
+    // reference it was not.
     ("http", "example.test/hook", MEMBER_REFUSAL),
     ("https", "http://example.test/hook", MEMBER_REFUSAL),
-    ("email", "ops@localhost", MEMBER_REFUSAL),
-    ("email-json", "not-an-address", MEMBER_REFUSAL),
-    ("sms", "not-a-number", MEMBER_REFUSAL),
+    ("email", "ops@localhost", EMAIL_REFUSAL),
+    ("email-json", "not-an-address", EMAIL_REFUSAL),
+    ("sms", "not-a-number", "Invalid SMS endpoint: not-a-number"),
 ];
 
 /// `(protocol, an ARN-shaped value that is not the resource the protocol takes)`.
 ///
 /// Every row has an ARN's six `arn:`-led fields, so SNS reads it: it is the wrong ARN,
-/// not an unreadable value, and whichever protocol asked for it the refusal names the
-/// input member. Two ways to be wrong per ARN-addressed protocol — another service's ARN,
-/// and the same service's ARN naming another kind of resource — plus the ARN handed to a
-/// protocol whose endpoint is never an ARN.
+/// not an unreadable value, and whichever protocol addresses a resource the refusal names
+/// the input member. Two ways to be wrong per ARN-addressed protocol — another service's
+/// ARN, and the same service's ARN naming another kind of resource — plus the ARN handed to
+/// a protocol whose endpoint is never an ARN, which keeps that protocol's own sentence.
 const WRONG_ARN: &[(&str, &str)] = &[
     ("sqs", "arn:aws:sns:us-east-1:000000000000:a-topic"),
     ("sqs", "arn:aws:sqs:us-east-1:000000000000:"),
@@ -236,7 +263,9 @@ async fn an_endpoint_that_is_not_the_protocols_kind_of_reference_states_the_form
 
 /// An `Endpoint` SNS DOES read as an ARN but does not accept — another service's, or the
 /// same service's naming another kind of resource — is refused with the input member's
-/// name, whichever protocol asked for it; so is a request that carries no endpoint at all.
+/// name wherever the protocol addresses a resource, and with the protocol's own sentence
+/// where it addresses a mailbox or a phone; a request that carries no endpoint at all names
+/// the member whichever protocol asked for it.
 #[tokio::test]
 async fn an_endpoint_that_is_the_wrong_arn_names_the_member() {
     let sns = Sns::new();
@@ -245,7 +274,7 @@ async fn an_endpoint_that_is_the_wrong_arn_names_the_member() {
     for (protocol, endpoint) in WRONG_ARN {
         let case = format!("{protocol} endpoint {endpoint:?}");
         let answer = subscribe(&sns, &topic, protocol, Some(endpoint)).await;
-        assert_refused(&case, &answer, MEMBER_REFUSAL);
+        assert_refused(&case, &answer, &wrong_reference_refusal(protocol, endpoint));
     }
 
     // A member with no value at all, for every protocol: there is no reference to read, so

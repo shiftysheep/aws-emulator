@@ -34,9 +34,12 @@ use smithy_server_runtime::MultiServiceRouter;
 /// A role ARN that satisfies the modelled `RoleArn` (len 20..2048, `^arn:.*$`).
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/AIOpsAssistantRole";
 
-/// The requirement clause a refused `nextToken` is worded with, as the handler words it.
-const NEXT_TOKEN_REQUIREMENT: &str =
-    "Member must be a pagination token returned by a previous ListInvestigationGroups call";
+/// The sentence a refused `nextToken` is worded with, as the pagination layer reports the
+/// token: the operation it was presented to and what the token's own payload left
+/// unreadable (`tests/all/pagination_token_refusal_wording.rs` owns that wording).
+fn refusal_message(token: &str) -> String {
+    state::pagination_token_message("ListInvestigationGroups", token)
+}
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
 fn emulator() -> MultiServiceRouter {
@@ -238,13 +241,13 @@ async fn assert_row(router: &MultiServiceRouter, region: &str, expected: &[Strin
                 "ValidationException",
                 "case {case:?}: expected ValidationException, got {body:?}"
             );
+            let token = row.token.clone().unwrap_or_default();
             assert_eq!(
                 body.get("message").and_then(Value::as_str),
-                Some(state::validation_message("nextToken", NEXT_TOKEN_REQUIREMENT).as_str()),
-                "case {case:?}: the refusal states the member and the requirement, \
-                 got {body:?}"
+                Some(refusal_message(&token).as_str()),
+                "case {case:?}: the refusal states the operation and what the token's own \
+                 payload left unreadable, got {body:?}"
             );
-            let token = row.token.clone().unwrap_or_default();
             assert!(
                 token.is_empty() || !format!("{body}").contains(&token),
                 "case {case:?}: the refusal of a sensitive token never echoes it, \

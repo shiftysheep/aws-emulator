@@ -475,15 +475,14 @@ fn validated_role_mappings(
                     crate::state::MAX_RULES_PER_IDENTITY_PROVIDER,
                 )));
             }
-            // A role a RULE resolves to is as much a role this pool would be passed as one
-            // of its two plain roles, so the same question is asked of it, and the answer is
-            // classified the same way.
-            for rule in &configuration.rules {
-                if let Some(refused) = refused_pass_role(&rule.role_arn) {
-                    return Err(refused);
-                }
-            }
         }
+        // A role a RULE resolves to is NOT a role this pool is being passed: the pass is of
+        // the roles the pool is configured WITH (`Roles`, which [`validated_roles`]
+        // authorizes). A rule's `RoleARN` is held to its member's own constraints alone
+        // (`ARNString` bounds the length and states no pattern), and the role it names is
+        // resolved when an exchange actually maps to it — where `GetCredentialsForIdentity`
+        // refuses a value that reaches no role of this account. So a mapping naming a role
+        // this account does not own is STORED and reads back as submitted.
         validated.insert(provider.clone(), mapping.clone());
     }
     Ok(validated)

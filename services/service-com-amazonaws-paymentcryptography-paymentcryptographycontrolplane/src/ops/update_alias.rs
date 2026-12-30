@@ -173,6 +173,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides this call before anything of this service is read or written
+        // (`crate::service::authorization`): the alias NAME the request names is what the
+        // decision is taken against, so a statement scoped to one alias decides this call and
+        // no other, and a refused caller learns nothing about the alias.
+        crate::service::authorization::authorize_alias(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::request_region(ctx.parts()),
+            &input.alias_name,
+        )
+        .map_err(UpdateAliasErrorModeled::AccessDeniedException)?;
         // `AliasName`'s pattern and 7..256 length, and `KeyArn`'s own pattern and
         // 70..150 length, are modelled, so the centralized walk has already refused a
         // malformed name or ARN before this body runs.

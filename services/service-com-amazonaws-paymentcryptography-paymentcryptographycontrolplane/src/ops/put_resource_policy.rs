@@ -187,6 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides this call before anything of this service is read or written
+        // (`crate::service::authorization`), against the resource the request names.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.resource_arn,
+        )
+        .map_err(PutResourcePolicyErrorModeled::AccessDeniedException)?;
         // `ResourceArn`'s own pattern and 70..150 length and `Policy`'s 1..20480 length
         // and character pattern are modelled, so the centralized walk refuses anything
         // outside them before this body runs. What is left is what the model cannot say:

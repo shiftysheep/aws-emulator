@@ -301,6 +301,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A branch FORKS at an event the actor's conversation already holds:
+        // `Branch$rootEventId` names where the thread splits ("The identifier of the root
+        // event for this branch", source: smithy_query query="shape" shape="Branch"), so a
+        // branch rooted at an event the container holds nothing for fails the value the
+        // request carried rather than being stored as a thread forking from nothing.
+        if let Some(root_event_id) = input
+            .branch
+            .as_ref()
+            .and_then(|branch| branch.root_event_id.as_deref())
+        {
+            if !store.holds_event(&memory_id, &input.actor_id, root_event_id) {
+                return Err(
+                    CreateEventErrorModeled::ValidationException(ValidationException {
+                        // The words this service states for a fork point that resolves to
+                        // nothing ([`crate::state::branch_root_event_not_found`]).
+                        message: crate::state::branch_root_event_not_found(root_event_id),
+                        reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                        field_list: None,
+                    })
+                    .into(),
+                );
+            }
+        }
+
         // `extractionConfig` steers the namespace substitution LONG-TERM extraction uses,
         // so it is stored with the event: the values it carries are what a strategy's
         // namespace templates resolve through when the extraction of this event's messages

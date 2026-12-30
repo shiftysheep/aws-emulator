@@ -407,7 +407,7 @@ const METERED_COUNT_ROWS: &[(&str, &str, (i64, &str), &str)] = &[
         "acm",
         "ACME domain validations per ACME endpoint",
         (5, "MINUTE"),
-        "AcmeDomainValidation",
+        "AcmeDomainValidationsPerAcmeEndpoint",
     ),
     (
         "acm",

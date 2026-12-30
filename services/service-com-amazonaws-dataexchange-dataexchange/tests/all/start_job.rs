@@ -29,15 +29,15 @@
 //! and one character past it, and both start orders of a pair of jobs.
 
 use std::sync::Arc;
-use std::thread::sleep;
-use std::time::Duration;
 
 use aws_smithy_types::DateTime;
 use service_com_amazonaws_dataexchange_dataexchange as dataexchange;
 
 use crate::data_sets::{emulator, harness, is_modelled_id, seconds, Answer};
-use crate::job_lifecycle::{get_job, job_of_type, start_job};
-use crate::jobs::{align_data_set_origin, data_set_with_revision, job_cases, ABSENT_ID};
+use crate::job_lifecycle::{get_job, job_of_type, start_job, wait_for_the_service_clock_to_pass};
+use crate::jobs::{
+    align_data_set_for_job, data_set_with_revision, job_cases, required_asset_type, ABSENT_ID,
+};
 
 /// The `State` values a job cannot leave on its own.
 ///
@@ -47,13 +47,15 @@ use crate::jobs::{align_data_set_origin, data_set_with_revision, job_cases, ABSE
 /// still moves out of.
 const TERMINAL_STATES: &[&str] = &["ERROR", "COMPLETED", "CANCELLED", "TIMED_OUT"];
 
-/// The gap left between the two starts whose due instants are compared. Long enough to
-/// be visible at the resolution the wire encoding carries, and far shorter than the
-/// execution span, so an instant between the two due ones exists.
-const START_GAP: Duration = Duration::from_millis(300);
+/// The gap the two starts under comparison are separated by, in SECONDS of the service's
+/// own clock. Long enough to be visible at the resolution the wire encoding carries, and
+/// far shorter than the execution span, so an instant between the two due ones exists.
+/// The wait that reaches it polls the service clock (`job_lifecycle.rs`'s
+/// `wait_for_the_service_clock_to_pass`), so no case waits a fixed time.
+const START_GAP_SECONDS: f64 = 0.3;
 
 /// How far past (or short of) a due instant a settlement is driven: enough to keep the
-/// read off the boundary, and less than [`START_GAP`], so an instant just past one
+/// read off the boundary, and less than [`START_GAP_SECONDS`], so an instant just past one
 /// job's due instant is still short of the other's.
 const DUE_MARGIN_SECONDS: f64 = 0.05;
 
@@ -108,7 +110,7 @@ async fn starting_one_job_touches_only_the_job_it_names() {
     // other kind of job standing beside the one it names.
     let mut jobs: Vec<(&'static str, String, f64)> = Vec::new();
     for case in job_cases(&data_set_id, &revision_id) {
-        align_data_set_origin(&engine, &data_set_id, case.job_type);
+        align_data_set_for_job(&engine, &data_set_id, case.job_type);
         let (id, created_at) = job_of_type(&router, case.job_type, case.member, case.detail).await;
         jobs.push((case.job_type, id, created_at));
     }
@@ -193,7 +195,13 @@ async fn starting_one_job_touches_only_the_job_it_names() {
 async fn a_start_naming_a_malformed_or_absent_job_changes_nothing() {
     let router = emulator();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "start-bad-id").await;
-    let case = job_cases(&data_set_id, &revision_id).remove(0);
+    // The job under test only has to exist, so it is one of the types that work on the
+    // kind of asset the prepared data set holds.
+    let snapshot_asset_type = required_asset_type("IMPORT_ASSETS_FROM_S3");
+    let case = job_cases(&data_set_id, &revision_id)
+        .into_iter()
+        .find(|case| required_asset_type(case.job_type) == snapshot_asset_type)
+        .expect("a job type working on the prepared data set's asset type");
     let (stored_id, _) = job_of_type(&router, case.job_type, case.member, case.detail).await;
     let before = get_job(&router, &stored_id).await;
 
@@ -267,12 +275,18 @@ async fn each_started_job_is_owed_its_terminal_state_at_its_own_due_instant() {
     let first = cases.remove(0);
     let label = format!("{} then {}", first.job_type, second.job_type);
 
-    let (early_id, _) = job_of_type(&router, first.job_type, first.member, first.detail).await;
-    let (late_id, _) = job_of_type(&router, second.job_type, second.member, second.detail).await;
+    let (early_id, _) = {
+        align_data_set_for_job(&engine, &data_set_id, first.job_type);
+        job_of_type(&router, first.job_type, first.member, first.detail).await
+    };
+    let (late_id, _) = {
+        align_data_set_for_job(&engine, &data_set_id, second.job_type);
+        job_of_type(&router, second.job_type, second.member, second.detail).await
+    };
 
     let early_running = start_and_read_start_instant(&router, &early_id, &label).await;
     let early_started = seconds(early_running.member("UpdatedAt"), &label);
-    sleep(START_GAP);
+    wait_for_the_service_clock_to_pass(early_started + START_GAP_SECONDS, &label);
     let late_running = start_and_read_start_instant(&router, &late_id, &label).await;
     let late_started = seconds(late_running.member("UpdatedAt"), &label);
     assert!(

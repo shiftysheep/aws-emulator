@@ -6,8 +6,8 @@
 //! configuration — after refusing a `Details` that does not match `Type`, one naming a
 //! data set or revision this emulator does not hold, an export whose encryption and
 //! KMS key do not agree, an export whose destinations would write two different assets
-//! to one Amazon S3 object, and a job whose `Type` the named data set's `Origin`
-//! cannot support. For a job that takes its
+//! to one Amazon S3 object, and a job whose `Type` the named data set's `Origin` or
+//! `AssetType` cannot support. For a job that takes its
 //! content from an upload, the URL this call announces is a real, writable location
 //! until the expiry announced with it: it is PRESIGNED for this emulator's own endpoint
 //! ([`UploadAddress`]) and the upload plane in `crate::service` serves the PUT. The job
@@ -232,6 +232,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
             }
+            // A job of a given `Type` works on assets of ONE kind, and a data set's
+            // `AssetType` is the kind of asset every revision of it holds, so a job
+            // pointed at a data set of another kind is refused here rather than
+            // recorded: nothing about it could ever run. Like the `Origin` check above,
+            // this is a fault of the DATA SET the details name, so it is settled before
+            // the revisions of that data set are resolved.
+            if let Some(required) = required_asset_type_for(&input.r#type) {
+                if data_set.asset_type != required {
+                    return Err(CreateJobErrorModeled::ValidationException(
+                        crate::state::job_type_incompatible_with_asset_type(
+                            &data_set.asset_type,
+                            &input.r#type,
+                            required,
+                        ),
+                    )
+                    .into());
+                }
+            }
             for revision_id in &plan.revision_ids {
                 let Some(revision) = data_set.revisions.get(revision_id) else {
                     return Err(CreateJobErrorModeled::ResourceNotFoundException(
@@ -382,6 +400,59 @@ fn required_origin_for(job_type: &str) -> Option<&'static str> {
         .iter()
         .find(|(value, _)| *value == job_type)
         .map(|(_, origin)| *origin)
+}
+
+/// The `AssetType` a data set has to carry for a job of a given `Type` to be able to do
+/// its work on it.
+///
+/// A data set's `AssetType` is the kind of asset every revision of it holds
+/// (`smithy_query(query="doc", shape="DataSetEntry", member="AssetType")`), and a job's
+/// `Type` says which kind of asset it puts there or takes from there: each import and
+/// the S3 data access create produce an asset of exactly one kind, so each is compatible
+/// only with a data set of that kind, and the exports read the asset that IS a data
+/// object, which is the Amazon S3 snapshot. The pairing is therefore the model's own
+/// `Type` enum read against its `AssetType` enum
+/// (`smithy_query(query="shape", shape="Type,AssetType")`), name for name.
+pub const REQUIRED_ASSET_TYPE_FOR_TYPE: &[(&str, &str)] = &[
+    (
+        "CREATE_S3_DATA_ACCESS_FROM_S3_BUCKET",
+        crate::state::ASSET_TYPE_S3_DATA_ACCESS,
+    ),
+    ("EXPORT_ASSETS_TO_S3", crate::state::ASSET_TYPE_S3_SNAPSHOT),
+    (
+        "EXPORT_ASSET_TO_SIGNED_URL",
+        crate::state::ASSET_TYPE_S3_SNAPSHOT,
+    ),
+    (
+        "EXPORT_REVISIONS_TO_S3",
+        crate::state::ASSET_TYPE_S3_SNAPSHOT,
+    ),
+    (
+        "IMPORT_ASSETS_FROM_LAKE_FORMATION_TAG_POLICY",
+        crate::state::ASSET_TYPE_LAKE_FORMATION_DATA_PERMISSION,
+    ),
+    (
+        "IMPORT_ASSETS_FROM_REDSHIFT_DATA_SHARES",
+        crate::state::ASSET_TYPE_REDSHIFT_DATA_SHARE,
+    ),
+    ("IMPORT_ASSETS_FROM_S3", crate::state::ASSET_TYPE_S3_SNAPSHOT),
+    (
+        "IMPORT_ASSET_FROM_API_GATEWAY_API",
+        crate::state::ASSET_TYPE_API_GATEWAY_API,
+    ),
+    (
+        "IMPORT_ASSET_FROM_SIGNED_URL",
+        crate::state::ASSET_TYPE_S3_SNAPSHOT,
+    ),
+];
+
+/// The `AssetType` [`REQUIRED_ASSET_TYPE_FOR_TYPE`] holds `job_type` to, or `None` for a
+/// `Type` outside the model's enum (which the boundary validator has already refused).
+fn required_asset_type_for(job_type: &str) -> Option<&'static str> {
+    REQUIRED_ASSET_TYPE_FOR_TYPE
+        .iter()
+        .find(|(value, _)| *value == job_type)
+        .map(|(_, asset_type)| *asset_type)
 }
 
 /// Whether `destinations` would write two DIFFERENT assets to one Amazon S3 object.

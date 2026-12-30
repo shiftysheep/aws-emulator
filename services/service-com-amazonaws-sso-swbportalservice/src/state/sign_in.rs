@@ -222,7 +222,10 @@ fn minted_sign_in<Eng: Send + Sync + 'static>(
 ) -> Option<MintedSignIn> {
     let tokens = oidc::state::service_state(engine)?;
     let tokens = tokens.lock();
-    let issued = tokens.access_tokens.get(access_token)?;
+    // Resolved through the mint's own reader for a token still issued under a live
+    // registration: a token of a registration whose credentials have become invalid names
+    // no sign-in any more, whether or not the mint's reclaim has freed the record yet.
+    let issued = tokens.live_access_token(access_token, now)?;
     if issued.is_expired(now) {
         return None;
     }

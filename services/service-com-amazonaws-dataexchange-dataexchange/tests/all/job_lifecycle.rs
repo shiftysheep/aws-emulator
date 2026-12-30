@@ -37,7 +37,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::data_sets::{call, emulator, harness, seconds, Answer};
 use crate::jobs::{
-    align_data_set_origin, create_job, data_set_with_revision, job_cases, ABSENT_ID,
+    align_data_set_for_job, create_job, data_set_with_revision, job_cases, ABSENT_ID,
     LAKE_FORMATION_TYPE,
 };
 
@@ -58,10 +58,18 @@ const POLL_BUDGET: Duration = Duration::from_secs(20);
 /// How long a polling client waits between two reads.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// A gap left between two calls whose timestamps are compared, so the advance is
-/// visible at the resolution the wire encoding carries rather than only at the
-/// clock's.
-const TIMESTAMP_GAP: Duration = Duration::from_millis(20);
+/// The advance a following call's timestamp has to show over the one before it, in
+/// SECONDS of the service's own clock, so the advance is visible at the resolution the
+/// wire encoding carries rather than only at the clock's.
+const TIMESTAMP_GAP_SECONDS: f64 = 0.02;
+
+/// How long [`wait_for_the_service_clock_to_pass`] keeps looking before it gives up: a
+/// deadline, not a wait — generous enough that no host fails a case whose clock would have
+/// crossed, since the condition is only that a clock has moved on.
+const CLOCK_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long that loop leaves between two looks, so it polls instead of spinning a core.
+const CLOCK_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 /// How far past the execution span [`settle_past_the_execution_span`] reads the
 /// clock. Any instant at or after the due one materialises the same outcome, so the
@@ -233,6 +241,23 @@ fn assert_unreadable_source(job_type: &str, errors: &Value) {
     );
 }
 
+/// Look until the service's own clock has passed `instant` (epoch seconds), rather than
+/// waiting a fixed time for it: what a call whose timestamp must be LATER than `instant`
+/// needs is a clock past it, which is a CONDITION. Each look is spaced by
+/// [`CLOCK_POLL_INTERVAL`] so the wait does not spin a core, and it gives up only after
+/// [`CLOCK_DEADLINE`], so a loaded host has all the room it needs.
+pub(crate) fn wait_for_the_service_clock_to_pass(instant: f64, label: &str) {
+    let give_up_at = Instant::now() + CLOCK_DEADLINE;
+    while dataexchange::state::now().as_secs_f64() <= instant {
+        assert!(
+            Instant::now() < give_up_at,
+            "case {label}: expected the service clock to pass {instant}, got {}",
+            dataexchange::state::now().as_secs_f64()
+        );
+        sleep(CLOCK_POLL_INTERVAL);
+    }
+}
+
 pub(crate) async fn start_job(router: &MultiServiceRouter, job_id: &str) -> Answer {
     call(router, "PATCH", &format!("/v1/jobs/{job_id}"), None).await
 }
@@ -294,12 +319,12 @@ async fn cancelling_a_waiting_job_moves_it_to_cancelled_for_every_job_type() {
 
     for case in job_cases(&data_set_id, &revision_id) {
         let label = case.job_type;
-        align_data_set_origin(&engine, &data_set_id, case.job_type);
+        align_data_set_for_job(&engine, &data_set_id, case.job_type);
         let (id, created_at) = job_of_type(&router, case.job_type, case.member, case.detail).await;
 
         // The cancellation instant must be distinguishable from the creation one at
-        // the resolution the response carries, so the two calls are spaced.
-        sleep(TIMESTAMP_GAP);
+        // the resolution the response carries, so the cancel waits for a clock past it.
+        wait_for_the_service_clock_to_pass(created_at + TIMESTAMP_GAP_SECONDS, label);
         let cancelled = cancel_job(&router, &id).await;
         assert_eq!(
             cancelled.status, 204,
@@ -337,7 +362,7 @@ async fn cancelling_a_waiting_job_moves_it_to_cancelled_for_every_job_type() {
 
         // A job already in a terminal state is not cancellable: the second cancel is
         // the modelled conflict, and the record it refused is untouched.
-        sleep(TIMESTAMP_GAP);
+        wait_for_the_service_clock_to_pass(cancelled_at + TIMESTAMP_GAP_SECONDS, label);
         let again = cancel_job(&router, &id).await;
         assert_eq!(
             again.status, 409,
@@ -378,10 +403,10 @@ async fn a_started_job_runs_and_settles_in_a_terminal_state_for_every_job_type()
 
     for case in job_cases(&data_set_id, &revision_id) {
         let label = case.job_type;
-        align_data_set_origin(&engine, &data_set_id, case.job_type);
+        align_data_set_for_job(&engine, &data_set_id, case.job_type);
         let (id, created_at) = job_of_type(&router, case.job_type, case.member, case.detail).await;
 
-        sleep(TIMESTAMP_GAP);
+        wait_for_the_service_clock_to_pass(created_at + TIMESTAMP_GAP_SECONDS, label);
         let started = start_job(&router, &id).await;
         assert_eq!(
             started.status, 202,
@@ -488,7 +513,7 @@ async fn polling_a_started_job_reaches_a_terminal_state() {
     // execution span of wall clock rather than one span per row.
     let mut started: Vec<(&'static str, String)> = Vec::new();
     for case in job_cases(&data_set_id, &revision_id) {
-        align_data_set_origin(&engine, &data_set_id, case.job_type);
+        align_data_set_for_job(&engine, &data_set_id, case.job_type);
         let (id, _) = job_of_type(&router, case.job_type, case.member, case.detail).await;
         let answer = start_job(&router, &id).await;
         assert_eq!(

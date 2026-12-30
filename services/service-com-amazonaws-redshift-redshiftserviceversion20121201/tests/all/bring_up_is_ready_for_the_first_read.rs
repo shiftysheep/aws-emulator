@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! A resource this service BRINGS UP is reported as still coming up until its
-//! window falls due, and is ready for the first read a polling client takes
-//! after it.
+//! window falls due, and is ready for the read a polling client takes after it.
 //!
 //! The RULE under test: a resource Amazon Redshift provisions is announced in a
 //! transient status by the call that asks for it and becomes usable by itself,
@@ -13,8 +12,14 @@
 //! ([`state::PROVISIONING_SPAN`]) recorded on the record itself and nothing
 //! sleeps for it: the client polls, exactly as it does against Amazon Redshift,
 //! and a reader that waited the remainder of the span out would hand the settled
-//! status to the very first read — a window the next request out-waits, which is
-//! indistinguishable from none at all.
+//! status to the very first read while holding that request open for the length
+//! of the wait.
+//!
+//! Both sides are observed through the clock the span is measured against rather
+//! than by waiting for it: the emulator's clock is STOPPED, so every due instant
+//! stays in the future however long the host takes over the calls inside the
+//! window, and ADVANCED by the span when the case is ready to cross it. That is
+//! what keeps these rows from passing on one machine and failing on a loaded one.
 //!
 //! The rows span what the rule generalises over: WHICH resource is brought up
 //! (a cluster of either shape, a snapshot of one, a Redshift-managed VPC
@@ -28,16 +33,14 @@
 //!
 //! The second test is the case a window keyed on the resource KIND rather than on
 //! the resource itself cannot serve: two bring-ups of one kind in flight at once,
-//! each converging on its own due instant. The third is the invariant the others
-//! rest on: the transition is the CLOCK's, not the reader's. With the emulator's
-//! clock stopped the due instant never arrives by itself, so the same read
-//! reports the transient status — however many times it is taken, and with the
-//! state gate keyed on it still refusing the writes a client makes inside the
-//! window — and only an advance across the span settles it.
+//! each reported from its own record and each settling on its own due instant. The
+//! third is the invariant the others rest on: the transition is the CLOCK's, not
+//! the reader's — with the clock stopped the same read reports the transient
+//! status however many times it is taken, with the state gate keyed on it still
+//! refusing the writes a client makes inside the window, and only an advance
+//! across the span settles it.
 //!
-//! Nothing here sleeps for a span or measures elapsed time: the first two tests
-//! wait for the CONDITION through the harness's poll loop, and the third crosses
-//! the span by moving this emulator's own clock.
+//! Nothing here sleeps for a span or measures elapsed time.
 //!
 //! The harness is shared with [`crate::cluster_lifecycle`], which owns it.
 
@@ -180,16 +183,18 @@ fn bring_ups() -> Vec<BringUp> {
     ]
 }
 
-/// Every row: the announcing call answers the transient status, the FIRST read a
-/// client takes still reports it, and the read loop reaches the status the
-/// resource comes up in.
+/// Every row: the announcing call answers the transient status, the read a client
+/// takes inside the window still reports it, and the read past the due instant
+/// reports the status the resource comes up in.
 ///
-/// Nothing is stopped, advanced or slept on: the settling is waited for as a
-/// CONDITION under the harness's own deadline, so a loaded host only costs a row
-/// more polls.
+/// The clock is stopped and advanced rather than waited on, so the window stays
+/// open however long the host takes over the calls inside it.
 #[tokio::test]
 async fn a_bring_up_is_reported_until_its_window_falls_due_and_then_settles() {
     let emulator = Emulator::new();
+    // Stopped BEFORE any work starts, so every due instant below is this clock's
+    // and only the advance can cross it.
+    emulator.stop_clock();
 
     for row in bring_ups() {
         let announced = emulator.call(row.announce, &row.params).await;
@@ -212,9 +217,8 @@ async fn a_bring_up_is_reported_until_its_window_falls_due_and_then_settles() {
             announced.body
         );
 
-        // The FIRST read a client takes is served from inside the window, so it
-        // reports the transient status too: nothing waits the bring-up out on the
-        // client's behalf.
+        // A read taken inside the window reports the transient status too:
+        // nothing waits the bring-up out on the client's behalf.
         let read = emulator.call(row.reader, &row.read_params).await;
         assert_eq!(
             read.status, 200,
@@ -224,7 +228,8 @@ async fn a_bring_up_is_reported_until_its_window_falls_due_and_then_settles() {
         assert_eq!(
             read.text(row.member).as_deref(),
             Some(row.transient),
-            "case {}: expected the FIRST {} after {} to report {}={}, got {:?} with body {}",
+            "case {}: expected the {} taken inside the window after {} to report {}={}, got {:?} \
+             with body {}",
             row.case,
             row.reader,
             row.announce,
@@ -234,17 +239,15 @@ async fn a_bring_up_is_reported_until_its_window_falls_due_and_then_settles() {
             read.body
         );
 
-        // And the client's own poll loop converges on the status the resource
+        // And the read past the due instant reports the status the resource
         // comes up in, which is the whole of the wait-then-use sequence.
-        let (settled, polls) = emulator
-            .poll_until(row.case, row.reader, &row.read_params, |answer| {
-                answer.text(row.member).as_deref() == Some(row.settled)
-            })
-            .await;
+        emulator.advance_clock(state::PROVISIONING_SPAN);
+        let settled = emulator.call(row.reader, &row.read_params).await;
         assert_eq!(
             settled.text(row.member).as_deref(),
             Some(row.settled),
-            "case {}: expected {}={} after {polls} poll(s), got {:?} with body {}",
+            "case {}: expected the read past the due instant to report {}={}, got {:?} with \
+             body {}",
             row.case,
             row.member,
             row.settled,
@@ -254,19 +257,37 @@ async fn a_bring_up_is_reported_until_its_window_falls_due_and_then_settles() {
     }
 }
 
+/// The status `reader` reports for the resource `params` names, in `member`.
+async fn reported_status(
+    emulator: &Emulator,
+    reader: &str,
+    params: &[(&str, &str)],
+    member: &str,
+) -> Option<String> {
+    emulator.call(reader, params).await.text(member)
+}
+
 /// Two bring-ups of ONE kind in flight at once: each resource is reported from
-/// ITS OWN record, whichever order the reads are taken in, and each converges on
-/// its own due instant.
+/// ITS OWN record, whichever order the reads are taken in, and each settles on its
+/// own due instant.
 ///
 /// This is the case a window keyed on the kind rather than on the resource cannot
-/// serve. The rows read the LATER resource first, which is the order that pins
-/// it, and then the earlier one; the snapshot rows carry the same shape for a
-/// second kind, so the rule is read over more than one kind of record.
+/// serve. The clock is stopped and moved in HALF spans, so the two windows of one
+/// kind are open at once and close one after the other: a read taken between the
+/// two due instants reports the earlier resource settled and the later one still
+/// coming up. The reads take the LATER resource first, which is the order that
+/// pins it, and the snapshot half carries the same shape for a second kind, so the
+/// rule is read over more than one kind of record.
 #[tokio::test]
 async fn overlapping_bring_ups_of_one_kind_are_each_reported_from_their_own_record() {
     let emulator = Emulator::new();
+    // Stopped BEFORE any work starts, so every due instant below is this clock's
+    // and only the advances cross them.
+    emulator.stop_clock();
+    let half = state::PROVISIONING_SPAN / 2;
 
-    // Two clusters brought up back to back, so both windows are open at once.
+    // Two clusters brought up HALF a span apart, so both windows are open at once
+    // and the first one closes a half span before the second.
     let first = "overlapping-first";
     let second = "overlapping-second";
     for identifier in [first, second] {
@@ -288,38 +309,74 @@ async fn overlapping_bring_ups_of_one_kind_are_each_reported_from_their_own_reco
             created.status,
             created.body
         );
+        // Half a span between the two creates, and nothing after the second: both
+        // windows are then open at once, the first closing a half span before the
+        // second.
+        if identifier == first {
+            emulator.advance_clock(half);
+        }
     }
 
     // The LATER cluster read FIRST: each read reports the record it names, so
     // both are still coming up while both windows are open.
     for identifier in [second, first] {
-        let read = emulator
-            .call("DescribeClusters", &[("ClusterIdentifier", identifier)])
-            .await;
+        let reported = reported_status(
+            &emulator,
+            "DescribeClusters",
+            &[("ClusterIdentifier", identifier)],
+            "ClusterStatus",
+        )
+        .await;
         assert_eq!(
-            read.text("ClusterStatus").as_deref(),
+            reported.as_deref(),
             Some(state::STATUS_CREATING),
-            "case read {identifier} while both bring-ups were in flight: expected {}, got {:?} \
-             with body {}",
+            "case read {identifier} while both bring-ups were in flight: expected {}, got \
+             {reported:?}",
             state::STATUS_CREATING,
-            read.text("ClusterStatus"),
-            read.body
         );
     }
-    // Both converge, each on its own due instant.
+
+    // Past the FIRST cluster's due instant and short of the second's: each record
+    // is reported from its own window.
+    emulator.advance_clock(half);
+    for (identifier, expected) in [
+        (second, state::STATUS_CREATING),
+        (first, state::STATUS_AVAILABLE),
+    ] {
+        let reported = reported_status(
+            &emulator,
+            "DescribeClusters",
+            &[("ClusterIdentifier", identifier)],
+            "ClusterStatus",
+        )
+        .await;
+        assert_eq!(
+            reported.as_deref(),
+            Some(expected),
+            "case read {identifier} between the two due instants: expected {expected}, got \
+             {reported:?}"
+        );
+    }
+    // And past the second's, both are up.
+    emulator.advance_clock(state::PROVISIONING_SPAN);
     for identifier in [second, first] {
-        emulator
-            .poll_until(
-                "overlapping clusters settle",
-                "DescribeClusters",
-                &[("ClusterIdentifier", identifier)],
-                |answer| answer.text("ClusterStatus").as_deref() == Some(state::STATUS_AVAILABLE),
-            )
-            .await;
+        let reported = reported_status(
+            &emulator,
+            "DescribeClusters",
+            &[("ClusterIdentifier", identifier)],
+            "ClusterStatus",
+        )
+        .await;
+        assert_eq!(
+            reported.as_deref(),
+            Some(state::STATUS_AVAILABLE),
+            "case read {identifier} past both due instants: expected {}, got {reported:?}",
+            state::STATUS_AVAILABLE,
+        );
     }
 
     // The same shape for a second kind: two snapshots of those settled clusters,
-    // the later one read first.
+    // taken a half span apart and the later one read first.
     let early_snapshot = "overlapping-snap-early";
     let late_snapshot = "overlapping-snap-late";
     for (snapshot, cluster) in [(early_snapshot, first), (late_snapshot, second)] {
@@ -340,30 +397,60 @@ async fn overlapping_bring_ups_of_one_kind_are_each_reported_from_their_own_reco
             taken.status,
             taken.body
         );
+        if snapshot == early_snapshot {
+            emulator.advance_clock(half);
+        }
     }
     for snapshot in [late_snapshot, early_snapshot] {
-        let read = emulator
-            .call("DescribeClusterSnapshots", &[("SnapshotIdentifier", snapshot)])
-            .await;
+        let reported = reported_status(
+            &emulator,
+            "DescribeClusterSnapshots",
+            &[("SnapshotIdentifier", snapshot)],
+            "Status",
+        )
+        .await;
         assert_eq!(
-            read.text("Status").as_deref(),
+            reported.as_deref(),
             Some(state::STATUS_CREATING),
-            "case read {snapshot} while both backups were in flight: expected {}, got {:?} with \
-             body {}",
+            "case read {snapshot} while both backups were in flight: expected {}, got \
+             {reported:?}",
             state::STATUS_CREATING,
-            read.text("Status"),
-            read.body
         );
     }
+    emulator.advance_clock(half);
+    for (snapshot, expected) in [
+        (late_snapshot, state::STATUS_CREATING),
+        (early_snapshot, state::STATUS_AVAILABLE),
+    ] {
+        let reported = reported_status(
+            &emulator,
+            "DescribeClusterSnapshots",
+            &[("SnapshotIdentifier", snapshot)],
+            "Status",
+        )
+        .await;
+        assert_eq!(
+            reported.as_deref(),
+            Some(expected),
+            "case read {snapshot} between the two due instants: expected {expected}, got \
+             {reported:?}"
+        );
+    }
+    emulator.advance_clock(state::PROVISIONING_SPAN);
     for snapshot in [late_snapshot, early_snapshot] {
-        emulator
-            .poll_until(
-                "overlapping snapshots settle",
-                "DescribeClusterSnapshots",
-                &[("SnapshotIdentifier", snapshot)],
-                |answer| answer.text("Status").as_deref() == Some(state::STATUS_AVAILABLE),
-            )
-            .await;
+        let reported = reported_status(
+            &emulator,
+            "DescribeClusterSnapshots",
+            &[("SnapshotIdentifier", snapshot)],
+            "Status",
+        )
+        .await;
+        assert_eq!(
+            reported.as_deref(),
+            Some(state::STATUS_AVAILABLE),
+            "case read {snapshot} past both due instants: expected {}, got {reported:?}",
+            state::STATUS_AVAILABLE,
+        );
     }
 }
 

@@ -9,7 +9,6 @@
 //! engine, so what one request writes is what the next request reads.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
@@ -34,10 +33,6 @@ const MAX_NAME_LEN: usize = 48;
 /// operation=CreateBrowserProfile`).
 const MIN_DESCRIPTION_LEN: usize = 1;
 const MAX_DESCRIPTION_LEN: usize = 4096;
-
-/// The span `src/state.rs` gives a browser profile's clock-owed removal, plus slack, so
-/// a test can wait the clock out.
-const PAST_REMOVAL: Duration = Duration::from_millis(3_300);
 
 /// A `clientToken` inside the modelled `ClientToken` constraints (len 33..256,
 /// `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$`, `smithy_query operation=CreateBrowserProfile`).
@@ -450,7 +445,8 @@ async fn create_browser_profile_refuses_a_duplicate_name_and_an_unmodelled_membe
 }
 
 /// A `clientToken` replayed against `CreateBrowserProfile` answers with the profile it
-/// first produced, and an id naming no profile is the modelled 404.
+/// first produced, the SAME token presented with other members is the modelled conflict,
+/// and an id naming no profile is the modelled 404.
 #[tokio::test]
 async fn a_replayed_client_token_mints_one_profile_and_an_unknown_id_is_not_found() {
     let router = router();
@@ -463,27 +459,32 @@ async fn a_replayed_client_token_mints_one_profile_and_an_unknown_id_is_not_foun
         "the first create succeeds, got {status} ({first})"
     );
 
-    // (case, the replayed body)
-    let rows: [(&str, Value); 2] = [
-        ("the same request again", body.clone()),
+    // (case, the body sent again, the status it is answered with)
+    let rows: [(&str, Value, u16); 2] = [
+        ("the same request again", body.clone(), 200),
         (
+            // One token stands for ONE request: presented with other members it asks for a
+            // profile this service never created under it, which is refused.
             "the same token with other members changed",
             json!({"name": "onceProfile", "clientToken": token, "description": "changed"}),
+            409,
         ),
     ];
 
-    for (case, replayed) in rows {
+    for (case, replayed, expected) in rows {
         let (status, answered) = create_profile(&router, &replayed).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: a replayed token is not an error, got {status} ({answered})"
+            status, expected,
+            "case {case:?}: expected HTTP {expected}, got {status} ({answered})"
         );
-        assert_eq!(
-            text(&answered, "profileId"),
-            text(&first, "profileId"),
-            "case {case:?}: a replayed token answers with the first profile, got {}",
-            text(&answered, "profileId")
-        );
+        if expected == 200 {
+            assert_eq!(
+                text(&answered, "profileId"),
+                text(&first, "profileId"),
+                "case {case:?}: a replayed token answers with the first profile, got {}",
+                text(&answered, "profileId")
+            );
+        }
     }
 
     // The replays minted nothing, so the stored profile still carries what the FIRST
@@ -592,7 +593,7 @@ async fn a_browser_profile_and_a_browser_of_one_name_are_separate_resources() {
     );
 }
 
-/// A deletion reports the profile it addressed as `DELETING`, the profile reads back in
+/// A deletion reports the profile it addressed as `DELETED`, the profile reads back in
 /// that status until the removal the clock owes comes due, and from then on every call
 /// addressing it is the modelled 404 — and the name it held is free again.
 ///
@@ -603,7 +604,7 @@ async fn a_browser_profile_and_a_browser_of_one_name_are_separate_resources() {
 /// profile at the same instant rather than re-arming the clock. One profile in the
 /// router is never deleted, so the removal is shown to be per-profile.
 #[tokio::test]
-async fn a_deleted_browser_profile_reports_deleting_and_is_then_not_found() {
+async fn a_deleted_browser_profile_reports_deleted_and_is_then_not_found() {
     let router = router();
 
     // The profile nobody deletes: a delete of one profile leaves it alone.
@@ -659,6 +660,19 @@ async fn a_deleted_browser_profile_reports_deleting_and_is_then_not_found() {
         let mut first_delete = Value::Null;
         for attempt in 1..=deletes {
             let (status, answered) = delete_profile(&router, &id, token.as_deref()).await;
+            // Only a repeat carrying the token the accepted delete used is that delete
+            // again; one carrying no token addresses a profile this service has already
+            // taken away, which is the modelled 404.
+            let replayed = attempt == 1 || token.is_some();
+            if !replayed {
+                assert_eq!(
+                    (status, error_code(&answered)),
+                    (404, "ResourceNotFoundException".to_string()),
+                    "case {case:?} (delete {attempt}): a repeat that is no replay reports the \
+                     profile missing, got {status} ({answered})"
+                );
+                continue;
+            }
             assert_eq!(
                 status, 200,
                 "case {case:?} (delete {attempt}): expected HTTP 200 from DeleteBrowserProfile, \
@@ -680,8 +694,8 @@ async fn a_deleted_browser_profile_reports_deleting_and_is_then_not_found() {
             );
             assert_eq!(
                 text(&answered, "status"),
-                "DELETING",
-                "case {case:?} (delete {attempt}): an accepted deletion reports DELETING, got {}",
+                "DELETED",
+                "case {case:?} (delete {attempt}): an accepted deletion reports DELETED, got {}",
                 text(&answered, "status")
             );
             assert_date_time(case, "lastUpdatedAt", &answered["lastUpdatedAt"]);
@@ -702,30 +716,20 @@ async fn a_deleted_browser_profile_reports_deleting_and_is_then_not_found() {
             }
         }
 
-        // The profile is still readable while its removal is pending, and reports the
-        // status the deletion put it in.
+        // The profile's data is gone with the delete, so every call addressing it is the
+        // modelled 404 from that instant on — the terminal `DELETED` the delete reported is
+        // the last thing said about it.
         let (status, fetched) = get_profile(&router, &id).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: a profile whose removal is still pending is readable, got {status} \
-             ({fetched})"
+            (status, error_code(&fetched)),
+            (404, "ResourceNotFoundException".to_string()),
+            "case {case:?}: a deleted profile is not found, got {status} ({fetched})"
         );
         assert_eq!(
-            text(&fetched, "status"),
-            "DELETING",
-            "case {case:?}: a profile whose deletion is under way reports DELETING, got {}",
-            text(&fetched, "status")
-        );
-        assert_eq!(
-            fetched["lastUpdatedAt"], first_delete["lastUpdatedAt"],
-            "case {case:?}: the read reports the instant the deletion recorded, got {} against {}",
-            fetched["lastUpdatedAt"], first_delete["lastUpdatedAt"]
-        );
-        assert_eq!(
-            text(&fetched, "name"),
-            name,
-            "case {case:?}: the stored profile is unchanged beyond its status, got {}",
-            text(&fetched, "name")
+            text(&fetched, "message"),
+            format!("Browser profile with ID {id} does not exist"),
+            "case {case:?}: the refusal names the profile id the request carried, got {}",
+            text(&fetched, "message")
         );
 
         deleted.push((case, name, id, first_delete));
@@ -743,8 +747,6 @@ async fn a_deleted_browser_profile_reports_deleting_and_is_then_not_found() {
         "deleting one profile leaves another READY, got {}",
         text(&kept, "status")
     );
-
-    tokio::time::sleep(PAST_REMOVAL).await;
 
     for (case, name, id, first_delete) in deleted {
         // (the call, its HTTP method and URI tail)

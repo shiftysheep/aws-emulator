@@ -189,6 +189,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The two filters that take a NAME are held to the one rule this API applies to
+        // every member it calls a name (`crate::state::name_is_valid`): a filter that is
+        // not a name cannot select an account, so it is refused rather than matched
+        // against. Both are modelled as strings whose `^[\S\s]*$` matches everything, so
+        // no boundary check can have refused one and this operation owns the whole rule.
+        // The detail names the member in the spelling this API's wire names it by and
+        // states the one fixed sentence for a value that is not a name.
+        for (field, member, value) in [
+            (FIRST_NAME_FIELD, FIRST_NAME_MEMBER, input.first_name.as_deref()),
+            (LAST_NAME_FIELD, LAST_NAME_MEMBER, input.last_name.as_deref()),
+        ] {
+            if value.is_some_and(|value| !crate::state::name_is_valid(value)) {
+                return Err(refused(field, crate::state::name_invalid_reason(member)));
+            }
+        }
+
         let start = crate::state::page_start(input.max_results, input.next_token.as_deref())
             .map_err(|problem| refused(problem.field(), problem.reason()))?;
 
@@ -269,6 +285,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The default `sortFields` value: a listing nobody ordered comes back in id order.
 const DEFAULT_SORT_FIELD: &str = "userId";
+
+/// The member a refused `firstName` filter names in `ErrorDetail$field`, and the one a
+/// refused `lastName` filter names.
+///
+/// RECORDED behaviour: this API names a refused name filter by its WIRE spelling of the
+/// member — snake_case — in the `field` of the detail, while the `reason` beside it names
+/// the member as the model spells it ([`FIRST_NAME_MEMBER`], [`LAST_NAME_MEMBER`]), so the
+/// two halves of one detail are written out separately here.
+const FIRST_NAME_FIELD: &str = "first_name";
+
+/// The `field` of a refused `lastName` filter ([`FIRST_NAME_FIELD`] states the form).
+const LAST_NAME_FIELD: &str = "last_name";
+
+/// The member a refused `firstName` filter's reason names, as the model spells it.
+const FIRST_NAME_MEMBER: &str = "firstName";
+
+/// The member a refused `lastName` filter's reason names, as the model spells it.
+const LAST_NAME_MEMBER: &str = "lastName";
 
 /// The `User` members `sortFields` accepts, for the refusal message.
 const SORTABLE_FIELDS: &[&str] = &["userId", "username", "firstName", "lastName", "status"];

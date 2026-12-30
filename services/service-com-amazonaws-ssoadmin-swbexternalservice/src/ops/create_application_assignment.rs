@@ -13,6 +13,11 @@
 //! An `ApplicationArn` this account holds no application for is refused with the modelled
 //! `ResourceNotFoundException`.
 //!
+//! The PRINCIPAL is resolved too, in the identity store connected to the instance the
+//! application is held under (`crate::state::principal_is_absent`): a user or group that
+//! store answers it holds none of is refused on the same modelled channel and no assignment
+//! is written, so an application never grants access to an identity that no longer exists.
+//!
 //! The modelled `ConflictException` is therefore unreachable from this handler: it reports
 //! a write the serving host has not seen yet, and every write of this store is serialized
 //! under the one state lock, so no caller here can observe that window.
@@ -175,28 +180,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
         let region = crate::state::request_region(ctx.parts());
-        let mut store = state.lock();
-        // What the CLOCK already owes every instance, so this create resolves the same
-        // application a read at this instant would resolve.
-        store.on_request(&region, ::std::time::SystemTime::now());
 
         // "Grant application access to a user or group": the application the access is
-        // granted to must exist. Never created, or created under an instance that has
-        // since gone — the same answer either way.
+        // granted to must exist, and the user or group is a record of the identity store
+        // connected to the instance that application is held under — so both are resolved
+        // before anything is stored. The store's id is carried OUT of the lock: the
+        // principal question below is put to the service that owns that record, and no
+        // guard of this store is held while it is asked.
+        let identity_store_id = {
+            let mut store = state.lock();
+            // What the CLOCK already owes every instance, so this create resolves the same
+            // application a read at this instant would resolve.
+            store.on_request(&region, ::std::time::SystemTime::now());
+
+            // Never created, or created under an instance that has since gone — the same
+            // answer either way.
+            if store.application(&input.application_arn).is_none() {
+                return Err(application_not_found(&input.application_arn));
+            }
+            crate::state::application_identity_store_id(&store, &input.application_arn)
+        };
+
+        // The principal RESOLVES in that store, or there is nothing to grant access to: a
+        // user or group it answers it holds none of is refused on this operation's modelled
+        // `ResourceNotFoundException` and no assignment is written, so the application never
+        // grants access to an identity that no longer exists. The refusal carries NO message
+        // — this operation's recorded refusal of an unresolvable principal names the class
+        // and nothing else — while the readers that enumerate one principal's assignments
+        // word theirs after the principal they could not find.
+        if let Some(identity_store_id) = identity_store_id {
+            if crate::state::principal_is_absent(
+                ctx,
+                &region,
+                &identity_store_id,
+                &input.principal_type,
+                &input.principal_id,
+            )
+            .await
+            {
+                return Err(
+                    CreateApplicationAssignmentErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: None,
+                            // The model's `ResourceNotFoundExceptionReason` enum carries only
+                            // KMS key states, none of which this refusal is.
+                            reason: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        let mut store = state.lock();
+        // The application is resolved again on the near side of that question, because the
+        // lock was released while it was out: the grant is stored against an application
+        // this account holds at the instant it is written, never one that has gone since.
         if store.application(&input.application_arn).is_none() {
-            return Err(
-                CreateApplicationAssignmentErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::application_not_found_message(
-                            &input.application_arn,
-                        )),
-                        // The model's `ResourceNotFoundExceptionReason` enum carries only
-                        // KMS key states, none of which this refusal is.
-                        reason: None,
-                    },
-                )
-                .into(),
-            );
+            return Err(application_not_found(&input.application_arn));
         }
 
         // (application, principal type, principal id) is the assignment's identity, so a
@@ -245,4 +286,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the whole answer: `DescribeApplicationAssignment` is what reads it back.
         Ok(CreateApplicationAssignmentOutput {})
     }
+}
+
+/// The refusal an `ApplicationArn` this account holds no application for earns, worded as
+/// every other read of an unknown application words it
+/// ([`crate::state::application_not_found_message`]).
+///
+/// Stated once because this handler resolves the application TWICE — before it puts the
+/// principal question to the identity store and again on the near side of it, where the
+/// grant is written — so the two cannot answer that one condition differently.
+fn application_not_found(application_arn: &str) -> CreateApplicationAssignmentError {
+    CreateApplicationAssignmentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::application_not_found_message(application_arn)),
+        // The model's `ResourceNotFoundExceptionReason` enum carries only KMS key states,
+        // none of which this refusal is.
+        reason: None,
+    })
+    .into()
 }

@@ -22,7 +22,7 @@
 
 use serde_json::json;
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::filter_policy::{
-    MAX_FILTER_MATCH_COMPARISONS, MAX_FILTER_POLICY_COMBINATIONS,
+    MAX_FILTER_MATCH_COMPARISONS, MAX_FILTER_POLICY_BYTES, MAX_FILTER_POLICY_COMBINATIONS,
 };
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::MAX_ATTRIBUTE_BYTES_PER_RECORD;
 
@@ -606,9 +606,9 @@ async fn a_malformed_truncated_or_oversized_policy_cannot_break_the_filtering() 
     let (twin_url, twin_arn) = given_queue(&emulator, "hostile-policy-twin").await;
     subscribe_with(&emulator, &topic, &twin_arn, &[]).await;
 
-    // A policy nesting far deeper than any message body does, and one past the bytes one
-    // subscription record may hold: both are built here rather than written out, because
-    // what they test is the SIZE of the input and not its content.
+    // A policy nesting far deeper than any message body does, and one past the bytes a
+    // filter policy may hold: both are built here rather than written out, because what
+    // they test is the SIZE of the input and not its content.
     let deeply_nested = {
         let mut document = r#"["leaf"]"#.to_string();
         for depth in 0..64 {
@@ -616,14 +616,18 @@ async fn a_malformed_truncated_or_oversized_policy_cannot_break_the_filtering() 
         }
         document
     };
-    let oversized = format!(r#"{{"kind":["{}"]}}"#, "x".repeat(96 * 1024));
+    let framing = r#"{"kind":[""]}"#.len();
+    let oversized = format!(
+        r#"{{"kind":["{}"]}}"#,
+        "x".repeat(MAX_FILTER_POLICY_BYTES + 1 - framing)
+    );
 
     // (case, the document, whether the write is accepted)
     let rows: &[(&str, &str, bool)] = &[
         ("a truncated document", r#"{"kind":["wanted""#, false),
         ("a document holding only an opening brace", "{", false),
         ("an empty array", "[]", false),
-        ("a document past the per-record ceiling", oversized.as_str(), false),
+        ("a document past the published filter-policy size", oversized.as_str(), false),
         ("a document nesting deeper than any body", deeply_nested.as_str(), true),
     ];
 

@@ -28,8 +28,8 @@
 //! crate-local suite can only ever see one side of it.
 //!
 //! What the neighbours pin and this one does not repeat:
-//! `lambda_handler_fans_out_to_sns_sqs_and_eventbridge` drives ONE body to three destination
-//! services and the refusal each answers an ungranted role with (Amazon SNS's is
+//! `lambda_in_function_sns_publish_client_forms` drives the client forms a handler may build a
+//! publication with and the refusal an ungranted role is answered with (Amazon SNS's is
 //! `AuthorizationError`, HTTP 403), `lambda_python_runtime_bundles_the_aws_sdk` drives the
 //! runtimes the SDK is on the import path of, and
 //! `cloudwatch_alarm_action_reaches_its_subscribed_queue` (whose topic-and-subscriber setup this

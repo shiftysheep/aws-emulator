@@ -45,6 +45,20 @@ use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
 use smithy_server_runtime::OperationError;
 
+/// The HTTP status this service answers a modelled error at, read from the status the
+/// error's own shape declares.
+///
+/// The shared reading of that classification
+/// ([`service_common::awsjson_fault_status::wire_http_status`]), re-exported so
+/// `crate::scaffolded::wire_http_status` is the one name the handlers and the suites read it
+/// by. This API travels on `awsJson1_1`, which binds nothing of an operation to the
+/// transport, so the status reports an error's FAULT and the body's `__type` is what tells
+/// one client error from another: `AccessDeniedException` (`@httpError(401)`),
+/// `ResourceNotFoundException` (`@httpError(404)`) and `ThrottlingException`
+/// (`@httpError(429)`) all answer 400, while `InternalErrorException` keeps its 500 so an
+/// SDK's retry classifier still sees a server fault.
+pub use service_common::awsjson_fault_status::wire_http_status;
+
 /// The `message` member of the synthetic `NotImplemented` error shape.
 ///
 /// `with_xml_name("Message")` matches the casing the restXml / awsQuery error
@@ -183,7 +197,8 @@ impl SerializableStruct for ValidationException {
 pub enum Scaffolded<E> {
     /// The operation is generated but has no implementation. Renders as HTTP 501.
     NotImplemented(NotImplemented),
-    /// A modeled error the operation declares. Renders with the model's own status.
+    /// A modeled error the operation declares. Renders at the status this service puts on
+    /// that error's fault ([`wire_http_status`]).
     Modeled(E),
     /// The request was refused as invalid. Renders as HTTP 400 with the error code
     /// `ValidationException`.
@@ -282,10 +297,14 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
     ///
     /// Keep it 501 and not a 5xx server fault: SDK retry classifiers treat those as
     /// retryable, so a client would retry an operation that can never succeed.
+    ///
+    /// A modelled error answers at the status this service puts on that error's FAULT
+    /// ([`wire_http_status`]), which on this awsJson protocol is not the `@httpError` its
+    /// shape declares.
     fn http_status(&self) -> u16 {
         match self {
             Self::NotImplemented(_) => 501,
-            Self::Modeled(e) => e.http_status(),
+            Self::Modeled(e) => wire_http_status(e.http_status()),
             Self::ValidationException(_) => 400,
         }
     }

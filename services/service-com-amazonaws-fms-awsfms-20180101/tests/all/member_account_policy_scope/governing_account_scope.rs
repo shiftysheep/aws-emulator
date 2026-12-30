@@ -42,8 +42,6 @@
 //! without the policy itself being written.
 
 use std::sync::Arc;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_fms_awsfms_20180101::state;
@@ -53,12 +51,12 @@ use smithy_server_runtime::MultiServiceRouter;
 // The wire harness, the store seam, the organisation fixtures and the policy
 // document builder live in one place each for this test target, so no two suites
 // can drift in how a request is signed, the store is read or a policy is scoped.
-use crate::admin_account_scopes::{create_unit, organization_status, place_account};
+use crate::admin_account_scopes::{create_unit, place_account};
 use crate::administrator_gated_operations::with_store;
 use crate::compliance_status::associate;
 use crate::management_account_only_calls::{record_member_account, with_organization};
 use crate::policy_lifecycle::{call, emulator_with_engine, ACCOUNT};
-use crate::policy_status_derivation::put_admin_scope_without_waiting;
+use crate::policy_status_derivation::{put_admin_scope_without_waiting, wait_until_in_force};
 use crate::protection_status::put_scoped_policy;
 
 // The security-service type `GetProtectionStatus` reports for, and the modelled
@@ -257,40 +255,13 @@ struct ScopeStep {
 /// has reached `ONBOARDING_COMPLETE`, the status in which the account "can
 /// perform actions on the resources defined in their AdminScope"
 /// (`AdminAccountSummary$Status`).
-/// The write is the sibling scope suite's one writer, so the two suites cannot
-/// drift in how an administrator is onboarded; the wait is this suite's, because
-/// it polls the service's own read for the condition instead of sleeping out the
-/// span the service chose.
+/// Both halves are the sibling scope suite's, so no two suites can drift in how
+/// an administrator is onboarded or in what they wait for: the wait polls the
+/// service's own read for the condition instead of sleeping out the span the
+/// service chose.
 async fn onboard_caller(router: &MultiServiceRouter, case: &str, scope: &Value) {
     put_admin_scope_without_waiting(router, case, scope).await;
     wait_until_in_force(router, case).await;
-}
-
-/// Wait for the CONDITION the step depends on — the caller's own administrative
-/// scope being in force — by asking the service's own read for it until it
-/// answers `ONBOARDING_COMPLETE`, rather than for a span of the clock.
-async fn wait_until_in_force(router: &MultiServiceRouter, case: &str) {
-    let complete = organization_status("ONBOARDING_COMPLETE");
-    // Generous: the service's own onboarding span is a fraction of this, so a
-    // loaded host cannot turn a completed onboarding into a failure.
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let (status, body) =
-            call(router, "GetAdminScope", &json!({ "AdminAccount": ACCOUNT })).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected GetAdminScope to answer 200, got {status} with {body}"
-        );
-        if body["Status"].as_str() == Some(complete) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the administrator's onboarding never reached {complete}, the last \
-             GetAdminScope reported {body}"
-        );
-        sleep(Duration::from_millis(20));
-    }
 }
 
 /// A fresh emulator holding the organisation these rows are read against: its

@@ -428,10 +428,7 @@ fn mint_rows() -> Vec<MintRow> {
 /// keeps AWS's fixed refusal.
 #[test]
 fn a_developer_authenticated_token_is_redeemed_for_a_session_of_the_pools_role() {
-    std::thread::Builder::new()
-        .name("cognito-developer-identity-vend".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("cognito-developer-identity-vend", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -580,10 +577,7 @@ fn a_developer_authenticated_token_is_redeemed_for_a_session_of_the_pools_role()
                 session_arn(role_name),
                 "the control: expected a session of {role_name}, got {arn}"
             );
-        })
-        .expect("spawn the developer-identity vend thread")
-        .join()
-        .expect("a developer-identity token must be redeemed for a session of the pool's role");
+    });
 }
 
 /// `kms:CreateKey` carrying `policy` as the key's own key policy, answering its key id.
@@ -730,10 +724,7 @@ struct ReadRow {
 
 #[test]
 fn a_developer_authenticated_sessions_read_is_decided_by_the_documents_in_force() {
-    std::thread::Builder::new()
-        .name("cognito-developer-identity-read".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("cognito-developer-identity-read", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -856,10 +847,7 @@ fn a_developer_authenticated_sessions_read_is_decided_by_the_documents_in_force(
             ] {
                 assert_read(&router, &runtime, &access_key_id, &row, &payloads);
             }
-        })
-        .expect("spawn the developer-identity read thread")
-        .join()
-        .expect("a developer-authenticated session's read must follow the documents in force");
+    });
 }
 
 /// Drive one read the vended session signs and assert the answer the row expects.

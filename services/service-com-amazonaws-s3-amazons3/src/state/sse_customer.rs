@@ -192,11 +192,14 @@ pub struct CustomerKey {
     pub key_md5: String,
 }
 
-/// Why a request's SSE-C headers cannot be used, in the order they are judged.
+/// Why a request's SSE-C headers cannot be used.
 ///
 /// Each variant is one FAULT rather than one header: what a client has to change differs
 /// between a member that is absent and one that carries a value S3 cannot use, so the two are
-/// never collapsed onto a single sentence ([`Self::message`]).
+/// never collapsed onto a single sentence ([`Self::message`]). WHICH of them a request breaking
+/// several at once is answered for is the order the two readings hold
+/// ([`presented_customer_key`] for a call presenting a key, [`requested_customer_key`] for a
+/// write supplying one).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CustomerKeyRejection {
     /// No key at all, beside members that qualify one.
@@ -386,61 +389,107 @@ impl PresentedCustomerKey {
     }
 }
 
-/// The SSE-C parameters the three members carry, `None` for a request that carries none of
-/// them, or why the ones it carries cannot be used — the FORM of those members, judged in the
-/// order S3 answers for them.
-///
-/// The KEY comes first — recorded behaviour, where a request that gets both the key and the
-/// algorithm wrong is told about the key: the member carries the secret the request is asking
-/// S3 to encrypt with, so a request supplying none usable is told so whatever else it named. A
-/// key that is ABSENT and one that is there and is not a key the algorithm takes are two faults
-/// with two fixes, and are answered apart. Then the algorithm, which says the request is an
-/// SSE-C one at all — absent, or naming an encryption S3 does not serve. And last what the
-/// request asks of S3's OWN encryption, which a request supplying its own key may not also
-/// name: judged BEFORE the digest of the key, because a request naming two encryption methods
-/// is told to drop one rather than to add the third SSE-C header to a combination that would
-/// still not be served.
-///
-/// What is left for [`PresentedCustomerKey::checked`] is the digest member, and for
-/// [`checked_against`] the comparisons against stored state.
-pub fn presented_customer_key(
-    algorithm: Option<&str>,
-    key: Option<&str>,
-    key_md5: Option<&str>,
-    managed: ManagedEncryptionAsk<'_>,
-) -> Result<Option<PresentedCustomerKey>, CustomerKeyRejection> {
+/// The three members as the request STATED them — each present only when it carries a value,
+/// since a header sent with no value states nothing
+/// ([`super::unsupported_read_encryption_header`] reads the encryption headers of a read the
+/// same way) — or `None` for a request that states none of them at all.
+fn stated_members<'a>(
+    algorithm: Option<&'a str>,
+    key: Option<&'a str>,
+    key_md5: Option<&'a str>,
+) -> Option<(Option<&'a str>, Option<&'a str>, Option<&'a str>)> {
     fn present(member: Option<&str>) -> Option<&str> {
         member.filter(|value| !value.is_empty())
     }
-    let (algorithm, key, key_md5) = (present(algorithm), present(key), present(key_md5));
-    if algorithm.is_none() && key.is_none() && key_md5.is_none() {
-        return Ok(None);
+    let stated = (present(algorithm), present(key), present(key_md5));
+    match stated {
+        (None, None, None) => None,
+        stated => Some(stated),
     }
+}
+
+/// The key those members carry, with the form of the KEY member judged: the secret the request
+/// asks S3 to encrypt with has to be there, and has to be a key the algorithm takes.
+///
+/// A key that is ABSENT and one that is there and is not a key of that length are two faults
+/// with two fixes, and are answered apart. The digest the request stated travels with the key
+/// for the integrity check that member exists for ([`PresentedCustomerKey::checked`]).
+fn presented_key(
+    key: Option<&str>,
+    key_md5: Option<&str>,
+) -> Result<PresentedCustomerKey, CustomerKeyRejection> {
     let Some(key) = key else {
         return Err(CustomerKeyRejection::MissingKey);
     };
     let Some(decoded) = decoded_key(key) else {
         return Err(CustomerKeyRejection::UnusableKey);
     };
-    match algorithm {
-        None => return Err(CustomerKeyRejection::MissingAlgorithm),
-        Some(stated) if stated != SSE_CUSTOMER_ALGORITHM => {
-            return Err(CustomerKeyRejection::UnsupportedAlgorithm(
-                stated.to_string(),
-            ))
-        }
-        Some(_) => {}
+    Ok(PresentedCustomerKey {
+        computed_md5: key_digest(&decoded),
+        stated_md5: key_md5.map(str::to_string),
+    })
+}
+
+/// The ALGORITHM those members name, or the fault of naming none: a set that states no
+/// algorithm at all says nothing about which encryption the key it carries is for, which is a
+/// fault of its own and not a value S3 could refuse.
+fn named_algorithm(algorithm: Option<&str>) -> Result<&str, CustomerKeyRejection> {
+    algorithm.ok_or(CustomerKeyRejection::MissingAlgorithm)
+}
+
+/// Whether the algorithm those members NAME is one S3 serves a customer-provided key under:
+/// anything else asks for an encryption this API has no form of, which is a class of its own
+/// ([`INVALID_ENCRYPTION_ALGORITHM_CODE`]) carrying the value the request named.
+fn served_algorithm(algorithm: &str) -> Result<(), CustomerKeyRejection> {
+    if algorithm != SSE_CUSTOMER_ALGORITHM {
+        return Err(CustomerKeyRejection::UnsupportedAlgorithm(
+            algorithm.to_string(),
+        ));
     }
+    Ok(())
+}
+
+/// Whether the request ALSO asks for S3's own encryption, which a request supplying its own key
+/// may not: the two are encryption methods where a request selects one, so the caller is told to
+/// drop one of them.
+fn no_managed_method(managed: ManagedEncryptionAsk<'_>) -> Result<(), CustomerKeyRejection> {
     if let Some(named) = managed.named_algorithm() {
         return Err(CustomerKeyRejection::CombinedWithManaged(named.to_string()));
     }
     if managed.names_a_kms_key() {
         return Err(CustomerKeyRejection::MultipleMethods);
     }
-    Ok(Some(PresentedCustomerKey {
-        computed_md5: key_digest(&decoded),
-        stated_md5: key_md5.map(str::to_string),
-    }))
+    Ok(())
+}
+
+/// The SSE-C parameters the three members carry, `None` for a request that carries none of
+/// them, or why the ones it carries cannot be used — the FORM of those members, judged in the
+/// order S3 answers a READ presenting them for.
+///
+/// The KEY comes first — recorded behaviour, where a request that gets both the key and the
+/// algorithm wrong is told about the key: the member carries the secret the request is asking
+/// S3 to encrypt with, so a request supplying none usable is told so whatever else it named.
+/// Then the algorithm, which says the request is an SSE-C one at all. And last what the
+/// request asks of S3's OWN encryption, which a request supplying its own key may not also
+/// name.
+///
+/// What is left for [`PresentedCustomerKey::checked`] is the digest member, which a read
+/// answers for only after the comparisons against the object the key was presented for
+/// ([`checked_against`] holds that order) — where a WRITE, which has no stored state to judge
+/// the members against, answers for it with the key itself ([`requested_customer_key`]).
+pub fn presented_customer_key(
+    algorithm: Option<&str>,
+    key: Option<&str>,
+    key_md5: Option<&str>,
+    managed: ManagedEncryptionAsk<'_>,
+) -> Result<Option<PresentedCustomerKey>, CustomerKeyRejection> {
+    let Some((algorithm, key, key_md5)) = stated_members(algorithm, key, key_md5) else {
+        return Ok(None);
+    };
+    let presented = presented_key(key, key_md5)?;
+    served_algorithm(named_algorithm(algorithm)?)?;
+    no_managed_method(managed)?;
+    Ok(Some(presented))
 }
 
 /// The key BYTES the member `key` carries, or `None` for text that is no key the algorithm
@@ -458,22 +507,35 @@ fn decoded_key(key: &str) -> Option<Vec<u8>> {
 }
 
 /// The customer key the three SSE-C members carry, read and checked whole: the form of each
-/// member ([`presented_customer_key`]) and the integrity check of the digest
-/// ([`PresentedCustomerKey::checked`]).
+/// member and the integrity check of the digest.
 ///
 /// What a WRITE that supplies its own key takes, since the key it names is the one the object
 /// is stored under and there is no stored state to judge it against. A call that presents a key
 /// FOR an object or an upload takes the two halves apart, around the comparison against what
-/// that object recorded ([`checked_against`]).
+/// that object recorded ([`presented_customer_key`] and [`checked_against`]).
+///
+/// The order is the one S3 answers a WRITE whose members break two of these rules at once in:
+/// the KEY first — the secret the request asks S3 to encrypt with — then the ALGORITHM it has to
+/// name for that key to be for anything, then the integrity check on the key, since the digest
+/// member is what S3 answers back and records about the object being stored, so a write that
+/// states none is told about it before anything is said about the VALUE the algorithm header
+/// carried (recorded response), then whether that value is one S3 serves, and last the
+/// S3-managed encryption such a write may not also ask for.
 pub fn requested_customer_key(
     algorithm: Option<&str>,
     key: Option<&str>,
     key_md5: Option<&str>,
     managed: ManagedEncryptionAsk<'_>,
 ) -> Result<Option<CustomerKey>, CustomerKeyRejection> {
-    presented_customer_key(algorithm, key, key_md5, managed)?
-        .map(PresentedCustomerKey::checked)
-        .transpose()
+    let Some((algorithm, key, key_md5)) = stated_members(algorithm, key, key_md5) else {
+        return Ok(None);
+    };
+    let presented = presented_key(key, key_md5)?;
+    let algorithm = named_algorithm(algorithm)?;
+    let checked = presented.checked()?;
+    served_algorithm(algorithm)?;
+    no_managed_method(managed)?;
+    Ok(Some(checked))
 }
 
 /// The base64 MD5 of the key bytes `key` — the form

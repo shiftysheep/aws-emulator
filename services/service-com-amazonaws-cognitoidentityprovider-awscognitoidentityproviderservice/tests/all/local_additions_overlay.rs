@@ -7,7 +7,8 @@
 //! EXACTLY — the same type, the same constraint traits, the same member targets, the same
 //! enum values — and differs from it only where AWS's own wire does and
 //! `smithy-model/LOCAL-ADDITIONS.md` says so: one member on the hosted UI customization, one
-//! member on the user import job, one
+//! member on the user import job, one member on the summary a listing of point-in-time
+//! recoveries answers with, one
 //! value on the app client's authentication-flow type and one value on its OAuth grant type,
 //! which the snapshot declares nowhere. Those
 //! restatements are what the
@@ -48,7 +49,8 @@ const OVERLAY: &str = include_str!(concat!(
 
 /// The shapes a local declaration adds to, each with the one member or enum value it adds:
 /// the locator a rendered hosted UI customization publishes its stored style sheet at, the
-/// group a started user import job vends its per-row results under, the
+/// group a started user import job vends its per-row results under, the end of the period a
+/// listed point-in-time recovery reverts, the
 /// machine-to-machine authentication flow `GetClientToken`'s own documentation requires, and
 /// the OAuth grant an app-client refusal enumerates beside the three the snapshot declares.
 const RESTATED_WITH_LOCAL_MEMBERS: &[(&str, &str)] = &[
@@ -59,6 +61,10 @@ const RESTATED_WITH_LOCAL_MEMBERS: &[(&str, &str)] = &[
     (
         "com.amazonaws.cognitoidentityprovider#UserImportJobType",
         "LogGroupName",
+    ),
+    (
+        "com.amazonaws.cognitoidentityprovider#RestorationDescriptionType",
+        "TriggerTimestamp",
     ),
     (
         "com.amazonaws.cognitoidentityprovider#ExplicitAuthFlowsType",

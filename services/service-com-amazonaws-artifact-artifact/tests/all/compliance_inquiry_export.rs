@@ -44,7 +44,7 @@ const ENDPOINT: &str = "artifact.eu-west-1.amazonaws.com";
 /// The path prefix the export documents are published under (`crate::state`'s
 /// `EXPORT_DOCUMENT_PATH_PREFIX`), spelled out here so a change to it has to be made
 /// deliberately in both places.
-const EXPORT_DOCUMENT_PATH_PREFIX: &str = "/v1/compliance-inquiry/download";
+const EXPORT_DOCUMENT_PATH_PREFIX: &str = "/_aws/artifact/compliance-inquiry/download";
 
 /// `InquiryStatus`'s non-terminal value: the status a created inquiry is in while its
 /// processing is still underway, which is what an export is refused against.

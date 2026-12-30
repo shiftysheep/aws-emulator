@@ -653,13 +653,22 @@ async fn export_key_refuses_a_key_that_may_not_leave_the_service() {
     let wrapping_key = create_wrapping_key(&router, "AES_256").await;
 
     // The rule is `Exportable`, not the algorithm: a key created without it cannot be
-    // exported whatever kind of key it is.
-    for key_algorithm in ["TDES_2KEY", "AES_128", "AES_256", "HMAC_SHA256"] {
+    // exported whatever kind of key it is. Each row names a usage its own algorithm
+    // family can key, since a create whose usage and algorithm disagree is refused
+    // before export is ever reached.
+    let rows: &[(&str, &str)] = &[
+        ("TR31_P0_PIN_ENCRYPTION_KEY", "TDES_2KEY"),
+        ("TR31_P0_PIN_ENCRYPTION_KEY", "AES_128"),
+        ("TR31_K1_KEY_BLOCK_PROTECTION_KEY", "AES_256"),
+        ("TR31_M7_HMAC_KEY", "HMAC_SHA256"),
+    ];
+    for (key_usage, key_algorithm) in rows {
+        let case = format!("{key_usage} with {key_algorithm}");
         let key = create_key(
             &router,
-            "TR31_P0_PIN_ENCRYPTION_KEY",
+            key_usage,
             key_algorithm,
-            json!({"Encrypt": true, "Decrypt": true}),
+            json!({"Generate": true, "Verify": true}),
             false,
         )
         .await;
@@ -671,18 +680,18 @@ async fn export_key_refuses_a_key_that_may_not_leave_the_service() {
         .await;
         assert_eq!(
             status, 400,
-            "case {key_algorithm}: expected 400, got {status} {parsed}"
+            "case {case}: expected 400, got {status} {parsed}"
         );
         assert_eq!(
             error_code(&parsed),
             "ValidationException",
-            "case {key_algorithm}: expected ValidationException, got {parsed}"
+            "case {case}: expected ValidationException, got {parsed}"
         );
         let expected = format!("Export is not enabled for the key {}.", key.key_arn);
         assert_eq!(
             parsed.get("Message").and_then(Value::as_str),
             Some(expected.as_str()),
-            "case {key_algorithm}: expected the message {expected:?}, got {parsed}"
+            "case {case}: expected the message {expected:?}, got {parsed}"
         );
     }
 }
@@ -774,9 +783,9 @@ async fn export_key_refuses_a_wrapping_key_that_cannot_wrap_a_key_for_export() {
     .await;
     let not_symmetric = create_key(
         &router,
-        WRAPPING_KEY_USAGE,
+        "TR31_M7_HMAC_KEY",
         "HMAC_SHA256",
-        json!({"Wrap": true, "Unwrap": true}),
+        json!({"Generate": true, "Verify": true}),
         false,
     )
     .await;
@@ -793,7 +802,7 @@ async fn export_key_refuses_a_wrapping_key_that_cannot_wrap_a_key_for_export() {
             cannot_wrap.key_arn.as_str(),
         ),
         (
-            "an HMAC key is not a key block protection key algorithm",
+            "an HMAC key is not a key encryption key",
             not_symmetric.key_arn.as_str(),
         ),
         ("a disabled key performs no cryptography", stopped.as_str()),

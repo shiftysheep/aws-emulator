@@ -62,10 +62,11 @@
 //!   the words are the same ([`super::validation`] states them once), and the member set they
 //!   are stated over is the one the request's own operation declares.
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use ::aws_smithy_schema::Schema;
+use ::aws_smithy_schema_server::constraints::Violation;
 use ::service_common::front_door::worded_rejection;
 use ::service_common::unapplied_patterns::{
     stated_together_keeping_clause_order, unapplied_violations_over_whole_values,
@@ -73,8 +74,12 @@ use ::service_common::unapplied_patterns::{
 use ::service_common::validation::refusing_violations;
 use ::smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
-    Service,
+    ServerHttpProtocol, Service,
 };
+
+/// How one operation's request is read for a violation set: a collecting walk of
+/// `::service_common`, already instantiated for that operation's input shape.
+type CollectingViolations = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
 
 /// One modelled operation of this service, served so that every constraint its request breaks
 /// is stated — the ones the boundary validator applies and the ones it declares and applies
@@ -83,26 +88,49 @@ use ::smithy_server_runtime::{
 /// It makes no routing decision and holds no state of its own: `served` is the operation the
 /// generated routing table names for this key, built from the SAME shared engine, and a
 /// request this wrapper has nothing to say about is handed to it untouched.
-struct ApplyingEveryModelledPattern<Op> {
+///
+/// What the check needs of the operation it stands in front of is its input schema and the two
+/// walks over its request — nothing that varies at the TYPE level once those are in hand — so
+/// they are held as values rather than as a type parameter: the decision below is then ONE
+/// compiled body serving every operation of this service, instead of one per operation in a
+/// binary that links every service of this workspace.
+struct ApplyingEveryModelledPattern {
     /// The operation as this service otherwise serves it.
     served: Box<dyn ErasedOperation>,
-    /// The operation this wrapper stands in front of, carried as a TYPE alone: the check needs
-    /// its input shape to read the request into and its input schema to read the declared
-    /// expressions off, and nothing else.
-    operation: PhantomData<fn() -> Op>,
+    /// Its input schema: what the request is read against, and what the clause order and the
+    /// nested member set of the refusal are read off.
+    input_schema: &'static Schema,
+    /// The expressions the boundary declares and applies differently from this service, for
+    /// this operation.
+    unapplied: CollectingViolations,
+    /// The constraints the boundary DOES apply, from the same shared collecting walk the
+    /// framework's own refusal travels through.
+    walked: CollectingViolations,
 }
 
-impl<Op> ApplyingEveryModelledPattern<Op> {
-    /// Serve `served` behind this check.
-    fn new(served: Box<dyn ErasedOperation>) -> Self {
+impl ApplyingEveryModelledPattern {
+    /// Serve `served` — the operation `Op` — behind this check.
+    fn new<Op: Operation>(served: Box<dyn ErasedOperation>) -> Self {
         Self {
             served,
-            operation: PhantomData,
+            input_schema: Op::INPUT_SCHEMA,
+            unapplied: unapplied_over_whole_values::<Op>,
+            walked: refusing_violations::<Op>,
         }
     }
 }
 
-impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
+/// The expressions the boundary declares and applies differently from this service, over the
+/// WHOLE value of each member of `Op`'s input — as a function of the request alone, so the
+/// decision below is compiled once rather than once per operation.
+fn unapplied_over_whole_values<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    unapplied_violations_over_whole_values::<Op>(protocol, req, |_| false)
+}
+
+impl ApplyingEveryModelledPattern {
     /// How this service refuses `req` when one of its values does not account for its member's
     /// modelled expression end to end, or one of its values breaks a constraint the boundary
     /// does apply — and `None` when every value satisfies every one of them, which leaves the
@@ -118,29 +146,32 @@ impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
             .override_protocol()
             .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
         // The expressions the boundary declares and applies differently from this service.
-        let unapplied = unapplied_violations_over_whole_values::<Op>(protocol, req, |_| false);
+        let unapplied = (self.unapplied)(protocol, req);
         // The constraints the boundary DOES apply, from the same shared collecting walk the
         // framework's own refusal travels through, so a request breaking both classes is one
         // counted refusal stating a clause for each — and so that EVERY constraint refusal of
         // this service is worded here, where the operation that was called is known, rather
         // than at the service-level seam, which is handed the violations alone.
-        let walked = refusing_violations::<Op>(protocol, req);
+        let walked = (self.walked)(protocol, req);
         if unapplied.is_empty() && walked.is_empty() {
             return None;
         }
-        let violations = stated_together_keeping_clause_order(Op::INPUT_SCHEMA, walked, unapplied);
+        let violations =
+            stated_together_keeping_clause_order(self.input_schema, walked, unapplied);
         // The service's own words, chosen in the one place that words a refusal taken before
         // any handler ran, over the input schema of the operation that was CALLED: the set a
         // clause nests for a collection member is that member's own, and this is the one
         // layer that knows which operation's member it is. It answers `None` only for an
         // empty violation set, which the guard above has already left to the operation.
-        let refused =
-            super::validation::refused_over(Op::INPUT_SCHEMA, &Refusal::Invalid(violations.clone()))?;
+        let refused = super::validation::refused_over(
+            self.input_schema,
+            &Refusal::Invalid(violations.clone()),
+        )?;
         Some(worded_rejection(svc, req, violations, refused))
     }
 }
 
-impl<Op: Operation> ErasedOperation for ApplyingEveryModelledPattern<Op> {
+impl ErasedOperation for ApplyingEveryModelledPattern {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -152,7 +183,7 @@ impl<Op: Operation> ErasedOperation for ApplyingEveryModelledPattern<Op> {
             // is the one its body states with each element of such a member once — by the
             // check below and by the operation behind it, which is the same request either
             // way ([`super::unique_item_sets`]).
-            let collapsed = super::unique_item_sets::with_sets_collapsed(req, Op::INPUT_SCHEMA);
+            let collapsed = super::unique_item_sets::with_sets_collapsed(req, self.input_schema);
             let req = collapsed.as_ref().unwrap_or(req);
             // The whole refusal is decided — and the borrow of the definition it is rendered
             // through taken and dropped — BEFORE the await below: `&dyn
@@ -179,9 +210,7 @@ fn serve<Op: Operation + ErasedOperation + 'static>(
 ) {
     table.add_operation(
         Op::NAME,
-        Box::new(ApplyingEveryModelledPattern::<Op>::new(Box::new(
-            operation,
-        ))),
+        Box::new(ApplyingEveryModelledPattern::new::<Op>(Box::new(operation))),
     );
 }
 

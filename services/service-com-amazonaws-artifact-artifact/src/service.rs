@@ -1257,24 +1257,29 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         {
             return true;
         }
-        // A REPORT or TERM document fetch carries no credential and no `X-Amz-Target`,
-        // and when a client addresses the emulator directly rather than by endpoint host
-        // its host names no service either, so the path this service publishes those
-        // documents at is the only thing left to identify it. The paths claimed here are
-        // the ones `crate::state::DOCUMENT_PATH_PREFIX` owns, which no modelled operation
-        // of any service is bound to, so claiming a read of one cannot take a request
-        // another service would have served. Every method is claimed, not only the two
-        // that are served: a `POST` to a path this service publishes is this service's to
-        // refuse as a method, exactly as the inquiry-export plane refuses it.
-        if parse_document_path(parts.uri.path()).is_some() {
+        // A REPORT or TERM document fetch carries no credential in a header and no
+        // `X-Amz-Target`: what it carries is the query-string credential of a presigned
+        // OBJECT address, whose scope names the object store
+        // (`crate::state::DOCUMENT_SIGNING_NAME`) rather than this service, so the path this
+        // service publishes those documents at is the only thing that identifies it. The
+        // paths claimed here are the ones `crate::state::DOCUMENT_PATH_PREFIX` owns, under
+        // the namespace this emulator reserves for its own data planes, which no modelled
+        // operation of any service is bound to and no bucket of the object store is addressed
+        // under — so claiming a read of one cannot take a request another service would have
+        // served. Every method is claimed, not only the two that are served: a `POST` to a
+        // path this service publishes is this service's to refuse as a method, exactly as the
+        // inquiry-export plane refuses it. And so is a path under that prefix naming no
+        // document, which this plane answers for rather than leaving to be read as an
+        // operation this emulator does not serve.
+        if crate::state::addresses_report_document_plane(parts.uri.path()) {
             return true;
         }
         // And the same claim for the compliance-inquiry EXPORT documents, whose paths
         // `crate::state::EXPORT_DOCUMENT_PATH_PREFIX` owns: a fetch of a presigned URL
-        // this service handed out carries no credential and no host naming a service
-        // either, so without this the router answers `UnknownService` for a URL this
-        // service announced. See the module docs.
-        crate::state::parse_export_document_path(parts.uri.path()).is_some()
+        // this service handed out carries no credential naming this service and no host
+        // naming a service either, so without this the router answers `UnknownService` for a
+        // URL this service announced. See the module docs.
+        crate::state::addresses_export_document_plane(parts.uri.path())
     }
 
     fn override_operation(&self, req: &RtRequest) -> Option<&dyn ErasedOperation> {
@@ -1288,7 +1293,7 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // it (see the module docs). The plane itself decides the method: a read is served
         // and anything else is refused as a method, rather than falling through to the
         // router's answer for an unrouted request.
-        if parse_document_path(&split_uri(req.uri()).0).is_some() {
+        if crate::state::addresses_report_document_plane(&split_uri(req.uri()).0) {
             return Some(&self.documents as &dyn ErasedOperation);
         }
 
@@ -1353,8 +1358,11 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // A request to a DOCUMENT URL this service handed out is exactly that case by
         // construction — the path is not in the model — so this is where an export's
         // presigned URL is served. Anything else keeps the framework's default.
-        let target = crate::state::parse_export_document_path(&split_uri(req.uri()).0)?;
-        Some(self.serve_export_document(req, target))
+        let path = split_uri(req.uri()).0;
+        if !crate::state::addresses_export_document_plane(&path) {
+            return None;
+        }
+        Some(self.serve_export_document(req, crate::state::parse_export_document_path(&path)))
     }
 
     fn override_framework_error(
@@ -1390,12 +1398,15 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Serve one request to a published export-document URL, through the one walk both
     /// document planes of this service answer under ([`serve_document`]).
+    ///
+    /// `target` is `None` for a path under this plane's prefix that names no export document,
+    /// which the walk answers for as the object store answers an address naming no object.
     fn serve_export_document(
         &self,
         req: &RtRequest,
-        target: crate::state::ExportDocumentTarget,
+        target: Option<crate::state::ExportDocumentTarget>,
     ) -> RtResponse {
-        serve_document(&*self.engine, req, &InquiryExportPlane, Some(target))
+        serve_document(&*self.engine, req, &InquiryExportPlane, target)
     }
 }
 

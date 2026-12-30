@@ -44,6 +44,27 @@
 
 use super::{member_path, PropertyFailure, StoredResource};
 
+/// The `enum` the registry schema of `AWS::EKS::Capability` states for what becomes of the
+/// resources a capability manages when the capability is deleted.
+///
+/// The one value Amazon EKS publishes: "the delete propagation policy for the capability.
+/// Currently, the only supported value is `RETAIN`, which keeps all resources managed by the
+/// capability when the capability is deleted"
+/// (`Capability$deletePropagationPolicy`), which is that model's own
+/// `CapabilityDeletePropagationPolicy`
+/// (`smithy_query(query="shape", shape="CapabilityDeletePropagationPolicy")` of the `eks`
+/// model).
+pub const EKS_CAPABILITY_DELETE_PROPAGATION_POLICY_VALUES: &[&str] = &["RETAIN"];
+
+/// The `enum` that schema states for WHICH capability a declaration asks for, in the order
+/// that enum declares them.
+///
+/// Amazon EKS's own `CapabilityType` (`smithy_query(query="shape", shape="CapabilityType")`):
+/// "valid types are Argo CD for declarative GitOps deployment, Amazon Web Services
+/// Controllers for Kubernetes (ACK) for resource management, and Kube Resource Orchestrator
+/// (KRO) for Kubernetes custom resource orchestration" (`CreateCapability`).
+pub const EKS_CAPABILITY_TYPE_VALUES: &[&str] = &["ACK", "KRO", "ARGOCD"];
+
 /// One property whose admitted values its type's registry schema states as an `enum`.
 #[derive(Debug, Clone, Copy)]
 pub struct EnumProperty {
@@ -427,7 +448,8 @@ pub const MEDIALIVE_CLUSTER_TYPE_VALUES: &[&str] = &["ON_PREMISES"];
 /// default encryption algorithm and the encryption types that default blocks, the protocol each
 /// website redirect is served over, and the state of each S3 Metadata table — each of them a
 /// member nested inside a structured property, several of them inside a LIST and so judged
-/// element by element.
+/// element by element. The last row is the recursive-loop detection an `AWS::Lambda::Function`
+/// is configured with ([`LAMBDA_RECURSIVE_LOOP_VALUES`]), a property of the resource itself.
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     // The Transfer Acceleration state an `AWS::S3::Bucket` is put in, which its schema states
     // as an `enum` on the one member its `AccelerateConfiguration` publishes
@@ -457,6 +479,21 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     // The resiliency model an `AWS::DirectConnect::ResiliencyGroup` is created to meet: a
     // value outside that enum is one no handler of the type could be given, so the schema
     // validation refuses it — and the RESOURCE fails on it rather than the template.
+    // The two members of an `AWS::EKS::Capability` whose value set its schema states as an
+    // `enum`: WHICH capability the declaration asks for and what becomes of the resources it
+    // manages when it is deleted. A value outside either set is one no handler of the type
+    // could be given, so the schema validation refuses the operation before the capability is
+    // created anywhere.
+    EnumProperty {
+        resource_type: crate::state::provisioner::eks_capabilities::EKS_CAPABILITY,
+        property: &["DeletePropagationPolicy"],
+        values: EKS_CAPABILITY_DELETE_PROPAGATION_POLICY_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::provisioner::eks_capabilities::EKS_CAPABILITY,
+        property: &["Type"],
+        values: EKS_CAPABILITY_TYPE_VALUES,
+    },
     EnumProperty {
         resource_type: crate::state::template::DIRECT_CONNECT_RESILIENCY_GROUP,
         property: &["IntendedResiliencyModel"],
@@ -1042,7 +1079,30 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         ],
         values: S3_METADATA_TABLE_STATE_VALUES,
     },
+    // The recursive-loop detection an `AWS::Lambda::Function` is configured with, a property of
+    // the resource itself whose schema states the set AWS Lambda's own enum does
+    // ([`LAMBDA_RECURSIVE_LOOP_VALUES`]): a value outside it names no configuration any handler
+    // of the type could be given, so the schema validation refuses the operation before the
+    // function is created.
+    EnumProperty {
+        resource_type: "AWS::Lambda::Function",
+        property: &["RecursiveLoop"],
+        values: LAMBDA_RECURSIVE_LOOP_VALUES,
+    },
 ];
+
+/// The `enum` the registry schema of `AWS::Lambda::Function` states for the recursive-loop
+/// detection a function is configured with, in the order that schema states them.
+///
+/// These are the values of AWS Lambda's own `RecursiveLoop`
+/// (`smithy_query(query="shape", shape="RecursiveLoop",
+/// model_path="services/service-com-amazonaws-lambda-awsgirapiservice/smithy-model/\
+/// com-amazonaws-lambda-awsgirapiservice.json")`), the enum
+/// `PutFunctionRecursionConfig$RecursiveLoop` targets — "set your function's recursive loop
+/// detection configuration" — so a value outside it is one that service would refuse and the
+/// validation refuses it first. The set is case-SENSITIVE, so a declaration spelling one of them
+/// in another casing names no value of it.
+pub const LAMBDA_RECURSIVE_LOOP_VALUES: &[&str] = &["Allow", "Terminate"];
 
 /// The member an `AWS::S3::Bucket` declares its canned ACL under, and the `enum` that type's
 /// registry schema states for it, in the order that schema states them.

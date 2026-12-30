@@ -10,8 +10,10 @@
 //! narrowed by `ResourceShareType` to the share asked for and by `AttributesToGet` to the
 //! members named. RECORDED, per operation: the two identity members the Data Catalog writes
 //! onto a database beyond the members the model declares (`CatalogIdentifier`, `DatabaseId`)
-//! travel with the database, so a listing's elements carry them exactly as the single read
-//! does.
+//! travel with the database, so an UNPROJECTED listing's elements carry them exactly as the
+//! single read does, while an element a PROJECTION answered carries the attributes named, the
+//! catalog the database belongs to and an empty `CreateTableDefaultPermissions`, and nothing
+//! else the catalog holds.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -180,14 +182,18 @@ fn projection_rows() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// A listed element carries the same identity members the SINGLE read answers with: the
-/// attribution the Data Catalog wrote onto the database travels with the database.
+/// An UNPROJECTED listed element carries the same identity members the SINGLE read answers
+/// with: the attribution the Data Catalog wrote onto the database travels with the database.
+/// A PROJECTED element answers only what the projection asked for, so it carries neither.
 ///
 /// RULE (recorded, per operation): `GetDatabase` answers with the id the catalog assigned the
 /// database and the catalog it attributes it to beside the modelled definition
 /// (`CatalogIdentifier`, `DatabaseId`, neither declared by `smithy_query shape=Database`), and
-/// so does every element of a LISTING — so a client that read a database out of a page has the
-/// same keys to correlate it by as one that read the database itself.
+/// so does every element of a listing that named no `AttributesToGet` — so a client that read
+/// a database out of a page has the same keys to correlate it by as one that read the database
+/// itself. An element a projection answered is not that database with members hidden: it
+/// carries the attributes named, the catalog it belongs to and an empty
+/// `CreateTableDefaultPermissions`, and nothing else the catalog holds.
 ///
 /// The rows differ along what a database was created with and how the page was asked for, so
 /// the rule holds for the operation and not for one database or one page.
@@ -205,25 +211,42 @@ async fn a_listed_element_carries_the_same_identity_as_the_single_read() {
         given_database(&router, &input).await;
     }
 
-    // (case, the listing request)
-    let requests: Vec<(&str, Value)> = vec![
-        ("the whole catalog", json!({})),
-        ("one element per page", json!({ "MaxResults": 1 })),
-        ("a projection naming NAME", json!({ "AttributesToGet": ["NAME"] })),
+    // (case, the listing request, whether the request PROJECTS its elements)
+    let requests: Vec<(&str, Value, bool)> = vec![
+        ("the whole catalog", json!({}), false),
+        ("one element per page", json!({ "MaxResults": 1 }), false),
+        (
+            "a projection naming NAME",
+            json!({ "AttributesToGet": ["NAME"] }),
+            true,
+        ),
         (
             "a projection naming NAME and TARGET_DATABASE",
             json!({ "AttributesToGet": ["NAME", "TARGET_DATABASE"] }),
+            true,
         ),
-        ("the federated share only", json!({ "ResourceShareType": "ALL" })),
+        (
+            "the federated share only",
+            json!({ "ResourceShareType": "ALL" }),
+            false,
+        ),
     ];
 
-    for (case, request) in &requests {
+    for (case, request, projected) in &requests {
         for element in walk_listing(&router, case, request).await {
             let name = element["Name"].as_str().unwrap_or_default().to_string();
-            // The SINGLE read of that same database answers with both, and so does the element
-            // the listing served, with the same values.
+            // The SINGLE read of that same database answers with both, and so does an
+            // unprojected element, with the same values.
             let read = ok(&router, "GetDatabase", &json!({ "Name": &name })).await;
             for identity in LISTING_IDENTITY {
+                if *projected {
+                    assert!(
+                        element.get(*identity).is_none_or(Value::is_null),
+                        "case {case:?}: a projected element must not carry {identity}, got \
+                         {element:?}"
+                    );
+                    continue;
+                }
                 assert_eq!(
                     element.get(*identity),
                     read["Database"].get(*identity),
@@ -375,16 +398,17 @@ async fn attributes_to_get_narrows_each_element_to_the_members_it_names() {
     )
     .await;
 
-    // The members the catalog itself writes onto every database it returns from a LISTING: a
-    // projection narrows the DEFINITION the client submitted, so the catalog that owns the
-    // database travels with every element whatever `AttributesToGet` names. Source:
-    // `smithy_query shape=Database` — `CatalogId` ("the ID of the Data Catalog in which the
-    // database resides") — beside the two identity members every answer carries
-    // ([`LISTING_IDENTITY`]).
-    const CATALOG_WRITTEN: &[&str] = &["CatalogId", "CatalogIdentifier", "DatabaseId"];
+    // The members the catalog itself answers a PROJECTED element with, beside the attributes
+    // the request named: the catalog the database belongs to and an EMPTY
+    // `CreateTableDefaultPermissions`. Source: `smithy_query shape=Database` — `CatalogId`
+    // ("the ID of the Data Catalog in which the database resides") and
+    // `CreateTableDefaultPermissions` (a `PrincipalPermissionsList`) — and RECORDED behaviour
+    // for the projected listing, which answers that grant list empty and leaves out the two
+    // identity members a single read carries ([`LISTING_IDENTITY`]).
+    const PROJECTION_ANSWERS: &[&str] = &["CatalogId", "CreateTableDefaultPermissions"];
 
     // (case, AttributesToGet, the attributes a linked element carries, the attributes a
-    // plain element carries — each beside `CATALOG_WRITTEN`). Source:
+    // plain element carries — each beside `PROJECTION_ANSWERS`). Source:
     // `DatabaseAttributes`, whose values are exactly `NAME` and `TARGET_DATABASE`; the
     // request "must include the NAME".
     let rows: Vec<(&str, Value, Vec<&str>, Vec<&str>)> = vec![
@@ -433,7 +457,7 @@ async fn attributes_to_get_narrows_each_element_to_the_members_it_names() {
                 let mut names: Vec<String> = expected
                     .iter()
                     .copied()
-                    .chain(CATALOG_WRITTEN.iter().copied())
+                    .chain(PROJECTION_ANSWERS.iter().copied())
                     .map(|name| name.to_string())
                     .collect();
                 names.sort();

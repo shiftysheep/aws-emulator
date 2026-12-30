@@ -201,12 +201,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `ServiceCode`, `RegionCode` and `EffectiveDate` SELECT which stored price-list
-        // records the listing reports; none of them names a resource this operation
-        // resolves. So a service code the catalog publishes no price lists for selects no
-        // record and the answer is a successful empty `PriceLists` list, the same as a
-        // Region or an instant no record covers. The not-found errors this operation
-        // models stay reserved for a request that names one resource to resolve.
+        // `ServiceCode` NAMES the service whose price lists are listed — the model points a
+        // caller at `DescribeServices` "for a full list of service codes" — so it is an
+        // identifier this operation RESOLVES against the services the API publishes, and one
+        // that resolves to no service is the `ResourceNotFoundException` the operation
+        // models, with the API's fixed sentence. Resolved BEFORE the selection runs, so a
+        // misspelled code is never reported as a service that simply publishes nothing.
+        //
+        // `RegionCode` and `EffectiveDate` stay pure SELECTORS over the records of the
+        // service that did resolve: neither names a resource, so a Region or an instant no
+        // record covers is a successful empty `PriceLists` page.
+        if state.catalog(&input.service_code).is_none() {
+            return Err(ListPriceListsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::SERVICE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A price list is in effect at the requested instant when it took effect on or
         // before it, and a Region's price list is reported at the ONE version in effect
         // there — the newest the instant reaches. A RegionCode, when given, narrows the

@@ -583,8 +583,9 @@ fn control_cases(environment: &str) -> Vec<ControlCase> {
                 control_id: "PAY-1.1".to_string(),
                 ..leaf_control(environment, GROUP_ID, "PAY-1.1")
             },
-            // Nothing has decided how the control is evaluated, so the member stays absent.
-            workflow_type: None,
+            // A control classified by no intent has no resource configuration to scan, so it is
+            // evaluated from the evidence documents a caller provides.
+            workflow_type: Some(state::WORKFLOW_TYPE_FROM_DOCUMENTS),
         },
         ControlCase {
             case: "control intents without a workflow type",
@@ -634,7 +635,7 @@ fn control_cases(environment: &str) -> Vec<ControlCase> {
                 ),
                 ..leaf_control(environment, GROUP_ID, &"C".repeat(256))
             },
-            workflow_type: None,
+            workflow_type: Some(state::WORKFLOW_TYPE_FROM_DOCUMENTS),
         },
     ]
 }

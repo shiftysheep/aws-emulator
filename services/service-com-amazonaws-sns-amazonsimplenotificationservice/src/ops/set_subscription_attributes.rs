@@ -307,11 +307,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SetSubscriptionAt
 
         // An attribute SNS documents for certain delivery protocols alone is refused on
         // a subscription of any other: this one's protocol is what decides it. The
-        // refusal states SNS's own sentence whole, so it is not framed here.
-        if let Some(value) = requested.as_deref() {
+        // refusal states SNS's own sentence whole, so it is not framed here. A request that
+        // CLEARS the attribute carries no setting to be out of scope, so it is not judged.
+        if requested.is_some() {
             if let Some(message) = state::subscription_attribute_protocol_refusal(
                 &input.attribute_name,
-                value,
                 &subscription.protocol,
                 state::AttributeMember::Named,
             ) {

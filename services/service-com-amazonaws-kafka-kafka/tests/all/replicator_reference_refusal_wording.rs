@@ -61,9 +61,10 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
 }
 
 /// The whole message every one of these refusals carries: the service's fixed not-found
-/// sentence, whole, with the member at fault travelling in `invalidParameter` alone.
+/// sentence, behind the `Invalid parameter <member>: ` framing the replication plane names a
+/// parameter at fault with, the same member travelling in `invalidParameter` beside it.
 fn expected_message() -> String {
-    RESOURCE_NOT_FOUND.to_string()
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
 }
 
 /// Assert `reply` is the 404 the rule calls for: that one message, the member at fault
@@ -90,11 +91,10 @@ fn assert_not_found(reply: &Reply, case: &str, reference: &str) {
         "case {case}: expected the refusal to name {REPLICATOR_ARN_MEMBER} at fault, got {}",
         reply.body
     );
-    for leaked in [reference, REGION, ACCOUNT, REPLICATOR_ARN_MEMBER] {
+    for leaked in [reference, REGION, ACCOUNT] {
         assert!(
             !reply.error_message().contains(leaked),
-            "case {case}: the message must carry neither a part of the request nor the member \
-             name ({leaked:?}), got {:?}",
+            "case {case}: the message must carry no part of the request ({leaked:?}), got {:?}",
             reply.error_message()
         );
     }

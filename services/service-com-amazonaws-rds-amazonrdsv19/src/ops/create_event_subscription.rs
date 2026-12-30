@@ -274,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .map_err(CreateEventSubscriptionError::invalid_parameter_value)?;
         }
-        crate::state::check_tags(&tags)
+        crate::state::check_created_tags(&tags, crate::state::tag_key_origin(ctx))
             .map_err(CreateEventSubscriptionError::invalid_parameter_value)?;
         // `EventCategories` is "a list of event categories for a particular source type
         // (SourceType) that you want to subscribe to", and `SourceIds`'s own constraints

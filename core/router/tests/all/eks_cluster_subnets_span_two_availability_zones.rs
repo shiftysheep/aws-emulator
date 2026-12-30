@@ -189,10 +189,7 @@ fn given_subnets(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime)
 
 #[test]
 fn a_cluster_is_refused_unless_its_subnets_span_two_availability_zones() {
-    std::thread::Builder::new()
-        .name("eks-cluster-subnet-zones".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-cluster-subnet-zones", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -389,8 +386,5 @@ fn a_cluster_is_refused_unless_its_subnets_span_two_availability_zones() {
                 "case {case:?}: the update must be applied, got {}",
                 applied.text
             );
-        })
-        .expect("spawn the eks cluster-subnet-zones thread")
-        .join()
-        .expect("the eks cluster-subnet-zones thread");
+    });
 }

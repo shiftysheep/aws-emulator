@@ -141,12 +141,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-lakeformation-awslakefo
 // declares it) but this operation's own error list omits it, and it is the only honest
 // answer for "this service is mounted on an engine that holds no state" — a 400 would
 // blame the caller's request and a 501 would claim the operation is unwritten.
+//
+// `AccessDeniedException` is widened in for the same reason: this SERVICE models it ("Access
+// to a resource was denied", HTTP 403, and the LF-Tag operations beside it declare it) and it
+// is the class this service answers a resource it will not say apart from one the caller may
+// not grant on — the LF-Tag expression of an LF-Tag policy the Data Catalog does not hold
+// (`crate::state::ungrantable_lf_tag_expression`). `BatchGrantPermissions` reports the same
+// refusal of one entry under that class's name, so the two paths cannot name it differently.
 #[smithy_macros::operation_error(
     "com.amazonaws.lakeformation#GrantPermissions",
-    extra_errors = ["InternalServiceException"]
+    extra_errors = ["InternalServiceException", "AccessDeniedException"]
 )]
 #[derive(Debug)]
 pub enum GrantPermissionsErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     ConcurrentModificationException(ConcurrentModificationException),
     EntityNotFoundException(EntityNotFoundException),
     InternalServiceException(InternalServiceException),
@@ -212,7 +220,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        /// The modelled refusal for a request this handler will not record.
+        /// The modelled refusal for a request this handler will not record: the error class
+        /// the refusal itself carries ([`crate::state::GrantRefusal`]) — a resource that is not
+        /// there or not the caller's to grant on is denied, everything else is invalid input.
+        fn refused(refusal: crate::state::GrantRefusal) -> GrantPermissionsError {
+            match refusal.class() {
+                crate::state::GrantRefusalClass::AccessDenied => {
+                    GrantPermissionsErrorModeled::AccessDeniedException(AccessDeniedException {
+                        message: Some(refusal.into_message()),
+                    })
+                    .into()
+                }
+                crate::state::GrantRefusalClass::InvalidInput => invalid(refusal.into_message()),
+            }
+        }
+
+        /// The modelled refusal for a request this handler will not record for what it SAYS.
         fn invalid(message: String) -> GrantPermissionsError {
             GrantPermissionsErrorModeled::InvalidInputException(InvalidInputException {
                 message: Some(message),
@@ -268,7 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &request,
             Some(&input.resource),
         )
-        .map_err(invalid)?;
+        .map_err(refused)?;
 
         // One grant can write a record at more than one scope, so the audit line counts
         // what each scope did rather than collapsing a mixed grant into one word. Every
@@ -282,7 +305,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &records,
             &provenance,
         )
-        .map_err(invalid)?;
+        .map_err(refused)?;
 
         // The audit record for a state change: who, what, where, and what each scope did.
         // No secret and no credential material — the access key id identifies the caller

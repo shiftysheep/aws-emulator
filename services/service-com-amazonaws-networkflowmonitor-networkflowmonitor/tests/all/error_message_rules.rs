@@ -726,7 +726,10 @@ async fn every_client_error_refusal_closes_as_its_condition_is_decided() {
         (
             "ListTagsForResource on an ARN the store holds nothing under",
             emulator.list_tags(&untagged_arn).await,
-            format!("Resource [{untagged_arn}] doesn't exist"),
+            // The ARN-addressed tagging surface words this condition with one fixed
+            // sentence naming nothing of the request (`state::TAGGED_RESOURCE_ABSENT`),
+            // unlike the rows above, which name the resource they were asked for.
+            "Resource was not found".to_string(),
             Closes::Sentence,
         ),
         (

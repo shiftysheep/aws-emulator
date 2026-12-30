@@ -184,6 +184,10 @@ pub mod instance_metadata;
 /// Extension serves inside itself, at the loopback port that extension publishes.
 pub mod parameters_secrets_extension;
 
+/// The LOCAL HTTP INTERFACE an environment that mounts the AWS Cloud Extensions runtime
+/// publishes inside itself, one base path per extension that runtime serves.
+pub mod cloud_extensions_runtime;
+
 /// The TLS layer of the standard library a running Python handler imports, supplied beside
 /// the socket interface it is built on.
 pub mod guest_tls;

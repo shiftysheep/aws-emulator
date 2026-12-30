@@ -174,11 +174,13 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
             event_expiry_duration,
             created_at: now,
             updated_at: now,
-            // A new memory is created, not active: the transition is the clock's, exactly
-            // as it is for a memory `CreateMemory` minted.
+            // A new memory is created, not active, exactly as it is for a memory
+            // `CreateMemory` minted — and its provisioning is complete when the call that
+            // minted it answers, so the clock owes the stored record no later transition
+            // (`crate::ops::create_memory`).
             transient_status: MEMORY_STATUS_CREATING.to_string(),
             settled_status: MEMORY_STATUS_ACTIVE.to_string(),
-            settles_at: now + MEMORY_SETTLE_DELAY,
+            settles_at: now,
             creating_strategy_ids: minted_ids,
             deleting_strategy_ids: BTreeMap::new(),
             strategies,

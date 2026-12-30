@@ -506,9 +506,12 @@ async fn an_update_commits_a_new_version_over_its_parent() {
             latest["createdAt"], before["createdAt"]
         );
 
-        // A commit on a NEW branch leaves the branch it forked from where it was.
+        // A commit on a NEW branch leaves the branch it forked from where it was, which is
+        // read by naming that branch: a read naming NO branch resolves the bundle's own
+        // newest version, which is the commit this row just made.
         if expected_branch != DEFAULT_BRANCH {
-            let (status, mainline) = get_bundle(&router, &bundle_id, None).await;
+            let (status, mainline) =
+                get_bundle(&router, &bundle_id, Some(DEFAULT_BRANCH)).await;
             assert_eq!(
                 status, 200,
                 "case {case:?}: the forked-from branch is still readable, got {status} \
@@ -519,6 +522,13 @@ async fn an_update_commits_a_new_version_over_its_parent() {
                 initial_version,
                 "case {case:?}: a commit on another branch does not move this one, got {}",
                 text(&mainline, "versionId")
+            );
+            let (status, newest) = get_bundle(&router, &bundle_id, None).await;
+            assert_eq!(
+                (status, text(&newest, "versionId")),
+                (200, version_id.clone()),
+                "case {case:?}: a read naming no branch reports the newest version of the \
+                 bundle, got {status} ({newest})"
             );
         }
     }
@@ -796,10 +806,12 @@ async fn a_replayed_client_token_commits_one_version() {
     assert_eq!(status, 200, "the first update succeeds, got {status} ({first})");
     let committed = text(&first, "versionId");
 
-    // (case, the replayed body)
-    let replays: [(&str, Value); 2] = [
-        ("the same request again", body.clone()),
+    // (case, the body sent again, the status it is answered with)
+    let replays: [(&str, Value, u16); 2] = [
+        ("the same request again", body.clone(), 200),
         (
+            // One token stands for ONE request: presented with other members it asks for a
+            // commit this service never made under it, which is refused.
             "the same token with other members changed",
             json!({
                 "parentVersionIds": [first_version.clone()],
@@ -808,27 +820,30 @@ async fn a_replayed_client_token_commits_one_version() {
                 "components": initial_components(),
                 "clientToken": token.clone(),
             }),
+            409,
         ),
     ];
 
-    for (case, replayed) in replays {
+    for (case, replayed, expected) in replays {
         let (status, answered) = update_bundle(&router, &bundle_id, &replayed).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: a replayed token is not an error, got {status} ({answered})"
+            status, expected,
+            "case {case:?}: expected HTTP {expected}, got {status} ({answered})"
         );
-        assert_eq!(
-            text(&answered, "versionId"),
-            committed,
-            "case {case:?}: a replayed token answers with the first version, got {}",
-            text(&answered, "versionId")
-        );
-        assert_eq!(
-            answered["updatedAt"], first["updatedAt"],
-            "case {case:?}: a replayed token reports the first commit's instant, got {} \
-             against {}",
-            answered["updatedAt"], first["updatedAt"]
-        );
+        if expected == 200 {
+            assert_eq!(
+                text(&answered, "versionId"),
+                committed,
+                "case {case:?}: a replayed token answers with the first version, got {}",
+                text(&answered, "versionId")
+            );
+            assert_eq!(
+                answered["updatedAt"], first["updatedAt"],
+                "case {case:?}: a replayed token reports the first commit's instant, got {} \
+                 against {}",
+                answered["updatedAt"], first["updatedAt"]
+            );
+        }
 
         let (status, version) = get_version(&router, &bundle_id, &committed).await;
         assert_eq!(

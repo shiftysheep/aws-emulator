@@ -169,8 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let now = ::std::time::Instant::now();
 
-        let mut guard = state.lock();
-        guard.materialise_due_transitions(now);
+        let mut guard = crate::state::settled_store(&state, now);
         // Dereferenced once so the connection is looked up ONCE, mutably, and mutated
         // in place below. That keeps a single not-found path.
         let store = &mut *guard;

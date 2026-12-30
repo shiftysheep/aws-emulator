@@ -391,7 +391,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved or stored: these members publish no bound of their own and all of them
         // enter the store, so the caps are this emulator's.
         let tags = input.tags.unwrap_or_default();
-        crate::state::check_tags(&tags).map_err(CreateDBClusterError::invalid_parameter_value)?;
+        crate::state::check_created_tags(&tags, crate::state::tag_key_origin(ctx))
+            .map_err(CreateDBClusterError::invalid_parameter_value)?;
         let vpc_security_group_ids = input.vpc_security_group_ids.unwrap_or_default();
         crate::state::check_security_group_memberships(
             "VpcSecurityGroupIds",

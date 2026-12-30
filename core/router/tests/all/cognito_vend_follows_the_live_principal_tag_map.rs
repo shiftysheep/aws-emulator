@@ -691,10 +691,7 @@ fn assert_mapping_in_force(
 /// the map re-points what the ABAC document grants a freshly vended session.
 #[test]
 fn a_vend_builds_its_session_tags_from_the_map_in_force_at_that_vend() {
-    std::thread::Builder::new()
-        .name("cognito-live-principal-tag-map".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("cognito-live-principal-tag-map", BOOT_STACK_SIZE, || {
             const BUCKET: &str = "xsvc-cognito-live-principal-tag-map";
             const ROLE_NAME: &str = "xsvc-cognito-live-map-reader";
 
@@ -927,10 +924,7 @@ fn a_vend_builds_its_session_tags_from_the_map_in_force_at_that_vend() {
                     );
                 }
             }
-        })
-        .expect("spawn the cognito-live-principal-tag-map thread")
-        .join()
-        .expect("a vend must build its session tags from the map in force at that vend");
+    });
 }
 
 /// The logical ids of the deployed estate the second test drives.
@@ -1040,10 +1034,10 @@ fn output(outputs: &std::collections::BTreeMap<String, String>, key: &str, case:
 /// pool, the role and its ABAC document being untouched by the update.
 #[test]
 fn an_in_place_update_of_the_mapping_governs_the_next_vend() {
-    std::thread::Builder::new()
-        .name("cognito-cfn-live-principal-tag-map".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "cognito-cfn-live-principal-tag-map",
+        BOOT_STACK_SIZE,
+        || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -1127,8 +1121,6 @@ fn an_in_place_update_of_the_mapping_governs_the_next_vend() {
                     );
                 }
             }
-        })
-        .expect("spawn the cognito-cfn-live-principal-tag-map thread")
-        .join()
-        .expect("an in-place update of the mapping must govern the next vend");
+        },
+    );
 }

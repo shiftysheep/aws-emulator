@@ -367,8 +367,8 @@ pub use integrations::{
     INTEGRATION_STATUS_MODIFYING, INVALID_TARGET_TYPE_MESSAGE,
 };
 pub use tags::{
-    added_key_count, check_restored_tags, check_tag_capacity, check_tags_to_write, merge_tags,
-    TagTarget,
+    added_key_count, check_created_tags, check_reserved_tag_namespace, check_restored_tags,
+    check_tag_capacity, check_tags_to_write, merge_tags, tag_key_origin, TagKeyOrigin, TagTarget,
     TagTargetMiss, TaggedKind, RESERVED_TAG_PREFIXES, TAGGABLE_ARN_RESOURCE_TYPES,
 };
 pub use tenant_databases::{
@@ -512,7 +512,8 @@ pub use instance_modification::*;
 mod global_cluster_promotion;
 pub use global_cluster_promotion::*;
 pub use maintenance_window::{
-    change_is_due, published_maintenance_window, stored_maintenance_window, window_is_open,
+    change_is_due, maintenance_window_overlaps_backup_window, published_maintenance_window,
+    stored_maintenance_window, window_is_open,
 };
 // The Data API HTTP endpoint of a DB cluster: the one write `EnableHttpEndpoint` and
 // `DisableHttpEndpoint` share, and the preconditions both hold a request to.
@@ -1783,6 +1784,11 @@ impl ComAmazonawsRdsAmazonrdsv19State {
                             && shard_group.is_available()
                     }),
             ),
+            // The DB CLUSTER GROUP this cluster is a member of, read off that group's own
+            // member list — `AddDBClusterToDBClusterGroup` writes the membership there — as
+            // the members above are read off the instances, so a cluster a remove took out of
+            // a group reports no group from that moment.
+            cluster_group: self.cluster_group_membership_of(&record.region, &record.arn()),
         }
     }
 

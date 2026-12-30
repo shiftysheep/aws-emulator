@@ -297,13 +297,10 @@ async fn an_encryption_member_s3_could_not_honour_is_refused_and_stores_nothing(
             &[("x-amz-server-side-encryption-context", ENCRYPTION_CONTEXT)],
         ),
         (
-            "a Bucket Key beside aws:fsx",
+            "an encryption context beside aws:fsx",
             &[
                 ("x-amz-server-side-encryption", "aws:fsx"),
-                (
-                    "x-amz-server-side-encryption-bucket-key-enabled",
-                    "true",
-                ),
+                ("x-amz-server-side-encryption-context", ENCRYPTION_CONTEXT),
             ],
         ),
     ];

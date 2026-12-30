@@ -318,8 +318,8 @@ pub(super) const ULTRAWARM_FAMILY: &str = "ultrawarm1";
 /// publishes for it and nothing derived.
 ///
 /// The role is published per SIZE as well: a family that publishes it publishes it on the
-/// sizes up to [`COORDINATOR_SIZE_CEILING`] and withholds it from the larger ones
-/// ([`instance_roles`]), which is what the recorded listings carry.
+/// sizes up to the ceiling its own entry states ([`coordinator_size_ceiling`]) and withholds
+/// it from the larger ones ([`instance_roles`]), which is what the recorded listings carry.
 pub(super) const ROLES_WITH_COORDINATOR: &[&str] = &[
     INSTANCE_ROLE_DATA,
     INSTANCE_ROLE_MASTER,
@@ -331,8 +331,8 @@ pub(super) const ROLES_WITH_COORDINATOR: &[&str] = &[
 /// generations that predate the engine fork publish these two, as do the memory-optimized
 /// generations the service publishes the coordinator role for no size of
 /// ([`ROLES_WITH_COORDINATOR`] states where that set comes from), and so does a size above
-/// [`COORDINATOR_SIZE_CEILING`] of a family that publishes the coordinator role on its
-/// smaller sizes.
+/// its family's published coordinator ceiling ([`coordinator_size_ceiling`]) of a family
+/// that publishes the coordinator role on its smaller sizes.
 pub(super) const ROLES_DATA_AND_MASTER: &[&str] = &[INSTANCE_ROLE_DATA, INSTANCE_ROLE_MASTER];
 
 /// The roles a family published for the DATA TIER alone serves: its instances hold the
@@ -341,10 +341,10 @@ pub(super) const ROLES_DATA_AND_MASTER: &[&str] = &[INSTANCE_ROLE_DATA, INSTANCE
 ///
 /// The OpenSearch-optimized families are published that way, and so are the
 /// storage-optimized generations that arrived after the engines forked (`i7i`, `i8g`
-/// beside `i8ge`) and the NVMe-backed memory-optimized generation that arrived with them
-/// (`r8gd`), whose recorded catalog entries carry the data role alone. The earlier
-/// storage-optimized generations stay master-eligible ([`ROLES_DATA_AND_MASTER`]), which
-/// is what their own entries report.
+/// beside `i8ge`) and the NVMe-backed memory-optimized generations of the current fleet
+/// (`r7gd` beside `r8gd`), whose recorded catalog entries carry the data role alone. The
+/// earlier storage-optimized generations stay master-eligible
+/// ([`ROLES_DATA_AND_MASTER`]), which is what their own entries report.
 pub(super) const ROLES_DATA_ONLY: &[&str] = &[INSTANCE_ROLE_DATA];
 
 /// The roles the UltraWarm family serves: the warm tier, and nothing else.
@@ -459,9 +459,10 @@ impl CatalogFamily {
 ///
 /// A generation is published WHOLE: where the service offers one as more than one family —
 /// the EBS-backed and the NVMe-backed half of a memory-optimized generation (`r6g` beside
-/// `r6gd`, `r7g` beside `r7gd`), the Graviton and the Intel halves of a storage-optimized
-/// one (`im4gn` and `i4g` beside `i4i`, `i8g` beside `i7i`) — every half is a row here,
-/// because a caller choosing an instance type is offered each of them.
+/// `r6gd`, `r7g` beside `r7gd`), the Graviton and the Intel halves of a compute-optimized
+/// one (`c7g` beside `c7i`) or of a storage-optimized one (`im4gn` and `i4g` beside `i4i`,
+/// `i8g` beside `i7i`) — every half is a row here, because a caller choosing an instance
+/// type is offered each of them.
 ///
 /// What is NOT published anywhere machine-readable, and is therefore the emulator's own
 /// statement of published content exactly as [`CLASS_HOURLY_RATE_PER_UNIT`] and
@@ -620,6 +621,25 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
         roles: ROLES_WITH_COORDINATOR,
         releases: OfferedReleases::SinceElasticsearch(CURRENT_X86_FLEET_SINCE_ELASTICSEARCH),
     },
+    // The GRAVITON half of the same generation, published beside the Intel one exactly as
+    // the general-purpose (`m7g`) and memory-optimized (`r7g`, `r7gd`) halves of that
+    // generation are: a generation is published WHOLE, so the compute-optimized half of it
+    // is a row here too. The recorded listing of a current release carries an entry of this
+    // family mid-page, with the role set the line publishes.
+    CatalogFamily {
+        family: "c7g",
+        instance_types: &[
+            "c7g.large.search",
+            "c7g.xlarge.search",
+            "c7g.2xlarge.search",
+            "c7g.4xlarge.search",
+            "c7g.8xlarge.search",
+            "c7g.12xlarge.search",
+            "c7g.16xlarge.search",
+        ],
+        roles: ROLES_WITH_COORDINATOR,
+        releases: OfferedReleases::SinceElasticsearch(GRAVITON_SINCE_ELASTICSEARCH),
+    },
     CatalogFamily {
         family: "c6g",
         instance_types: &[
@@ -663,8 +683,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
     // Each of them carries the role set the service publishes for THAT family
     // ([`ROLES_WITH_COORDINATOR`]), which the recorded listings state per family rather than
     // per class: the Graviton2 sub-family is master-eligible without the coordinator role,
-    // the Graviton3 one carries all three, and the Graviton4 one is published for the data
-    // tier alone.
+    // and the Graviton3 and Graviton4 ones are published for the data tier alone.
     CatalogFamily {
         family: "r8g",
         instance_types: &[
@@ -724,7 +743,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "r7gd.12xlarge.search",
             "r7gd.16xlarge.search",
         ],
-        roles: ROLES_WITH_COORDINATOR,
+        roles: ROLES_DATA_ONLY,
         releases: OfferedReleases::SinceElasticsearch(GRAVITON_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
@@ -1293,14 +1312,42 @@ pub fn offers_warm_storage(instance_type: &str) -> bool {
 /// service provisions one on and on no other.
 pub(super) const COORDINATOR_SIZE_CEILING: f64 = 96.0;
 
+/// The instance FAMILIES the service publishes the dedicated-coordinator role on a WIDER
+/// set of sizes than [`COORDINATOR_SIZE_CEILING`], each with its own published ceiling.
+///
+/// The ceiling is published per family exactly as the role set itself is
+/// ([`ROLES_WITH_COORDINATOR`]) and is read off the service's own listings: the recorded
+/// listing of a current release carries the role on the `16xlarge` size of the
+/// memory-optimized Graviton3 family — the largest size that family is offered in — while
+/// carrying the two other hot-tier roles alone on the `16xlarge` size of the
+/// compute-optimized Intel family of the same fleet, which is what makes the ceiling a
+/// property of the family rather than of the size alone. A family not named here keeps the
+/// fleet's ceiling, so this table only ever WIDENS what a family publishes the role on.
+pub(super) const COORDINATOR_SIZE_CEILINGS: &[(&str, f64)] = &[("r7g", 128.0)];
+
+/// The largest size `instance_type`'s family publishes the dedicated-coordinator role on:
+/// its own published ceiling where the catalog states one ([`COORDINATOR_SIZE_CEILINGS`]),
+/// and the fleet's ([`COORDINATOR_SIZE_CEILING`]) otherwise.
+fn coordinator_size_ceiling(instance_type: &str) -> f64 {
+    instance_family(instance_type)
+        .and_then(|family| {
+            COORDINATOR_SIZE_CEILINGS
+                .iter()
+                .find(|(published, _)| *published == family)
+        })
+        .map_or(COORDINATOR_SIZE_CEILING, |(_, ceiling)| *ceiling)
+}
+
 /// Whether `instance_type` is one of the sizes the service publishes the
-/// dedicated-coordinator role on: a size at or below [`COORDINATOR_SIZE_CEILING`].
+/// dedicated-coordinator role on: a size at or below its family's published ceiling
+/// ([`coordinator_size_ceiling`]).
 ///
 /// A value carrying no published size token has no size to weigh against the ceiling, so it
 /// is not one of them — such a value names no instance type at all
 /// ([`publishes_instance_type`]), and nothing is published for it either way.
 fn offers_coordinator_role(instance_type: &str) -> bool {
-    size_normalization_factor(instance_type).is_some_and(|factor| factor <= COORDINATOR_SIZE_CEILING)
+    size_normalization_factor(instance_type)
+        .is_some_and(|factor| factor <= coordinator_size_ceiling(instance_type))
 }
 
 /// The roles an instance of `instance_type` can serve, in the order the catalog

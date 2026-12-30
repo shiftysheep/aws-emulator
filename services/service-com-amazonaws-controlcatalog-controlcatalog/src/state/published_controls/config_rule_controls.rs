@@ -827,6 +827,35 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         implements: "intrusion-detection-deployment",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
+    // --- the build and deployment configuration of a hosted application ------
+    ControlSeed {
+        slug: "amplify-app-build-spec-configured",
+        name: "Checks if AWS Amplify apps have a build specification configured",
+        description: "Checks if AWS Amplify apps have a build specification configured. \
+                      The rule is NON_COMPLIANT if configuration.BuildSpec does not \
+                      exist.",
+        behavior: DETECTIVE,
+        severity: LOW,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("AMPLIFY_APP_BUILD_SPEC_CONFIGURED"),
+        control_tower_identifier: None,
+        // The catalog publishes this control as the eighth of its detective controls over
+        // AWS Amplify, beside `CONFIG.AMPLIFY.DT.3` over the branch a deleted Git branch
+        // leaves behind.
+        designators: &["CONFIG.AMPLIFY.DT.8"],
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::Amplify::App"],
+        governed_providers: AWS,
+        // A build specification is the record of how the app is built and deployed, so the
+        // control over an app that has one implements the common control every other
+        // control over the recorded, discoverable configuration of the software an account
+        // runs implements — the same one the catalog's other control over an Amplify app
+        // implements.
+        implements: "maintain-an-asset-inventory",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
 ];
 
 /// The published catalog record of every control in this file that this catalog records
@@ -1008,5 +1037,12 @@ pub(super) const PUBLISHED_CONFIG_RULE_CATALOG_RECORDS: &[PublishedCatalogRecord
         slug: "subnet-auto-assign-public-ip-disabled",
         identifier: "50z1ot237wl8u1lv5ufau6qqo",
         release_time: Some(1_638_230_400),
+    },
+    // Released with the controls over certificate transparency logging and over an
+    // unused secret above, which carry the same instant: one release, one instant.
+    PublishedCatalogRecord {
+        slug: "amplify-app-build-spec-configured",
+        identifier: "brk4o5s7o1kzh5lagir4189ov",
+        release_time: Some(1_779_840_000),
     },
 ];

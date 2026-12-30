@@ -21,6 +21,14 @@ pub struct UpdateClusterInput {
     pub multi_region_properties: Option<MultiRegionProperties>,
     pub recovery_period_in_days: Option<i32>,
     pub metric_groups: Option<Vec<MetricGroupRequest>>,
+    pub versions: Option<Vec<VersionEntryRequest>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.dsql#VersionEntryRequest")]
+#[derive(Debug, Clone, Default)]
+pub struct VersionEntryRequest {
+    pub version: String,
+    pub action: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.dsql#UpdateClusterOutput")]

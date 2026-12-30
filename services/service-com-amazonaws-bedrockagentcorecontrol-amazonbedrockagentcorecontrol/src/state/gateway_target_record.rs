@@ -11,6 +11,25 @@
 
 use super::*;
 
+/// The modelled conflict a write of a gateway TARGET owes when the gateway already holds a
+/// target under the name the request carried.
+///
+/// "The name must be unique within the gateway" (`smithy_query(query="operation",
+/// operation="CreateGatewayTarget")` on `name`), so a second target under one name is
+/// refused rather than stored: a gateway holding two targets with one name is a gateway no
+/// read could tell apart, and the tools of each are addressed by that name. Fixed text: the
+/// lead `A target with name '` and the tail `' already exists in this gateway`; the only
+/// variable part is the name the REQUEST asked for. Nothing about the target that already
+/// holds the name is disclosed — the id this service minted for it is a value the caller
+/// never sent.
+pub fn gateway_target_name_conflict(name: &str) -> ConflictException {
+    ConflictException {
+        message: Some(format!(
+            "A target with name '{name}' already exists in this gateway"
+        )),
+    }
+}
+
 /// One target configured on a gateway.
 #[derive(Debug, Clone)]
 pub struct GatewayTargetRecord {

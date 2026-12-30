@@ -288,7 +288,7 @@ fn page_size_of(max_records: Option<i32>) -> Result<usize, String> {
         None => Ok(crate::state::DEFAULT_MAX_RECORDS),
         Some(value) if value >= MIN_PAGE_RECORDS => Ok(value as usize),
         Some(value) => Err(format!(
-            "Invalid value {value} for MaxRecords. Must be at least {MIN_PAGE_RECORDS}"
+            "Invalid value {value} for MaxRecords. Must be at least {MIN_PAGE_RECORDS}."
         )),
     }
 }

@@ -55,7 +55,11 @@ const SENTENCE_PUNCTUATION: &str = ".";
 
 /// One emulator: the transcription, the object store and the speaking service on ONE
 /// shared engine, which is what the assembled router mounts them on.
-fn emulator() -> Arc<MultiServiceRouter> {
+///
+/// `pub(crate)`, with [`spoken`] beside it: the suite over the DOCUMENT a synchronous
+/// transcription writes to Amazon S3 (`crate::sync_transcript_object_document`) needs the
+/// same three services and the same spoken audio, so the pair is assembled once here.
+pub(crate) fn emulator() -> Arc<MultiServiceRouter> {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -73,7 +77,9 @@ fn emulator() -> Arc<MultiServiceRouter> {
 
 /// The audio the speaking service answers for `text` in `format` at `rate`: one
 /// `SynthesizeSpeech` call (restJson1, `POST /v1/speech`), whose body IS the stream.
-async fn spoken(
+///
+/// `pub(crate)` for the reason [`emulator`] gives.
+pub(crate) async fn spoken(
     emulator: &MultiServiceRouter,
     case: &str,
     text: &str,

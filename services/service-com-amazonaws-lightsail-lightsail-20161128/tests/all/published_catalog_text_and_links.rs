@@ -70,6 +70,15 @@ pub(crate) const AWS_PRODUCT_PAGE_PREFIX: &str = "https://aws.amazon.com/";
 /// Marketplace listing is published at.
 pub(crate) const MARKETPLACE_LISTING_PATH: &str = "marketplace/pp/prodview-";
 
+/// The path under [`AWS_PRODUCT_PAGE_PREFIX`] EVERY Marketplace listing is
+/// published under, whichever form the listing's own id takes: a `prodview-<id>`
+/// product view ([`MARKETPLACE_LISTING_PATH`]) or the product code an older
+/// listing is published at.
+///
+/// SOURCE: the `productUrl` values the recorded `GetBlueprints` answer reports for
+/// the images offered through a listing, which carry both forms under this path.
+pub(crate) const MARKETPLACE_PATH: &str = "marketplace/pp/";
+
 /// Where a published blueprint's `licenseUrl` leads when AWS serves the
 /// agreement as a document of its own: the AWS licence host, at
 /// `<host>/eula/product/<product>/<agreement>.txt`.
@@ -226,7 +235,10 @@ const IMAGES: &[Image] = &[
     },
     Image {
         blueprint_id: "windows_server_2022_sql_2019_express",
-        names: "SQL Server 2019 Express",
+        // The copy published for this image names the LISTING it is offered under
+        // — the Windows release and the SQL Server release it preinstalls, in the
+        // listing's own short form — where the row's `name` is the product edition.
+        names: "Windows 2022 w/ SQL 2019",
         publishes_page: true,
         publishes_license: true,
     },
@@ -409,11 +421,17 @@ async fn every_published_image_links_to_the_pages_this_service_serves() {
             "case {case}: productUrl must be under {AWS_PRODUCT_PAGE_PREFIX}, got \
              {product_url:?}"
         );
-        assert!(
-            listings.insert(product_url.clone()),
-            "case {case}: a page is the entry's own, so no two entries share one, got \
-             {product_url:?}"
-        );
+        // A Marketplace LISTING is one product's, so no two entries share one. A
+        // page of the AWS product site is published for an image SET — a recorded
+        // answer reports the images this service publishes itself under one page of
+        // it — so entries may share that page.
+        if product_url.contains(MARKETPLACE_PATH) {
+            assert!(
+                listings.insert(product_url.clone()),
+                "case {case}: a Marketplace listing is one product's, so no two entries share \
+                 one, got {product_url:?}"
+            );
+        }
         // An image this catalog can name no agreement for reports no `licenseUrl`:
         // the member is optional, and a link to another image's terms, or one built
         // from a page that is not a listing, would name terms that are not this

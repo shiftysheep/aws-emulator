@@ -1445,32 +1445,58 @@ pub fn invalid_member_message(member: &str, value: &str) -> String {
     format!("Invalid {member}: {}", stated_value(value))
 }
 
-/// The fewest characters a `certificateHashes` entry carries.
+/// The smallest size a `certificateHashes` entry states, as the refusal that
+/// states the band words it — "between 128 and 256 bits long"
+/// ([`certificate_hash_message`]).
 ///
 /// Recorded behaviour, not a model fact: neither model that declares this
 /// operation states a band, and the two do not even agree on the member's own
 /// shape (this service's `CertificateHashes` targets a bare `String`, while the
 /// data plane's `CertificateHash` carries `@length(1, 2048)`), so the band comes
-/// from what the service was recorded to admit and refuse. The size it lands on
-/// is the one an IDENTIFIER of a certificate takes: this service's own model
-/// documents the member as a composite of the subject certificate's TBS hash and
-/// its parent CA's, each rendered in hex
+/// from what the service was recorded to admit and refuse. What an entry states
+/// is a digest: this service's own model documents the member as a composite of
+/// the subject certificate's TBS hash and its parent CA's, each rendered in hex
 /// (`smithy_query(query="doc",shape="GetRevocationStatusRequest",\
 /// member="certificateHashes",model_path="services/\
 /// service-com-amazonaws-signer-wallabyservice/smithy-model/\
-/// com-amazonaws-signer-wallabyservice.json")`), so an entry is two hex digests
-/// end to end — 128 characters for a pair of SHA-256 digests — and anything
-/// shorter identifies no certificate.
+/// com-amazonaws-signer-wallabyservice.json")`), and hexadecimal states four bits
+/// per character ([`BITS_PER_HEX_CHARACTER`]).
+///
+/// The service was recorded to admit an entry whose size falls in this band
+/// under EITHER unit the two numbers can name, and to refuse one outside both
+/// readings, so [`is_certificate_hash`] judges the band in each unit and the
+/// sentence states the two numbers as the band states them. Both readings are
+/// recorded, which is why neither can be dropped:
+///
+/// * as BITS: an entry of 64 hexadecimal characters — 256 bits — is served a
+///   revocation list, recorded by the Lambda code-signing consumers' checks
+///   (`issues/things-that-now-work/\
+///   20261229T122240Z-lambda-signer-getrevocationstatus-refuses-a-valid-64-hex.md`);
+/// * as CHARACTERS: an entry of 128 and one of 256 characters are served, while
+///   127 and 257 are refused, recorded by the certificate-hash boundary check
+///   (`issues/things-that-now-work/\
+///   20261029T230237Z-signer-data-getrevocationstatus-6-net-new-causes-certificatehashes.md`).
+///
+/// The character reading is also the one the member's own documentation
+/// describes: the recipe it publishes produces a pair of hex SHA-384 digests, 192
+/// characters, which is the identifier this store derives for a certificate
+/// (`signing_certificates::certificate_identifier`) and a value a
+/// caller following that documentation sends.
 ///
 /// Inside the length the ROUTE's published contract declares for an entry
 /// ([`REVOCATION_CERTIFICATE_HASH_MIN_LENGTH`]), which is refused ahead of this
 /// band because a published constraint preempts every rule a handler takes: an
 /// entry outside that `@length` never reaches this band at either endpoint.
-pub const CERTIFICATE_HASH_MIN_LENGTH: usize = 128;
+pub const CERTIFICATE_HASH_BAND_MIN: usize = 128;
 
-/// The most characters a `certificateHashes` entry carries: a pair of SHA-512
-/// digests in hex (see [`CERTIFICATE_HASH_MIN_LENGTH`]).
-pub const CERTIFICATE_HASH_MAX_LENGTH: usize = 256;
+/// The largest size a `certificateHashes` entry states, the other end of that
+/// same band (see [`CERTIFICATE_HASH_BAND_MIN`]).
+pub const CERTIFICATE_HASH_BAND_MAX: usize = 256;
+
+/// How many bits one hexadecimal character states — a hexadecimal digit names one
+/// of sixteen values, so four — which is what turns the band's bit reading into a
+/// count of characters ([`is_certificate_hash`]).
+const BITS_PER_HEX_CHARACTER: usize = 4;
 
 /// The most entries one `certificateHashes` carries: a per-request cap, so a
 /// batch of certificate identifiers is bounded however many a caller has.
@@ -1478,9 +1504,17 @@ pub const CERTIFICATE_HASH_MAX_LENGTH: usize = 256;
 /// Recorded behaviour: the model puts no `@length` on `CertificateHashes`.
 pub const MAX_CERTIFICATE_HASHES: usize = 5;
 
-/// Whether `hash` identifies a certificate: hexadecimal characters only, and
-/// between [`CERTIFICATE_HASH_MIN_LENGTH`] and [`CERTIFICATE_HASH_MAX_LENGTH`]
-/// of them.
+/// Whether `hash` identifies a certificate: hexadecimal characters only, and a
+/// size inside the band the refusal states ([`CERTIFICATE_HASH_BAND_MIN`] to
+/// [`CERTIFICATE_HASH_BAND_MAX`]).
+///
+/// The band is judged in EACH unit its two numbers can name, and an entry inside
+/// either reading identifies a certificate: as BITS, four to a hexadecimal
+/// character ([`BITS_PER_HEX_CHARACTER`]), which admits an entry of 32 to 64
+/// characters; and as CHARACTERS, which admits one of 128 to 256 — the two
+/// readings the service was recorded to admit. An entry outside both — fewer
+/// characters than the bit reading's floor, more than the character reading's
+/// ceiling, or between the two bands — identifies none.
 ///
 /// Hexadecimal is case-insensitive — the digits and `a`-`f` in either case —
 /// since the digests the entry concatenates are rendered by whichever tool the
@@ -1492,7 +1526,11 @@ pub const MAX_CERTIFICATE_HASHES: usize = 5;
 /// walks are linear in the entry (no pattern engine, no backtracking) and stop
 /// at the first character outside the class.
 fn is_certificate_hash(hash: &str) -> bool {
-    (CERTIFICATE_HASH_MIN_LENGTH..=CERTIFICATE_HASH_MAX_LENGTH).contains(&hash.chars().count())
+    let characters = hash.chars().count();
+    let as_bits = CERTIFICATE_HASH_BAND_MIN / BITS_PER_HEX_CHARACTER
+        ..=CERTIFICATE_HASH_BAND_MAX / BITS_PER_HEX_CHARACTER;
+    let as_characters = CERTIFICATE_HASH_BAND_MIN..=CERTIFICATE_HASH_BAND_MAX;
+    (as_bits.contains(&characters) || as_characters.contains(&characters))
         && hash.chars().all(|character| character.is_ascii_hexdigit())
 }
 
@@ -1527,18 +1565,18 @@ pub fn certificate_hashes_refusal(hashes: &[String]) -> Option<String> {
 /// The refusal prose for one `certificateHashes` entry that identifies no
 /// certificate: the entry, and the character class and size an entry has.
 ///
-/// The sentence is the service's own, reproduced as it words this refusal — it
-/// says "bits" where the two numbers are the CHARACTER count the band is judged
-/// by ([`is_certificate_hash`]), and a client matches on the sentence rather than
-/// on its arithmetic, so the numbers are stated as the band states them.
+/// The sentence is the service's own, reproduced as it words this refusal: it
+/// says "bits", and the band is judged in that unit as well as in characters
+/// ([`is_certificate_hash`]), so the two numbers are stated as the band states
+/// them.
 ///
 /// The entry is quoted through the one ceiling this crate states for a request
 /// value a clause carries ([`stated_value`]), which is what bounds it where the
 /// member carrying it has no modelled length.
 pub fn certificate_hash_message(hash: &str) -> String {
     format!(
-        "Certificate hash {} must be hexadecimal and between {CERTIFICATE_HASH_MIN_LENGTH} and \
-         {CERTIFICATE_HASH_MAX_LENGTH} bits long",
+        "Certificate hash {} must be hexadecimal and between {CERTIFICATE_HASH_BAND_MIN} and \
+         {CERTIFICATE_HASH_BAND_MAX} bits long",
         stated_value(hash)
     )
 }
@@ -2348,8 +2386,8 @@ fn platform_id_pattern_violation(
 /// quotes the bound a value had to satisfy and
 /// [`certificate_hash_length_violations`] judges against the same ones.
 ///
-/// Distinct from [`CERTIFICATE_HASH_MIN_LENGTH`] and
-/// [`CERTIFICATE_HASH_MAX_LENGTH`], which are the band an entry that IDENTIFIES a
+/// Distinct from [`CERTIFICATE_HASH_BAND_MIN`] and
+/// [`CERTIFICATE_HASH_BAND_MAX`], which are the band an entry that IDENTIFIES a
 /// certificate falls in: this is the published constraint on the member, refused
 /// before any handler of the route runs, while that is this service's own rule
 /// about what an entry has to be, taken inside the handler.

@@ -270,8 +270,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the channel's app instance redacts it.
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
-        // Redacting a message already redacted leaves it exactly as it is: the content is
-        // already gone.
+        // Redacting a message already redacted leaves it exactly as it is: what the message
+        // carried is already gone, so the call removes nothing, writes no member either
+        // reader projects and is not an update of the message — its `LastUpdatedTimestamp`
+        // stays at the FIRST redaction's instant
+        // ([`crate::state::ChannelMessageRecord::redact`]). The redaction is reported as done
+        // either way: the message is redacted once this call returns, which is what this
+        // operation states it leaves behind.
         message.redact(now);
 
         Ok(RedactChannelMessageOutput {

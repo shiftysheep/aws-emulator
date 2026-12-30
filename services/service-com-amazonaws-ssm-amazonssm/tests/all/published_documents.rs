@@ -262,11 +262,11 @@ fn catalogue_rows() -> Vec<Published<'static>> {
             platforms: &["Windows", "Linux"],
         },
         Published {
-            // A schema 1.2 document whose one `runtimeConfig` plugin restricts no platform.
+            // A schema 2.0 document whose one `mainSteps` step restricts no platform.
             case: "a command document with one parameter",
             name: "AWS-RefreshAssociation",
             document_type: "Command",
-            schema_version: "1.2",
+            schema_version: "2.0",
             parameters: &["associationIds"],
             platforms: PLATFORM_TYPES,
         },

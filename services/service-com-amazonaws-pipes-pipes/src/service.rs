@@ -79,8 +79,8 @@
 //! because the layer is not the service. `crate::state::tag_refusal` states the same
 //! sentences for the rules the handlers enforce themselves, so one tag rule is worded one
 //! way whichever layer catches it. A rule the model states as a `@length` is reported as the
-//! request-validation report that layer passes on, carried in the one-member document that
-//! layer hands a report on in, while a rule the model states nowhere is the documented
+//! request-validation report that layer passes on, as the prose that report is, while a rule
+//! the model states nowhere is the documented
 //! sentence itself — see `crate::state::ADDED_TAGS_MEMBER` and `crate::state::tag_refusal`
 //! for both.
 //!
@@ -142,9 +142,9 @@ use service_common::no_content_responses::without_content;
 use service_common::past_the_walk::served_past_the_walk;
 use service_common::validation::{refusing_violations_with_echoes, SubmittedEcho, MAX_VIOLATIONS};
 use service_common::validation_message::{
-    array_too_long, enum_value_not_found, numeric_above_maximum, numeric_below_minimum,
-    pattern_mismatch, string_too_long, submitted_collection, too_many_properties,
-    SubmittedCollection,
+    array_too_long, array_too_short, enum_value_not_found, numeric_above_maximum,
+    numeric_below_minimum, pattern_mismatch, string_too_long, string_too_short,
+    submitted_collection, too_many_properties, SubmittedCollection,
 };
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
@@ -204,13 +204,11 @@ const LISTING_FILTER_PATHS: &[&str] = &[
 /// The input members a TAG's own content arrives on, and the name request validation
 /// reports a refused tag at for each.
 ///
-/// `tagKeys` is bound ONLY by `UntagResource`
-/// (`smithy_query(query="digest")`), so a violation on it is attributable and is reported
-/// at the name that operation's validation uses. `tags` is bound by `TagResource` AND by
-/// `CreatePipe`, and a [`Refusal`] carries no operation id, so a violation on it is
-/// reported at the member as the MODEL names it (lowerCamel, which is what both
-/// operations' paths spell) rather than at either operation's own validation name.
-/// Narrowing that needs an operation-aware refusal seam, which this service cannot add.
+/// `tagKeys` is bound ONLY by `UntagResource` (`smithy_query(query="digest")`), and its
+/// content is reported at the member the tagging layer names the keys a write REMOVES. `tags`
+/// is bound by `TagResource` AND by `CreatePipe`, and a [`Refusal`] carries no operation id —
+/// which costs this layer nothing, because the tags a write INSTALLS are reported at one
+/// member whichever write carried them.
 const TAG_CONTENT_MEMBERS: &[&str] = &["tags", "tagKeys"];
 
 /// The input member a violation is about: a `Violation::path` is DOTTED
@@ -235,9 +233,12 @@ fn tag_content_clause(violation: &Violation) -> Option<String> {
         // `tags.<key>`: the VALUE sent for that key is outside `TagValue`'s bound. The
         // key is the rest of the path, which it contributes whole (a key may carry a
         // dot of its own). A [`Refusal`] carries only the value that broke the rule, so
-        // the entry it broke is the whole of the member's value this can echo.
+        // the entry it broke is the whole of the member's value this can echo. The member the
+        // report names is the one the tagging layer validates the tags a write INSTALLS at,
+        // whichever write carried them — the same member its refusal of a KEY names, so one
+        // request's key and value are reported at one member.
         "tags" => Some(crate::state::tag_refusal(
-            crate::state::CREATE_TAGS_MEMBER,
+            crate::state::ADDED_TAGS_MEMBER,
             crate::state::TagViolation::ValueLength,
             &crate::state::echoed_tags(std::iter::once((inside, value))),
         )),
@@ -628,6 +629,10 @@ fn tag_rule_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
 /// refused by that document whatever else it carries. Otherwise every violation has to be
 /// one this layer states a clause for — a request carrying one it does not is left whole to
 /// the framework's own wording rather than reported half in one voice and half in another.
+///
+/// A value that breaks SEVERAL of its member's constraints is reported by one finding per
+/// constraint, the `@pattern` first: the expression states the whole form that value had to
+/// take, and the `@length` maximum it is also past follows it.
 fn front_door_refusal(
     input_schema: &::aws_smithy_schema::Schema,
     refused: &[(Violation, SubmittedEcho)],
@@ -651,16 +656,28 @@ fn front_door_refusal(
         .map(|(violation, _)| member_of(violation))
         .collect();
 
+    // The body schema states one finding per constraint a value breaks, and lists the
+    // findings of one refusal by CLASS: every value under a minimum first, then every value
+    // outside its expression, then every value over a maximum ([`finding_order`]). The order
+    // holds across members as well as within one value, and findings of one class keep the
+    // order the validating walk found them in — which is what walking the violations once per
+    // class leaves them in, at no cost in compiled code (this file is linked into a binary at
+    // its reach limit, and a sort over the violations is a copy of the sort machinery).
     let mut clauses: Vec<String> = Vec::new();
-    for (violation, echo) in refused {
-        let moot = empty_members.contains(&member_of(violation))
-            && !matches!(violation.kind, ViolationKind::MinLength(_));
-        if moot {
-            continue;
-        }
-        let clause = clause(input_schema, violation, echo)?;
-        if !clauses.contains(&clause) {
-            clauses.push(clause);
+    for class in 0..=LAST_FINDING_CLASS {
+        for (violation, echo) in refused {
+            if finding_order(&violation.kind) != class {
+                continue;
+            }
+            let moot = empty_members.contains(&member_of(violation))
+                && !matches!(violation.kind, ViolationKind::MinLength(_));
+            if moot {
+                continue;
+            }
+            let clause = clause(input_schema, violation, echo)?;
+            if !clauses.contains(&clause) {
+                clauses.push(clause);
+            }
         }
     }
     if clauses.is_empty() {
@@ -674,6 +691,28 @@ fn front_door_refusal(
         field_list: None,
     })
 }
+
+/// Where the finding for one constraint class sits among the findings of one refusal.
+///
+/// The body-schema validator lists them by CLASS, not by member: every value under a
+/// `@length` minimum first, then every value outside its `@pattern`, then every value over a
+/// `@length` maximum — within one value, which can break several at once (a string under the
+/// minimum is outside most expressions too), and across the members of one request alike.
+/// Recorded behaviour, from the refusal of a value under its minimum beside one over its
+/// maximum and from a value outside both its expression and its maximum. Every other class
+/// comes last, in the order the validating walk found it, there being no recorded refusal
+/// that states one of them beside another finding.
+fn finding_order(kind: &ViolationKind) -> usize {
+    match kind {
+        ViolationKind::MinLength(_) => 0,
+        ViolationKind::Pattern(_) => 1,
+        ViolationKind::MaxLength(_) => 2,
+        _ => LAST_FINDING_CLASS,
+    }
+}
+
+/// The last class [`finding_order`] states, so the walk over the classes covers every one.
+const LAST_FINDING_CLASS: usize = 3;
 
 /// The field a refused pipe NAME is reported as, or `None` when the violation is not one of
 /// the name shape's own rules.
@@ -720,7 +759,7 @@ fn pipe_name_field(violation: &Violation) -> Option<crate::ops::types::Validatio
 /// one
 /// exception is a TAG's content, which the resource-tagging layer in front of this service
 /// owns and words itself ([`tag_content_clause`]). A class that layer has no recorded
-/// sentence for (a `@length` MINIMUM on a body string, an absent `@required`
+/// sentence for (a `@length` MINIMUM on a body map, an absent `@required`
 /// member) keeps the framework's own wording rather than being given one here.
 fn clause(
     input_schema: &::aws_smithy_schema::Schema,
@@ -758,6 +797,21 @@ fn clause(
             None => match echo {
                 SubmittedEcho::Rendered(value) => {
                     Some(string_too_long(value, value.chars().count(), *max))
+                }
+                _ => None,
+            },
+        },
+        // The `@length` MINIMUM, the mirror of the maximum above and read the same way: a
+        // string states its own text and both lengths, a list its element counts. A value
+        // this short is usually outside its member's `@pattern` as well, and both findings
+        // are stated — see [`finding_order`].
+        (_, ViolationKind::MinLength(min)) => match submitted_collection(violation) {
+            Some(SubmittedCollection::List(found)) => Some(array_too_short(found, *min)),
+            // A map under its entry minimum has no recorded finding of its own.
+            Some(SubmittedCollection::Map(_)) => None,
+            None => match echo {
+                SubmittedEcho::Rendered(value) => {
+                    Some(string_too_short(value, value.chars().count(), *min))
                 }
                 _ => None,
             },

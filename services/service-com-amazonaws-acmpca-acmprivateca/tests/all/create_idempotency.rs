@@ -112,12 +112,13 @@ async fn one_token_with_a_different_configuration_creates_a_ca_of_its_own() {
             }),
         ),
         (
+            // A subject states standard attributes or custom ones, never both, so the row
+            // that differs by a custom attribute states that one alone.
             "a custom subject attribute",
             json!({
                 "KeyAlgorithm": "RSA_2048",
                 "SigningAlgorithm": "SHA256WITHRSA",
                 "Subject": {
-                    "CommonName": "ca-a",
                     "CustomAttributes": [{"ObjectIdentifier": "2.5.4.44", "Value": "III"}],
                 },
             }),

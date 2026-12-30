@@ -66,6 +66,7 @@ fn run_event(
         "eventTime": event_time,
         "eventType": event_type,
         "producer": "https://github.com/OpenLineage/OpenLineage/tree/1.9.0/integration/airflow",
+        "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent",
         "run": { "runId": run_id },
         "job": { "namespace": job.0, "name": job.1 },
         "inputs": datasets(inputs),
@@ -186,13 +187,10 @@ async fn a_run_event_reports_the_state_it_states_on_the_job_and_the_run() {
 
         let job_identifier = format!("etl.ns.{job_name}");
         let run_identifier = format!("{job_identifier}/{run_id}");
-        // Which side of the run the event's instant is: the end for a state that reports the
-        // run ending, the start for every other.
-        let (stated, unstated) = if row.ends_the_run {
-            ("endTime", "startTime")
-        } else {
-            ("startTime", "endTime")
-        };
+        // The run form states the instant the run came to rest, so only a state that reports
+        // the run ENDING puts one there — and it states it at whole-second resolution,
+        // whatever resolution the event wrote.
+        let ended_at = row.ends_the_run.then_some("2024-05-06T07:08:09Z");
         for (kind, identifier, type_name) in [
             ("job", job_identifier.as_str(), JOB_NODE_TYPE),
             ("run", run_identifier.as_str(), JOB_RUN_NODE_TYPE),
@@ -213,27 +211,29 @@ async fn a_run_event_reports_the_state_it_states_on_the_job_and_the_run() {
                 "case {case:?}: expected the status {event_type}, got {run_form}"
             );
             assert_eq!(
-                run_form.get("jobRunId").and_then(Value::as_str),
-                Some(run_id.as_str()),
-                "case {case:?}: expected the run {run_id}, got {run_form}"
+                run_form
+                    .get("job")
+                    .and_then(|job| job.get("id"))
+                    .and_then(Value::as_str),
+                Some(job_identifier.as_str()),
+                "case {case:?}: expected the job {job_identifier}, got {run_form}"
+            );
+            assert_eq!(
+                run_form.get("endTime").and_then(Value::as_str),
+                ended_at,
+                "case {case:?}: expected the endTime {ended_at:?}, got {run_form}"
             );
             assert_eq!(
                 run_form
-                    .get("jobRunSourceIdentifier")
-                    .and_then(Value::as_str),
-                Some(run_identifier.as_str()),
-                "case {case:?}: expected the run identifier {run_identifier}, got {run_form}"
-            );
-            assert_eq!(
-                run_form.get(stated).and_then(Value::as_str),
-                Some(instant),
-                "case {case:?}: expected {stated} to be the event's instant, got {run_form}"
-            );
-            assert_eq!(
-                run_form.get(unstated),
-                None,
-                "case {case:?}: expected no {unstated} on a run only this event reported, got \
-                 {run_form}"
+                    .as_object()
+                    .map(|form| form.keys().map(String::as_str).collect::<Vec<&str>>())
+                    .unwrap_or_default(),
+                if ended_at.is_some() {
+                    vec!["endTime", "job", "status"]
+                } else {
+                    vec!["job", "status"]
+                },
+                "case {case:?}: expected the form to carry only what it describes, got {run_form}"
             );
         }
     }
@@ -292,11 +292,6 @@ async fn a_further_event_moves_the_run_on_and_a_new_run_becomes_the_latest() {
             form.get("status").and_then(Value::as_str),
             Some("COMPLETE"),
             "case {case:?}: expected the settled state, got {form}"
-        );
-        assert_eq!(
-            form.get("startTime").and_then(Value::as_str),
-            Some("2024-05-06T07:08:09Z"),
-            "case {case:?}: expected the start the first event stated, got {form}"
         );
         assert_eq!(
             form.get("endTime").and_then(Value::as_str),
@@ -501,6 +496,7 @@ async fn a_dataset_event_contributes_the_dataset_alone() {
         &json!({
             "eventTime": "2024-05-06T07:08:09Z",
             "producer": "https://github.com/OpenLineage/OpenLineage",
+            "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetEvent",
             "dataset": { "namespace": "s3.ns", "name": "standalone" },
         }),
     )
@@ -538,6 +534,8 @@ async fn an_event_without_a_namespace_names_its_nodes_by_name_alone() {
         &json!({
             "eventTime": "2024-05-06T07:08:09Z",
             "eventType": "COMPLETE",
+            "producer": "https://github.com/OpenLineage/OpenLineage",
+            "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent",
             "run": { "runId": "bare-run" },
             "job": { "name": "bare-job" },
             "inputs": [{ "name": "bare-input" }],
@@ -566,7 +564,8 @@ async fn an_event_without_a_namespace_names_its_nodes_by_name_alone() {
 
 /// An event states its own instant, and whatever that instant is the node reports it: the
 /// rows span a sub-second instant, a whole second, an instant stated at an offset from UTC and
-/// one BEFORE the epoch, which a producer whose clock is behind states.
+/// one BEFORE the epoch, which a producer whose clock is behind states. The run form states
+/// that same instant at whole-second UTC resolution, whichever way the event wrote it.
 #[tokio::test]
 async fn a_node_reports_the_instant_the_event_states() {
     let router = emulator();
@@ -597,10 +596,16 @@ async fn a_node_reports_the_instant_the_event_states() {
             .unwrap_or_else(|| panic!("case {case:?}: expected an EventTimestamp, got {read}"));
         let run_form = form(&read, JOB_RUN_FORM)
             .unwrap_or_else(|| panic!("case {case:?}: expected a {JOB_RUN_FORM} form, got {read}"));
+        // The same moment the event stated, rendered as the form renders one: UTC, whole
+        // seconds, however the producer wrote it.
+        let stated = match *case {
+            "before the epoch" => "1969-12-31T23:59:59Z",
+            _ => "2024-05-06T07:08:09Z",
+        };
         assert_eq!(
             run_form.get("endTime").and_then(Value::as_str),
-            Some(*instant),
-            "case {case:?}: expected the instant as the event stated it, got {run_form}"
+            Some(stated),
+            "case {case:?}: expected the instant at whole-second UTC, got {run_form}"
         );
         // The same instant on the wire, as the seconds since the epoch an awsJson timestamp
         // is carried as — negative for an instant before it.
@@ -616,52 +621,158 @@ async fn a_node_reports_the_instant_the_event_states() {
     }
 }
 
-/// A payload that is no OpenLineage run or dataset event is refused with the modelled
-/// `InvalidInputException`, and nothing is recorded for it.
+/// A payload this surface cannot read as one of the event kinds it serves is refused with the
+/// modelled `InvalidInputException`, in the sentence its failure calls for, and nothing is
+/// recorded for it.
+///
+/// The rows differ along how a payload fails: it is no document at all, no event document, an
+/// event with a member EVERY event states left out, an event of a kind this surface serves
+/// with a member of that kind left out or malformed, or a complete event of ANOTHER kind.
 #[tokio::test]
 async fn a_payload_that_is_no_open_lineage_event_is_refused() {
     let router = emulator();
+    // The sentence every payload this surface cannot read as an event is refused with.
+    const MISSING_FIELDS: &str = "Event contains invalid or missing required fields";
+    // What every event states beside the two the kind decides, so a row can leave exactly one
+    // of them out.
+    const PRODUCER: &str = "https://github.com/OpenLineage/OpenLineage";
+    const SCHEMA_URL: &str = "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEvent";
     let refused = [
-        ("not JSON at all", "this is not a document".to_string()),
-        ("a JSON scalar", json!("event").to_string()),
         (
-            "no run and no dataset",
-            json!({ "eventTime": "2024-05-06T07:08:09Z", "job": { "name": "j" } }).to_string(),
+            "not JSON at all",
+            "this is not a document".to_string(),
+            MISSING_FIELDS,
+        ),
+        ("a JSON scalar", json!("event").to_string(), MISSING_FIELDS),
+        (
+            "a document naming no event at all",
+            json!({
+                "eventTime": "2024-05-06T07:08:09Z",
+                "producer": PRODUCER,
+                "schemaURL": SCHEMA_URL,
+            })
+            .to_string(),
+            MISSING_FIELDS,
         ),
         (
             "no instant",
             json!({
                 "eventType": "COMPLETE",
+                "producer": PRODUCER,
+                "schemaURL": SCHEMA_URL,
                 "run": { "runId": "r" },
                 "job": { "name": "j" },
             })
             .to_string(),
+            MISSING_FIELDS,
         ),
         (
             "an instant no date-time can be read from",
             json!({
                 "eventTime": "yesterday",
+                "producer": PRODUCER,
+                "schemaURL": SCHEMA_URL,
                 "run": { "runId": "r" },
                 "job": { "name": "j" },
             })
             .to_string(),
+            MISSING_FIELDS,
+        ),
+        (
+            "no producer",
+            json!({
+                "eventTime": "2024-05-06T07:08:09Z",
+                "eventType": "COMPLETE",
+                "schemaURL": SCHEMA_URL,
+                "run": { "runId": "r" },
+                "job": { "name": "j" },
+            })
+            .to_string(),
+            MISSING_FIELDS,
+        ),
+        (
+            "no schemaURL",
+            json!({
+                "eventTime": "2024-05-06T07:08:09Z",
+                "eventType": "COMPLETE",
+                "producer": PRODUCER,
+                "run": { "runId": "r" },
+                "job": { "name": "j" },
+            })
+            .to_string(),
+            MISSING_FIELDS,
+        ),
+        (
+            "a run event naming no run id",
+            json!({
+                "eventTime": "2024-05-06T07:08:09Z",
+                "producer": PRODUCER,
+                "schemaURL": SCHEMA_URL,
+                "run": {},
+                "job": { "name": "j" },
+            })
+            .to_string(),
+            MISSING_FIELDS,
+        ),
+        (
+            "a run event naming no job",
+            json!({
+                "eventTime": "2024-05-06T07:08:09Z",
+                "producer": PRODUCER,
+                "schemaURL": SCHEMA_URL,
+                "run": { "runId": "r" },
+            })
+            .to_string(),
+            MISSING_FIELDS,
         ),
         (
             "a run state outside the vocabulary",
             json!({
                 "eventTime": "2024-05-06T07:08:09Z",
                 "eventType": "FINISHED",
+                "producer": PRODUCER,
+                "schemaURL": SCHEMA_URL,
                 "run": { "runId": "r" },
                 "job": { "name": "j" },
             })
             .to_string(),
+            MISSING_FIELDS,
         ),
         (
             "a dataset event naming nothing",
-            json!({ "eventTime": "2024-05-06T07:08:09Z", "dataset": { "name": "" } }).to_string(),
+            json!({
+                "eventTime": "2024-05-06T07:08:09Z",
+                "producer": PRODUCER,
+                "schemaURL": SCHEMA_URL,
+                "dataset": { "name": "" },
+            })
+            .to_string(),
+            MISSING_FIELDS,
+        ),
+        (
+            "a job event, which reports neither a run nor a dataset",
+            json!({
+                "eventTime": "2024-05-06T07:08:09Z",
+                "producer": PRODUCER,
+                "schemaURL": SCHEMA_URL,
+                "job": { "name": "j" },
+            })
+            .to_string(),
+            MISSING_FIELDS,
+        ),
+        (
+            "a job event naming its namespace too",
+            json!({
+                "eventTime": "2024-05-06T07:08:09Z",
+                "producer": "https://github.com/OpenLineage/OpenLineage",
+                "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/JobEvent",
+                "job": { "namespace": "etl.ns", "name": "j" },
+            })
+            .to_string(),
+            MISSING_FIELDS,
         ),
     ];
-    for (case, payload) in refused {
+    for (case, payload, expected) in refused {
         let (status, body) = call(&router, "PostLineageEvent", &json!({ "Event": payload })).await;
         assert_eq!(
             status, 400,
@@ -674,10 +785,8 @@ async fn a_payload_that_is_no_open_lineage_event_is_refused() {
         );
         assert_eq!(
             error_message(&body),
-            "The event is not in OpenLineage format. Only OpenLineage run events and dataset \
-             events are supported.",
-            "case {case:?}: expected the one sentence every unreadable payload is refused with, \
-             got {body}"
+            expected,
+            "case {case:?}: expected the sentence this failure is refused with, got {body}"
         );
     }
     // Nothing the refusals named reached the graph.
@@ -697,7 +806,8 @@ async fn a_payload_that_is_no_open_lineage_event_is_refused() {
 }
 
 /// An identifier this catalog holds no lineage node under is refused with the modelled
-/// `EntityNotFoundException`, naming the identifier the request addressed.
+/// `EntityNotFoundException`, whose message is empty: the lineage surface words no sentence
+/// for a node it holds nothing under, and echoes no identifier back.
 #[tokio::test]
 async fn an_identifier_that_reaches_no_node_is_refused() {
     let router = emulator();
@@ -734,8 +844,8 @@ async fn an_identifier_that_reaches_no_node_is_refused() {
         );
         assert_eq!(
             error_message(&body),
-            format!("Lineage node {case} not found."),
-            "case {case:?}: expected the miss to name the identifier addressed, got {body}"
+            "",
+            "case {case:?}: expected the miss to carry the error class and no text, got {body}"
         );
     }
 }

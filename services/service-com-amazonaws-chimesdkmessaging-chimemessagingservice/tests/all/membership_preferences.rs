@@ -19,6 +19,8 @@
 //!    another member, an outsider and a banned member are all refused HTTP 403.
 //! 4. A `FilterRule` the service cannot parse is refused HTTP 400 with the parser's reading
 //!    of where the rule stopped being JSON, and nothing is written.
+//! 5. A `FilterRule` that IS JSON but is not a JSON OBJECT is refused HTTP 400 stating that
+//!    the filter is not an object, and nothing is written.
 
 use serde_json::{json, Value};
 
@@ -696,6 +698,101 @@ async fn a_filter_rule_that_is_not_json_is_refused_with_the_parsers_reading() {
             accepted,
             "case {:?}: the readable rule must be the one reported",
             case.label
+        );
+    }
+}
+
+/// RULE: a `FilterRule` is the "simple JSON object" the member documents
+/// (`smithy_query(query="doc",shape="PushNotificationPreferences",member="FilterRule")`), so a
+/// rule that parses as any OTHER JSON value carries no members for a message's attributes to
+/// be matched against and is refused HTTP 400 `BadRequestException` stating that the filter is
+/// not an object — and the refused request writes nothing.
+///
+/// The rows span the JSON values a document can be beside an object: each scalar type (number,
+/// both booleans, null, string), an array — empty and carrying objects — and a document
+/// surrounded by the whitespace JSON allows, so the verdict follows the value's TYPE rather
+/// than its text. The last rows are the objects the rule admits, including the empty one.
+#[tokio::test]
+async fn a_filter_rule_that_is_not_a_json_object_is_refused() {
+    /// What the refusal states for a rule that parses as some other JSON value. Stated here
+    /// rather than read from the implementation: the sentence is what the service owes its
+    /// callers.
+    const NOT_AN_OBJECT: &str = "Filter rule is invalid: Filter is not an object.";
+
+    // (case, the `FilterRule` the request carries, whether the service admits it)
+    let cases: [(&str, &str, bool); 12] = [
+        ("a number", "5", false),
+        ("a negative fraction", "-0.5", false),
+        ("the true literal", "true", false),
+        ("the false literal", "false", false),
+        ("the null literal", "null", false),
+        ("a JSON string", r#""hockey""#, false),
+        ("an empty array", "[]", false),
+        (
+            "an array of conditions",
+            r#"[{"chime.mobile.pushNotification.messageAttributes.sport":["hockey"]}]"#,
+            false,
+        ),
+        ("a scalar surrounded by whitespace", "  7\n", false),
+        ("an empty object", "{}", true),
+        (
+            "an object surrounded by whitespace",
+            "  {\n\"a\":[\"b\"]}\t",
+            true,
+        ),
+        (
+            "an object of one condition",
+            r#"{"chime.mobile.pushNotification.messageAttributes.sport":["hockey"]}"#,
+            true,
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    for (index, (case, filter_rule, admitted)) in cases.iter().enumerate() {
+        let channel = emulator
+            .channel(case, &format!("prefs-object-{index}"), "UNRESTRICTED", "PUBLIC")
+            .await;
+        seed_member(&emulator, case, &channel, MEMBER).await;
+        let wanted = preferences("FILTERED", Some(filter_rule));
+
+        let reply = put(&emulator, MEMBER, &channel, MEMBER, &wanted).await;
+        if *admitted {
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: a rule that IS an object must be accepted, got {} {:?}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                get(&emulator, MEMBER, &channel, MEMBER).await.body["Preferences"],
+                wanted,
+                "case {case:?}: the accepted rule must be the one reported"
+            );
+            continue;
+        }
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: a rule that is not an object must answer 400, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error_code(),
+            "BadRequestException",
+            "case {case:?}: wrong error code, body {:?}",
+            reply.body
+        );
+        assert_eq!(
+            reply.error_message(),
+            NOT_AN_OBJECT,
+            "case {case:?}: wrong refusal message, body {:?}",
+            reply.body
+        );
+        assert_eq!(
+            get(&emulator, MEMBER, &channel, MEMBER)
+                .await
+                .body
+                .get("Preferences"),
+            None,
+            "case {case:?}: the refused PUT must have written nothing"
         );
     }
 }

@@ -13,11 +13,12 @@
 //! it, so consecutive rows quote the same usage under different offerings — what
 //! a client comparing offerings for the usage it runs reads down.
 //!
-//! The paging is the resumable cursor the sibling offerings search uses: a
-//! search answers with one page — the caller's `maxResults`, or the service's
-//! own page when the caller names none — and hands back the cursor to resume
-//! at. Only a RESUMED answer with no more results to return carries a null
-//! `nextToken`.
+//! The paging is the resumable cursor the sibling offerings search uses
+//! ([`crate::state::search_page`]): a search answers with one page — the
+//! caller's `maxResults`, or the service's own page when the caller names none —
+//! and mints its continuation from the page it SERVED, so a page that came back
+//! full carries the cursor to resume at and only a page that came back short of
+//! the size asked for carries no `nextToken`.
 //!
 //! ## Shape of an operation
 //!

@@ -19,6 +19,8 @@ pub struct UpdateMetricContentInput {
     pub metric_calculation: Option<MetricCalculation>,
     pub unit: Option<String>,
     pub positive_trend_indicator: Option<String>,
+    pub related_event_sources: Option<Vec<RelatedEventSource>>,
+    pub primary_event_source: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#UpdateMetricContentResponse")]

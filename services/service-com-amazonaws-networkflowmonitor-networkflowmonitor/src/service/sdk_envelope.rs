@@ -17,6 +17,14 @@
 //! what makes the id inside a message and the id in the header one value. Everything else is
 //! passed through exactly as the renderer wrote it: the status, the headers and every byte of
 //! the body.
+//!
+//! The one other thing this layer decides is the two refusals this service takes from the
+//! REQUEST LINE, before the operation its route names is asked for anything
+//! ([`super::front_door`]): an over-long request target, and a tagging `resourceArn` of
+//! another vendor. Neither can be decided behind the door — the first is read before anything
+//! is parsed out of the target, the second before the boundary applies the member's own
+//! constraints or the store is asked to resolve it — and both are answered under the id this
+//! layer decided, like every other answer of this service.
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::service_common::query_error_envelope::{
@@ -56,11 +64,15 @@ fn report_under(resp: RtResponse, request_id: &str) -> RtResponse {
 /// ONE request id: decided as this layer is entered, readable by the handler that states it in
 /// its own words, and reported on whatever was answered ([`report_under`]).
 ///
-/// It adds nothing else and holds no operation of its own: the request, the service and the
-/// context are handed to the modelled operation unchanged, so deserialization, validation, the
-/// handler and every status, code and sentence of the answer stay the framework's and the
-/// operation's own. The routing table holds only generated operations, so the lookup below can
-/// never resolve back to this type.
+/// What it adds to the request is the two refusals this service decides from the request LINE
+/// alone ([`super::front_door`]), which are answered here because neither can be decided
+/// behind the door: an over-long request target is refused before anything is parsed out of
+/// it, and a tagging `resourceArn` of another vendor before the boundary applies the member's
+/// own constraints or the store is asked to resolve it. Everything else is handed to the
+/// modelled operation unchanged — the request, the service and the context — so
+/// deserialization, validation, the handler and every status, code and sentence of the answer
+/// stay the framework's and the operation's own. The routing table holds only generated
+/// operations, so the lookup below can never resolve back to this type.
 ///
 /// It is the one layer every response an operation of this service produced passes through — a
 /// success, a modelled refusal, and a constraint refusal raised while an operation was being
@@ -80,6 +92,11 @@ impl ErasedOperation for SdkEnvelopeOperation {
             // built, and the answer is then reported under that very id.
             answered_under_one_request_id(
                 async move {
+                    // The refusals decided from the request line alone, answered before the
+                    // operation the routing key names is asked for anything.
+                    if let Some(refused) = super::front_door::refusal(svc, req) {
+                        return refused;
+                    }
                     // `override_operation` hands this type back only for a request the routing
                     // table can serve, so the lookup resolves; a request it cannot serve keeps
                     // the framework's routing-error answer either way.

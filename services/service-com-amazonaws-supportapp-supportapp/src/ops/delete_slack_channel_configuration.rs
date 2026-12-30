@@ -7,15 +7,15 @@
 //! `ListSlackChannelConfigurations` no longer reports it and a later
 //! `UpdateSlackChannelConfiguration` of it answers `ResourceNotFoundException`.
 //!
-//! This operation acts on a configuration that must ALREADY EXIST, so the resource the
-//! request identifies is what settles the answer: a `(teamId, channelId)` pair this account
-//! holds no configuration for is the modelled `ResourceNotFoundException` (404), whatever
-//! the account's workspace registry holds for that `teamId` — there is nothing to remove
-//! either way, and a workspace the account has not registered holds no configuration of its
-//! own. That is also what a repeated delete answers. The `ConflictException` (409) its
-//! documentation words over the three channel-configuration writes is the answer of the one
-//! that ADDS a configuration TO a workspace (`CreateSlackChannelConfiguration`), which is
-//! the call a workspace has to be registered for. See
+//! A Slack channel configuration lives INSIDE a Slack workspace this account has added, so
+//! the workspace the request names is resolved in the account's registry BEFORE the
+//! configuration the request identifies: a `teamId` the registry does not hold is the
+//! modelled `ConflictException` (409), the condition that error's own documentation names
+//! first — "Add, update, or delete a Slack channel configuration before you add a Slack
+//! workspace to your Amazon Web Services account" — over this deleting write among the
+//! three. Inside a workspace the account HAS added, a `(teamId, channelId)` pair it holds
+//! no configuration for is the modelled `ResourceNotFoundException` (404): there is nothing
+//! to remove, which is also what a repeated delete answers. See
 //! [`crate::state::ComAmazonawsSupportappSupportappState::unregistered_workspace_conflict`].
 //!
 //! ## Shape of an operation
@@ -201,14 +201,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // The configuration the request IDENTIFIES is resolved first, and a pair this
-        // account holds none for is the modelled `ResourceNotFoundException` — "the
-        // specified resource is missing or doesn't exist, such as an account alias, Slack
-        // channel configuration, or Slack workspace configuration" — whatever the account's
-        // workspace registry holds for the `teamId`: there is no configuration to remove
-        // either way, and that is what this answer tells the caller. It is also what a
-        // repeated delete answers. WHICH configuration the pair names, and how a miss is
-        // worded, is the state module's rule
+        // The precondition `ConflictException` documents over every channel-configuration
+        // write, this deleting one among them: "Add, update, or delete a Slack channel
+        // configuration before you add a Slack workspace to your Amazon Web Services
+        // account." A configuration lives inside a workspace the account has added, so the
+        // workspace the request names is resolved in the registry before the configuration
+        // the request identifies — a `teamId` the registry does not hold names no workspace
+        // this account could delete a channel configuration in. Checked after the input
+        // rules above, because a request that does not satisfy the model's own constraints
+        // is refused before any account state is consulted, and read through the state
+        // module's rule
+        // ([`crate::state::ComAmazonawsSupportappSupportappState::unregistered_workspace_conflict`]),
+        // the one the other two writes settle this precondition with.
+        if let Some(message) = store.unregistered_workspace_conflict(&input.team_id) {
+            return Err(DeleteSlackChannelConfigurationErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // Inside that workspace the configuration the request IDENTIFIES is resolved, and a
+        // pair this account holds none for is the modelled `ResourceNotFoundException` —
+        // "the specified resource is missing or doesn't exist, such as an account alias,
+        // Slack channel configuration, or Slack workspace configuration": there is no
+        // configuration to remove, and that is what this answer tells the caller. It is also
+        // what a repeated delete answers. WHICH configuration the pair names, and how a miss
+        // is worded, is the state module's rule
         // ([`crate::state::ComAmazonawsSupportappSupportappState::remove_channel_configuration`]);
         // this handler only lifts the answer it gives into this operation's error enum.
         if let Err(message) = store.remove_channel_configuration(&input.team_id, &input.channel_id)

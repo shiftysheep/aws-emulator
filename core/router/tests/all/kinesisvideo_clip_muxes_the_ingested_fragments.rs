@@ -22,11 +22,11 @@
 //! declares codec private data at all, and how many fragments of how many frames the
 //! session submitted.
 //!
-//! The archived-document half of the fixture below is written for this target's remaining
-//! importers; the suites that moved into the Kinesis Video Streams crate read the same
-//! document from
-//! `services/service-com-amazonaws-kinesisvideo-kinesisvideo-20170930/tests/all/kinesisvideo_archived_media_fixture.rs`,
-//! so a change to the container's shape belongs in both.
+//! The ARCHIVED-document half of this family's fixture is no longer written here: the
+//! suites that seeded an archive directly moved into the Kinesis Video Streams crate, and
+//! they read that document from
+//! `services/service-com-amazonaws-kinesisvideo-kinesisvideo-20170930/tests/all/kinesisvideo_archived_media_fixture.rs`.
+//! What stays here is the SUBMITTED container this suite ingests over the wire.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -181,40 +181,6 @@ pub(crate) fn frame(marker: u8) -> Vec<u8> {
 /// frames spaced a frame apart, with the track declaring `codec_private` or nothing.
 fn container(clusters: usize, frames_each: usize, codec_private: Option<Vec<u8>>) -> Vec<u8> {
     document(clusters, frames_each, codec_private, submitted_frame)
-}
-
-/// One ARCHIVED fragment as this family holds it: a Matroska document of its own —
-/// one Cluster, one frame that `marker` makes distinct — declaring the H.264 track
-/// and the decoder configuration record of that track.
-///
-/// Kinesis Video Streams archives every fragment as such a document, and the reads
-/// of the archive look inside it: a streaming session determines the type of its
-/// media "from the codec IDs of the tracks in the first fragment" and its
-/// initialization fragment from that track's codec private data. So a suite that
-/// seeds an archive directly seeds this, the container an ingest would have
-/// written, rather than a bare marker no read can classify.
-pub(crate) fn archived_fragment(marker: u8) -> Vec<u8> {
-    archived_fragment_placed(MILLISECOND_SCALE_NANOS, &[(0, marker)])
-}
-
-/// One ARCHIVED fragment whose frames sit where the caller places them: the document
-/// [`archived_fragment`] writes, declaring `scale_nanos` nanoseconds per timecode tick
-/// and carrying one frame per entry of `placed` — (the frame's offset from the Cluster
-/// timecode, in those ticks; the marker that makes its bytes distinct).
-///
-/// What a suite about the TIMELINE a read writes those frames on seeds: the offsets and
-/// the tick a container declares are what put a frame at an instant, so they are the
-/// fixture's parameters rather than constants.
-pub(crate) fn archived_fragment_placed(scale_nanos: u64, placed: &[(i16, u8)]) -> Vec<u8> {
-    let frames: Vec<(i16, Vec<u8>)> = placed
-        .iter()
-        .map(|(offset_ticks, marker)| (*offset_ticks, frame(*marker)))
-        .collect();
-    written_document(
-        scale_nanos,
-        Some(&avc_record()),
-        &[cluster_body(0, &frames)],
-    )
 }
 
 /// The Matroska document of `clusters` Clusters of `frames_each` frames, each frame

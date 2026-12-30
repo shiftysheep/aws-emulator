@@ -996,6 +996,11 @@ impl Provisioner {
             Self::EksIdentityProviderConfig => {
                 describe_eks_identity_provider_config(ctx, region, resource).await
             }
+            // Read back by the same cluster-and-identity pair each delete uses.
+            Self::EksCapability => describe_eks_capability(ctx, region, resource).await,
+            Self::EksCertificateAuthority => {
+                describe_eks_certificate_authority(ctx, region, resource).await
+            }
             Self::ApiGatewayDomainName => {
                 describe_apigateway_domain_name(ctx, region, physical_resource_id).await
             }

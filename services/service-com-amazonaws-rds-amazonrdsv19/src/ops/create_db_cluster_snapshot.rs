@@ -176,6 +176,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // any of it is kept.
         crate::state::check_tag_list(input.tags.as_ref())
             .map_err(CreateDBClusterSnapshotError::validation)?;
+        // The reserved namespaces bind the caller that named these tags; the list checked
+        // here is the REQUEST's own, not the one merged with the source cluster's below,
+        // whose keys are that cluster's rather than this request's.
+        crate::state::check_reserved_tag_namespace(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(CreateDBClusterSnapshotError::invalid_parameter_value)?;
         // "This parameter is stored as a lowercase string", so the key folds the same way
         // every cluster-snapshot lookup does.
         let snapshot_key = input.db_cluster_snapshot_identifier.to_ascii_lowercase();

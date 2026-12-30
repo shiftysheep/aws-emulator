@@ -90,8 +90,8 @@ fn translated_text(body: &Value) -> String {
 /// The text this service answers a translation of a text with: the words of
 /// that text in the target language, each written as the terms of the custom
 /// terminology the request named and then this service's own bilingual lexicon
-/// write it, with a word neither of them holds carried through as it was
-/// written and everything that is not a word left where it stood. Each row
+/// write it — a word written in another form of a headword through that
+/// headword — and everything that is not a word left where it stood. Each row
 /// below states the answer it expects in full, so what the wire carries is
 /// checked against a written-out translation rather than against the
 /// translation path itself.
@@ -1248,6 +1248,146 @@ async fn the_comparison_allowance_belongs_to_the_request_not_the_text_node() {
             error_code(&body),
             "LimitExceededException",
             "case {case:?}: got {body}"
+        );
+    }
+}
+
+/// The text of each `span` element of a document, in the order they occur.
+///
+/// The fixtures below write no `span` inside another, so the text of one is what
+/// stands between its start tag and the end tag that follows.
+fn span_texts(document: &str) -> Vec<String> {
+    document
+        .match_indices("<span")
+        .filter_map(|(start, _)| {
+            let element = &document[start..];
+            let text = element.find('>')? + 1;
+            let end = element.find("</span>")?;
+            Some(element.get(text..end)?.to_string())
+        })
+        .collect()
+}
+
+/// A text node the markup does not protect comes back with every word of it in
+/// the TARGET language: a word the lexicons list, and equally a word English
+/// derives from one of their headwords. Only the text of an element carrying
+/// `translate="no"` comes back in the source language, byte for byte.
+///
+/// Each row writes the same phrase twice, once in a plain `span` and once in a
+/// protected one, so the two readings of one phrase are compared in one answer.
+/// The rows span what the rule generalises over: the target language, the kind of
+/// affix the phrase's words are derived with, and where in the phrase the derived
+/// word stands. The assertion is the rule — none of the phrase's own words
+/// survives in the answered span — rather than one written-out translation, which
+/// the lexicon's own tests pin word by word.
+#[tokio::test]
+async fn an_unprotected_text_node_carries_no_word_of_the_source_language() {
+    struct Row {
+        case: &'static str,
+        /// The language the document is translated into.
+        target: &'static str,
+        /// The phrase both spans carry.
+        phrase: &'static str,
+    }
+
+    let rows = [
+        Row {
+            case: "an adjective derived from a noun, into German",
+            target: "de",
+            phrase: "the old wooden bridge",
+        },
+        Row {
+            case: "the same phrase into Spanish",
+            target: "es",
+            phrase: "the old wooden bridge",
+        },
+        Row {
+            case: "the same phrase into Portuguese",
+            target: "pt",
+            phrase: "the old wooden bridge",
+        },
+        Row {
+            case: "a privative suffix",
+            target: "de",
+            phrase: "a waterless river",
+        },
+        Row {
+            case: "a negating prefix",
+            target: "fr",
+            phrase: "unhappy friends",
+        },
+        Row {
+            case: "a superlative and an adverb",
+            target: "it",
+            phrase: "the oldest bridge stands quietly",
+        },
+        Row {
+            case: "a resemblance adjective and a relation noun",
+            target: "de",
+            phrase: "childlike friendship",
+        },
+    ];
+
+    let router = router();
+    for row in &rows {
+        let document = format!(
+            "<html><body><p>Every summer we walk across <span>{}</span> to the village \
+             market, past <span translate=\"no\">{}</span>.</p></body></html>",
+            row.phrase, row.phrase
+        );
+        let (status, answered) = call(
+            &router,
+            "TranslateDocument",
+            &document_body(document.as_bytes(), CONTENT_TYPE_HTML, "en", row.target, &[]),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: TranslateDocument answered {answered}",
+            row.case
+        );
+        let translated = translated_text(&answered);
+        assert_eq!(
+            tags(&translated),
+            tags(&document),
+            "case {:?}: the markup must come back as it went in, got {translated:?}",
+            row.case
+        );
+        let spans = span_texts(&translated);
+        assert_eq!(
+            spans.len(),
+            2,
+            "case {:?}: both spans come back, got {translated:?}",
+            row.case
+        );
+        let (served, protected) = (&spans[0], &spans[1]);
+        assert_eq!(
+            protected, row.phrase,
+            "case {:?}: the protected span is byte-identical, got {protected:?}",
+            row.case
+        );
+        assert!(
+            !served.trim().is_empty() && served != row.phrase,
+            "case {:?}: the unprotected span carries a translation, got {served:?}",
+            row.case
+        );
+        let written: Vec<String> = served
+            .to_lowercase()
+            .split_whitespace()
+            .map(ToString::to_string)
+            .collect();
+        for word in row.phrase.split_whitespace() {
+            assert!(
+                !written.iter().any(|answered| *answered == word.to_lowercase()),
+                "case {:?}: the source word {word:?} survives in {served:?}",
+                row.case
+            );
+        }
+        assert_eq!(
+            string_at(&answered, "/TargetLanguageCode"),
+            row.target,
+            "case {:?}: got {answered}",
+            row.case
         );
     }
 }

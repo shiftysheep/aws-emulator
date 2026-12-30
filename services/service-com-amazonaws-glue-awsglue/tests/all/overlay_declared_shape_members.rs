@@ -250,6 +250,43 @@ async fn reported_projections(router: &MultiServiceRouter) -> Vec<Reported> {
         modelled: &["Name", "Role", "Command", "GlueVersion", "AutoUpgradeMetadata"],
     });
 
+    // The assessment of that definition, read as a resource of its own: the instants it was
+    // created and last changed at, the release the job is running, where its results go and the
+    // configuration blocks it runs under, beside the identity and status members the snapshot
+    // declares.
+    let job = ok(router, "GetJob", &json!({ "JobName": on_the_channel })).await;
+    let analysis_id = job["Job"]["AutoUpgradeMetadata"]["AnalysisId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a job on the channel names its analysis, got {job}"))
+        .to_string();
+    rows.push(Reported {
+        case: "GetJobUpgradeAnalysisResponse, read by GetJobUpgradeAnalysis",
+        body: ok(
+            router,
+            "GetJobUpgradeAnalysis",
+            &json!({ "jobName": on_the_channel, "analysisId": analysis_id }),
+        )
+        .await,
+        added: &[
+            "createdOn",
+            "lastModifiedOn",
+            "currentVersion",
+            "resultPath",
+            "encryptionSettings",
+            "logConfiguration",
+            "runConfiguration",
+            "validationConfigurations",
+        ],
+        modelled: &[
+            "jobName",
+            "analysisId",
+            "status",
+            "sourceVersion",
+            "targetVersion",
+            "analysisType",
+        ],
+    });
+
     // A session: the timeout its create named, beside the role and status the snapshot targets
     // at its own role-ARN and status shapes.
     ok(

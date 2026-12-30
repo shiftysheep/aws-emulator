@@ -307,6 +307,28 @@ impl Provisioner {
                 )?;
                 eks_identity_provider_config_readiness(ctx, region, &identity).await
             }
+            // A capability is `CREATING` while Amazon EKS provisions the infrastructure that
+            // runs its software, so nothing is reconciling anything in the cluster yet: the
+            // resource is held open until that service reports it `ACTIVE`, read by the
+            // cluster the declaration names and the capability's own name. A certificate
+            // authority is held open on its trust DISTRIBUTION, which is what says the
+            // cluster's managed components trust it ([`eks_capabilities`]).
+            Self::EksCapability => {
+                let identity = eks_capability_identity(
+                    eks_capabilities::EKS_CAPABILITY,
+                    declared,
+                    physical_resource_id,
+                )?;
+                eks_capability_readiness(ctx, region, &identity).await
+            }
+            Self::EksCertificateAuthority => {
+                let identity = eks_child_identity(
+                    eks_capabilities::EKS_CERTIFICATE_AUTHORITY,
+                    declared,
+                    physical_resource_id,
+                )?;
+                eks_certificate_authority_readiness(ctx, region, &identity).await
+            }
             // `CreateKnowledgeBase` answers 202 with the knowledge base `CREATING` — "the
             // knowledge base is being created", in which it cannot be queried — so the
             // resource's creation is finished once Amazon Bedrock Agent reports it `ACTIVE`.
@@ -915,14 +937,34 @@ impl Provisioner {
     ///
     /// `Err` is the owning service's own refusal of the READ: the caller decides what an
     /// unanswered read means, exactly as it does for [`Self::readiness`].
+    ///
+    /// `declared` is the resource's own property document, for the types whose read is
+    /// addressed by a PARENT the declaration names beside the resource's own identifier — a
+    /// child of a cluster, say — exactly as [`Self::readiness`] is given it. `None` is a
+    /// declaration the caller does not know, which is the same refusal that read gets there.
     pub(crate) async fn ready_attributes(
         self,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         region: &str,
         resource_type: &str,
         physical_resource_id: &str,
+        declared: Option<&Value>,
     ) -> Result<BTreeMap<String, String>, Refusal> {
         match self {
+            // A capability's `Status` is not the one its create answered once Amazon EKS has
+            // brought it up, and the `Version` of the software that service installed is its
+            // own to report, so the type's attributes are read off the capability again when
+            // it reports it `ACTIVE` — which is what a stack output reading one publishes.
+            // Read by the cluster the declaration names and the capability's own name, exactly
+            // as its readiness is.
+            Self::EksCapability => {
+                let identity = eks_capability_identity(
+                    eks_capabilities::EKS_CAPABILITY,
+                    declared,
+                    physical_resource_id,
+                )?;
+                Box::pin(eks_capability_ready_attributes(ctx, region, &identity)).await
+            }
             // `DomainStatus$Endpoint` is "the domain-specific endpoint used to submit index,
             // search, and data upload requests", and a domain still being provisioned has no
             // such endpoint — nor the dual-stack or VPC hosts beside it — so the create's
@@ -1764,6 +1806,28 @@ impl Provisioner {
                     physical_resource_id,
                 )?;
                 eks_identity_provider_config_removal(ctx, region, &identity).await
+            }
+            // The capability and the certificate authority are two more children of a cluster
+            // whose removal that service carries out asynchronously: the capability is
+            // reported `DELETING` while the infrastructure that ran it is torn down, and the
+            // authority goes on being reported while its trust is withdrawn from the cluster's
+            // managed components, so neither is gone when the delete answers and each is held
+            // open on Amazon EKS's own read of it ([`eks_capabilities`]).
+            Self::EksCapability => {
+                let identity = eks_capability_identity(
+                    eks_capabilities::EKS_CAPABILITY,
+                    declared,
+                    physical_resource_id,
+                )?;
+                eks_capability_removal(ctx, region, &identity).await
+            }
+            Self::EksCertificateAuthority => {
+                let identity = eks_child_identity(
+                    eks_capabilities::EKS_CERTIFICATE_AUTHORITY,
+                    declared,
+                    physical_resource_id,
+                )?;
+                eks_certificate_authority_removal(ctx, region, &identity).await
             }
             // The association's delete is the same `PutClusterCapacityProviders` its create is,
             // with nothing associated, so it leaves the cluster's attachments

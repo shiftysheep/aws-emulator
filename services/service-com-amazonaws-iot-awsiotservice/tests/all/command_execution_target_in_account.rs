@@ -9,18 +9,20 @@
 //! all carries no account to read it in and is the modelled `ValidationException` (HTTP 400)
 //! naming the member, on either operation.
 //!
-//! A REMOVAL resolves the device it deletes from, so `DeleteCommandExecution` reads every
-//! value that can name no device this account holds something of — another account's or
-//! another partition's ARN, another service's, another IoT resource type's, a `thing/` ARN
-//! whose name no `/things/{thingName}` request could address, and an ARN of this account's own
-//! form naming a device the REGISTRY does not hold and no execution addresses — as a device
-//! holding no execution to remove. It models no access-denied error and no not-found error
+//! A REMOVAL is authorized against the device it deletes from, so `DeleteCommandExecution`
+//! refuses every value that names no device the account HOLDS — another account's ARN,
+//! another service's, another IoT resource type's, a `thing/` ARN whose name no
+//! `/things/{thingName}` request could address, and an ARN of this account's own form naming a
+//! device neither the REGISTRY holds nor any stored execution is addressed to — on the ARN
+//! itself, ahead of the request's own
+//! members: HTTP 403 with the access-denied shape the layer in front of the service renders
+//! and its fixed sentence, which is not one of the errors this operation models
 //! (`smithy_query(query="operation",operation="DeleteCommandExecution")`:
 //! `ConflictException`, `InternalServerException`, `ThrottlingException`,
-//! `ValidationException`), so such a request has nothing to delete and answers the modelled
-//! success — HTTP 200 with the empty body — while a delete carrying an `executionId` outside
-//! its modelled pattern is refused on THAT member, as the model's own walk refuses it, before
-//! any target is resolved.
+//! `ValidationException`) because it is that layer's answer rather than a handler's. A device
+//! the account DOES hold something of is the caller's to address, and an `executionId` it
+//! holds nothing under leaves the removal nothing to do: the modelled success, HTTP 200 with
+//! the empty body, the operation modelling no not-found error.
 //!
 //! The REPORT of one execution takes no such decision: it models no access-denied error, so
 //! every one of those values is a device this account holds no execution of, answered with
@@ -223,6 +225,26 @@ fn assert_nothing_to_delete(reply: &Reply, case: &str) {
     );
 }
 
+/// Assert `reply` is the authorization refusal the REMOVAL answers a target outside this
+/// account with: HTTP 403, the access-denied shape the layer in front of the service renders,
+/// and that layer's fixed sentence under the capitalised `Message`.
+fn assert_target_refused(reply: &Reply, case: &str) {
+    assert_eq!(
+        (reply.status, reply.code()),
+        (
+            403,
+            "AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/"
+        ),
+        "case {case:?}: expected the access-denied refusal of the target, got {reply:?}"
+    );
+    assert_eq!(
+        reply.sentence(),
+        "targetArn not found in account",
+        "case {case:?}: expected the target refusal's fixed sentence, got {:?}",
+        reply.sentence()
+    );
+}
+
 /// Assert `reply` is the modelled refusal of the `executionId` MEMBER, which a delete answers
 /// whatever its target names.
 fn assert_malformed_execution_id(reply: &Reply, case: &str) {
@@ -255,12 +277,13 @@ fn assert_execution_not_found(reply: &Reply, case: &str, execution_id: &str, tar
     );
 }
 
-/// RULE: a `targetArn` that can name no device this account holds something of leaves the
-/// REMOVAL nothing to delete, whatever the `executionId` the model admits looks like, while
-/// the REPORT answers the modelled not-found for an `executionId` the model admits — and both
-/// answer the constraint violation for one the model does not admit.
+/// RULE: a `targetArn` that can name no device of this account is a device the REMOVAL may
+/// not address at all, so the removal is refused on the ARN ahead of the request's own
+/// members, whatever the `executionId` looks like, while the REPORT — which takes no such
+/// decision — answers the modelled not-found for an `executionId` the model admits and the
+/// constraint violation for one it does not.
 #[tokio::test]
-async fn a_target_that_names_no_device_of_the_account_leaves_nothing_to_delete() {
+async fn a_target_that_names_no_device_of_the_account_is_refused_on_the_arn() {
     let emulator = Emulator::new();
     // One device the registry holds and one only an execution addresses, so every row below
     // is about the ARN the request carried rather than about an empty account.
@@ -275,8 +298,8 @@ async fn a_target_that_names_no_device_of_the_account_leaves_nothing_to_delete()
             WELL_FORMED_EXECUTION_ID,
         ),
         (
-            // The request's own members are checked before any target is resolved, so the
-            // executionId's modelled pattern is what answers the delete of this row.
+            // The target the removal may not address is read BEFORE the request's own
+            // members, so the executionId's modelled pattern is not what answers its delete.
             "the same ARN, with an executionId outside its modelled pattern".to_string(),
             format!("arn:aws:iot:{REGION}:111122223333:thing/registered-device"),
             MALFORMED_EXECUTION_ID,
@@ -319,21 +342,18 @@ async fn a_target_that_names_no_device_of_the_account_leaves_nothing_to_delete()
         }
         let deleted = emulator.delete_execution(execution_id, &target_arn).await;
         let deleted_case = format!("DeleteCommandExecution: {case}");
-        if execution_id == MALFORMED_EXECUTION_ID {
-            assert_malformed_execution_id(&deleted, &deleted_case);
-        } else {
-            assert_nothing_to_delete(&deleted, &deleted_case);
-        }
+        assert_target_refused(&deleted, &deleted_case);
     }
 }
 
 /// RULE: an ARN of this account's own form naming a device the account holds NOTHING of names
-/// a device with no execution to remove, so the REMOVAL has nothing to delete, while the
-/// REPORT — which answers from the execution store — reaches the store and refuses the
-/// `executionId` as the modelled not-found; where that member is outside its modelled pattern,
-/// both answer the constraint violation it is.
+/// no device the REMOVAL may delete from, so the removal is refused on the ARN ahead of the
+/// request's own members, while the REPORT — which answers from the execution store and takes
+/// no such decision — reaches the store and refuses the `executionId` as the modelled
+/// not-found; where that member is outside its modelled pattern the report answers the
+/// constraint violation it is.
 #[tokio::test]
-async fn a_device_the_account_holds_nothing_of_is_read_from_and_leaves_nothing_to_delete() {
+async fn a_device_the_account_holds_nothing_of_is_read_from_and_refused_by_the_removal() {
     let emulator = Emulator::new();
     emulator.create_thing("registered-device").await;
     emulator.start_execution_against("addressed-device", WELL_FORMED_EXECUTION_ID);
@@ -359,23 +379,14 @@ async fn a_device_the_account_holds_nothing_of_is_read_from_and_leaves_nothing_t
     let malformed = emulator
         .get_execution(MALFORMED_EXECUTION_ID, &target_arn)
         .await;
-    assert_eq!(
-        (malformed.status, malformed.code()),
-        (400, "ValidationException"),
-        "an executionId outside its modelled pattern is the constraint violation, got \
-         {malformed:?}"
-    );
+    assert_malformed_execution_id(&malformed, "GetCommandExecution with a malformed id");
 
-    // The REMOVAL has nothing to delete for that same device, and an `executionId` the model
-    // refuses is refused on the member.
+    // The REMOVAL may not delete from a device the account holds nothing of, whatever the
+    // `executionId` looks like.
     for execution_id in [WELL_FORMED_EXECUTION_ID, MALFORMED_EXECUTION_ID] {
         let deleted = emulator.delete_execution(execution_id, &target_arn).await;
         let case = format!("DeleteCommandExecution with {execution_id}");
-        if execution_id == MALFORMED_EXECUTION_ID {
-            assert_malformed_execution_id(&deleted, &case);
-        } else {
-            assert_nothing_to_delete(&deleted, &case);
-        }
+        assert_target_refused(&deleted, &case);
     }
 }
 
@@ -434,11 +445,7 @@ async fn a_target_the_account_holds_is_addressed() {
         // The DELETE resolves the same target: an executionId the device holds nothing under
         // leaves nothing to remove.
         let deleted = emulator.delete_execution("execution-nobody-started", &target_arn).await;
-        assert_eq!(
-            deleted.status, 200,
-            "case {case:?}: deleting an executionId the device holds nothing under removes \
-             nothing and answers 200, got {deleted:?}"
-        );
+        assert_nothing_to_delete(&deleted, case);
     }
 }
 

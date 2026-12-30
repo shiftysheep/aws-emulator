@@ -271,6 +271,13 @@ pub const EXECUTION_ROLE_SESSION: &str = "SageMaker";
 /// caller unable to tell this TERMINAL refusal from that transient one.
 pub const PROCESSING_VALIDATION_SESSION: &str = "AnalyticsValidation";
 
+/// The session name SageMaker assumes a role under when it reads the Amazon S3 objects a WORKER
+/// UI TEMPLATE references — the identity a refusal of one of those reads names, for the same
+/// reason the two session names above are the ones their families' refusals carry: the
+/// component that performs the read opens its own session, and a client reads which component
+/// that was off the refusal.
+pub const TEMPLATE_PREVIEW_SESSION: &str = "TemplatePreview";
+
 /// What Amazon S3 ANSWERS a listing it refuses on the identity-based question: the principal
 /// the call was made by, the action it is not authorized to perform, the resource it was
 /// attempted on, and the IAM rule that withheld it.

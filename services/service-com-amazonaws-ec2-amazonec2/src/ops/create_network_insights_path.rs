@@ -183,26 +183,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with one of them ignored: "if you specify this parameter, you can't specify the
         // parameters for the source IP address or the destination port" (`FilterAtSource`),
         // and "if you specify this parameter, you can't specify the parameter for the
-        // destination IP address" (`FilterAtDestination`).
+        // destination IP address" (`FilterAtDestination`). The pair is named the way this
+        // surface's own recorded refusal names one — the member describing the end, then the
+        // filter scoping it ([`state::network_insights_path_parameters_cannot_both_be_included`]).
         if input.filter_at_source.is_some() {
             if input.source_ip.is_some() {
-                return Err(state::parameters_cannot_be_combined(
-                    "FilterAtSource",
+                return Err(state::network_insights_path_parameters_cannot_both_be_included(
                     "SourceIp",
+                    "FilterAtSource",
                 ));
             }
             if input.destination_port.is_some() {
-                return Err(state::parameters_cannot_be_combined(
-                    "FilterAtSource",
+                return Err(state::network_insights_path_parameters_cannot_both_be_included(
                     "DestinationPort",
+                    "FilterAtSource",
                 ));
             }
         }
         if input.filter_at_destination.is_some() && input.destination_ip.is_some() {
-            return Err(state::parameters_cannot_be_combined(
-                "FilterAtDestination",
+            return Err(state::network_insights_path_parameters_cannot_both_be_included(
                 "DestinationIp",
+                "FilterAtDestination",
             ));
+        }
+
+        // A path is analyzed BETWEEN two ends, and the destination end is named either by the
+        // resource there ("the ID or ARN of the destination", `Destination`) or by the address
+        // the source reaches it at (`FilterAtSource.DestinationAddress`) — so a request carrying
+        // neither has not said what to analyze toward at all. The model declares `Destination`
+        // optional because either member may name the end, which leaves the requirement to the
+        // service: a parameter the request did not carry is EC2's `MissingParameter`, naming both
+        // parameters ([`state::network_insights_path_destination_required`]). It is answered
+        // BEFORE the addresses the request did state are held to the form an address takes, so a
+        // caller is told what the request is missing rather than sent to correct an address that
+        // was never the problem — the order the request boundary answers the same requirement in
+        // for a value the MODEL's own rules refuse first
+        // (`crate::service::network_insights_path_requests`).
+        if !state::names_a_network_insights_path_destination(
+            input.destination.as_deref(),
+            input
+                .filter_at_source
+                .as_ref()
+                .and_then(|filter| filter.destination_address.as_deref()),
+        ) {
+            return Err(state::network_insights_path_destination_required());
         }
 
         // "The IP address of the source" / "of the destination" (`SourceIp` / `DestinationIp`)

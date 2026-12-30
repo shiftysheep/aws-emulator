@@ -75,6 +75,11 @@ pub mod parallel_data;
 /// them.
 pub mod bilingual;
 
+/// How a word English derives from one of the lexicons' headwords is read back
+/// to that headword, so a word no table lists is still answered in the target
+/// language.
+pub mod derivation;
+
 /// The bilingual lexicon for the Western European languages, as one table of
 /// English headwords.
 pub mod western_european;

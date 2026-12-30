@@ -11,6 +11,12 @@
 //! and answers the minted `TaskRunId` the run is addressed by, which is then one of the
 //! historic runs the transform's task run listing reports.
 //!
+//! Whether IAM lets the caller start a run over that transform at all is decided in FRONT of
+//! this handler, by the stage that authorizes a request addressing a machine learning transform
+//! ([`crate::service::ml_transform_authorization`]): a caller whose identity-based policies do
+//! not allow `glue:StartMLEvaluationTaskRun` on the transform the request names is refused
+//! `AccessDeniedException` before the `TransformId` is bounded or looked up here.
+//!
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation

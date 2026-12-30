@@ -3,14 +3,17 @@
 //! End-to-end tests for WHERE a paginated report resumes: the position its `Marker` names.
 //!
 //! RULE: a `Marker` is an opaque token naming the LAST record the page that issued it
-//! served, and a request carrying one is answered with the records BEYOND that position in
-//! the report's own order ("the response includes only records beyond the marker",
+//! served, and a request carrying one is answered with the records BEYOND that record in the
+//! report's own order ("the response includes only records beyond the marker",
 //! `DescribeDBParametersMessage$Marker`, and the same sentence on every `Marker` this front
-//! door serves). So the token is PLACED in that order rather than required to still BE a
-//! record of it: a page that was served before a record was removed still resumes at the
-//! records after it. Only a token this service's codec could not have produced at all names
-//! no position, and that is the one refusal — the modelled errors of these reports carry no
-//! other refusal for a well-formed token.
+//! door serves). The position it names is that RECORD: a token whose key the report does not
+//! hold — a key between two records, a key past every record, the key of a record dropped
+//! between the two calls, or bytes that are no key at all — names no position in the report
+//! and is refused with `InvalidParameterValue`, telling the caller to use the marker returned
+//! from the prior request or omit the member (recorded behaviour, in the behavioral corpus
+//! `simparity-behavioral-aws-v1`, check `neptune.describe-db-cluster-snapshots-page-size-
+//! below-twenty-and-unissued-marker-rejected`, where a report holding records answers a token
+//! it never issued with that refusal instead of an empty page).
 //!
 //! The rule is asserted over TABLES spanning what it generalises over:
 //!
@@ -20,11 +23,10 @@
 //!   read as a property of one source;
 //! * the page size: both bounds `MaxRecords` publishes ("Minimum 20, maximum 100");
 //! * where in the report the token points: its first record, its second, the middle, the
-//!   one before last, the last, a key BETWEEN two records, and a key past every record;
-//! * what happened to the record the token names: still there, or dropped between the two
-//!   calls;
-//! * the shape of a token that names no position (punctuation, a word, one character,
-//!   encoded bytes that are no key).
+//!   one before last and the last;
+//! * the tokens that name no position: a key BETWEEN two records, a key past every record,
+//!   the key of a record dropped between the two calls, and the shapes a token can take that
+//!   are no key at all (punctuation, a word, one character, encoded bytes that are no key).
 //!
 //! The second rule here is the one the same projection carries for a member AWS reports only
 //! where it has a value: a parameter's `MinimumEngineVersion` is reported where its family's
@@ -304,7 +306,6 @@ async fn a_request_is_answered_with_the_records_beyond_the_token_it_carries() {
                 order[last..].to_vec(),
             ),
             ("the last record".to_string(), order[last].clone(), Vec::new()),
-            ("a key past every record".to_string(), "~~~".to_string(), Vec::new()),
         ];
 
         for (position, key, beyond) in rows {
@@ -328,30 +329,44 @@ async fn a_request_is_answered_with_the_records_beyond_the_token_it_carries() {
 }
 
 #[tokio::test]
-async fn a_token_for_a_key_between_two_records_resumes_at_the_one_after_it() {
+async fn a_token_for_a_key_no_record_holds_names_no_position_and_is_refused() {
     let (router, reports) = seeded().await;
     let report = &reports[0];
     let names = stored_parameter_names();
-    let page_size = PAGE_SIZES[1];
 
     // This report's keys are `p_000`..`p_0NN`, so appending a character that sorts after a
-    // digit names a key strictly between two of its records: no record holds it, and the
-    // position it names is the one after the key it extends.
-    for row in [0usize, STORED_PARAMETERS / 2, STORED_PARAMETERS - 1] {
-        let key = format!("{}~", names[row]);
-        let case = format!("a key between {} and the record after it", names[row]);
-        let expected: Vec<String> = names[row + 1..].to_vec();
-        let (served, _) =
-            page_of(&router, &case, report, page_size, Some(&encode_marker(&key))).await;
+    // digit names a key strictly between two of its records, and `~~~` names one past every
+    // record. Neither is a record of the report, so neither is a position a page of it ever
+    // served — which is what the refusal says.
+    let mut keys: Vec<String> = [0usize, STORED_PARAMETERS / 2, STORED_PARAMETERS - 1]
+        .iter()
+        .map(|row| format!("{}~", names[*row]))
+        .collect();
+    keys.push("~~~".to_string());
+    for key in keys {
+        let case = format!("a key no record holds: {key:?}");
+        let token = encode_marker(&key);
+        let mut params = report.params.clone();
+        params.push(("Marker".to_string(), token.clone()));
+        let body = expect_error(
+            &case,
+            call(&router, report.action, &params).await,
+            400,
+            INVALID_PARAMETER_VALUE,
+        );
+        let message = optional_text(&body, "Message");
+        let expected = invalid_parameter_marker_message(&token);
         assert_eq!(
-            served, expected,
-            "case {case:?}: expected the records beyond that position, got {served:?}"
+            message,
+            Some(expected.clone()),
+            "case {case:?}: expected {expected:?} for a token it could not place, got \
+             {message:?}"
         );
     }
 }
 
 #[tokio::test]
-async fn a_token_for_a_record_the_report_no_longer_holds_resumes_beyond_it() {
+async fn a_token_for_a_record_the_report_still_holds_resumes_beyond_it() {
     let (router, reports) = seeded().await;
     let report = &reports[0];
     let names = stored_parameter_names();
@@ -371,25 +386,18 @@ async fn a_token_for_a_record_the_report_no_longer_holds_resumes_beyond_it() {
         )
     });
 
-    // What happened to the record the token names, between the two calls. Every row holds a
-    // token the first page above issued; the rows differ in whether that record, and the ones
-    // around it, are still in the report.
-    let rows: [(&str, &[&str], usize); 3] = [
-        ("still in the report", &[], page_size),
-        ("dropped between the two calls", &["p_019"], page_size),
-        (
-            "dropped along with records before it",
-            &["p_000", "p_005"],
-            page_size,
-        ),
+    // While the record the token names is STILL in the report, the next page is the records
+    // beyond it — whatever happened to the records around it.
+    let rows: [(&str, &[&str]); 2] = [
+        ("still in the report", &[]),
+        ("records BEFORE it dropped between the two calls", &["p_000", "p_005"]),
     ];
-    for (case, dropped, beyond_from) in rows {
+    for (case, dropped) in rows {
         if !dropped.is_empty() {
             reset_parameters(&router, "emu-marker-pg", dropped).await;
         }
-        let expected: Vec<String> = names[beyond_from..].to_vec();
-        let (served, next) =
-            page_of(&router, case, report, page_size, Some(&marker)).await;
+        let expected: Vec<String> = names[page_size..].to_vec();
+        let (served, next) = page_of(&router, case, report, page_size, Some(&marker)).await;
         assert_eq!(
             served, expected,
             "case {case:?}: expected the records beyond the token's position, got {served:?}"
@@ -399,10 +407,32 @@ async fn a_token_for_a_record_the_report_no_longer_holds_resumes_beyond_it() {
             "case {case:?}: the page that serves the tail owes no Marker, got {next:?}"
         );
     }
+
+    // Once that record is GONE, the token names no record of the report at all, and the
+    // report refuses it rather than guessing a position for it.
+    reset_parameters(&router, "emu-marker-pg", &["p_019"]).await;
+    let case = "the record the token names dropped between the two calls";
+    let mut params = report.params.clone();
+    params.push(("MaxRecords".to_string(), page_size.to_string()));
+    params.push(("Marker".to_string(), marker.clone()));
+    let body = expect_error(
+        case,
+        call(&router, report.action, &params).await,
+        400,
+        INVALID_PARAMETER_VALUE,
+    );
+    let message = optional_text(&body, "Message");
+    let expected = invalid_parameter_marker_message(&marker);
+    assert_eq!(
+        message,
+        Some(expected.clone()),
+        "case {case:?}: expected {expected:?} for a token naming a record the report no \
+         longer holds, got {message:?}"
+    );
 }
 
 #[tokio::test]
-async fn only_a_token_this_codec_could_not_have_produced_is_refused() {
+async fn a_token_that_is_no_key_of_the_report_is_refused() {
     let (router, reports) = seeded().await;
 
     // The rows differ along the SHAPE of the token: punctuation, a word, one character, and

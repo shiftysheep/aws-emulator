@@ -30,7 +30,7 @@ use crate::harness::{call, emulator, signed_document_uri, xml_element};
 /// The path prefix the export documents are published under (`crate::state`'s
 /// `EXPORT_DOCUMENT_PATH_PREFIX`), spelled out here so a change to it has to be made
 /// deliberately in both places.
-const EXPORT_DOCUMENT_PATH_PREFIX: &str = "/v1/compliance-inquiry/download";
+const EXPORT_DOCUMENT_PATH_PREFIX: &str = "/_aws/artifact/compliance-inquiry/download";
 
 /// The file name an export document is published under (`crate::state`'s
 /// `INQUIRY_EXPORT_OBJECT`), spelled out for the same reason.

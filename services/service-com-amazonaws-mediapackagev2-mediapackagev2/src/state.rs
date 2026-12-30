@@ -61,7 +61,8 @@ use crate::ops::types::{
     GetLowLatencyHlsManifestConfiguration, GetMssManifestConfiguration, HarvestedManifests,
     HarvesterScheduleConfiguration, IngestEndpoint, InputSwitchConfiguration,
     MultiviewConfiguration, OutputHeaderConfiguration, ResourceNotFoundException, Scte, ScteDash,
-    ScteHls, Segment, ServiceQuotaExceededException, StartTag, ValidationException,
+    ScteHls, Segment, ServiceQuotaExceededException, StartTag, TsId3Configuration,
+    ValidationException,
 };
 
 /// The CDN-authorization, segment-encryption and key-provider-URL rules of an origin
@@ -2167,13 +2168,14 @@ pub struct SegmentContext<'a> {
 /// [`DEFAULT_OUTPUT_TIMESTAMP_MODE`] on an endpoint whose channel may carry an
 /// output-timestamp mode.
 ///
-/// `Scte` and `Encryption` are reported only when they were CONFIGURED, so an endpoint
-/// created without one carries none — but a block that IS configured is materialised like
-/// any other part of the segment, because the model documents the service as supplying
-/// members inside it: the vector, the CMAF DRM-metadata toggle and the key provider's own
-/// documented values of [`materialized_encryption`], and the segment-side SCTE choice of
-/// [`materialized_scte`]. The manifest-side SCTE blocks are the same rule one level out
-/// ([`materialized_scte_hls`], [`materialized_scte_dash`]).
+/// `Scte`, `TsId3Configuration` and `Encryption` are reported only when they were
+/// CONFIGURED, so an endpoint created without one carries none — but a block that IS
+/// configured is materialised like any other part of the segment, because the model
+/// documents the service as supplying members inside it: the vector, the CMAF DRM-metadata
+/// toggle and the key provider's own documented values of [`materialized_encryption`], the
+/// segment-side SCTE choice of [`materialized_scte`] and the packed-audio ID3 tag layout of
+/// [`materialized_ts_id3_configuration`]. The manifest-side SCTE blocks are the same rule
+/// one level out ([`materialized_scte_hls`], [`materialized_scte_dash`]).
 ///
 /// The output-timestamp mode is materialised the way a channel's own output locking mode
 /// is: the member has a documented service-applied default AND the model restricts which
@@ -2226,6 +2228,8 @@ pub fn materialized_segment(submitted: Option<Segment>, at: SegmentContext<'_>) 
             .unwrap_or(DEFAULT_TS_INCLUDE_DVB_SUBTITLES),
     );
     segment.scte = materialized_scte(segment.scte.take());
+    segment.ts_id3_configuration =
+        materialized_ts_id3_configuration(segment.ts_id3_configuration.take());
     segment.encryption = segment
         .encryption
         .take()
@@ -3842,7 +3846,7 @@ struct OriginEndpointInputTypeRule {
 /// input types a setting a multiview channel's endpoint may not carry is allowed under.
 /// Written once, so the rows of [`ORIGIN_ENDPOINT_INPUT_TYPE_RULES`] that share that
 /// restriction cannot drift apart.
-const INPUT_TYPES_EXCEPT_MULTIVIEW: &[&str] = &["HLS", "CMAF"];
+const INPUT_TYPES_EXCEPT_MULTIVIEW: &[&str] = &[INPUT_TYPE_HLS, "CMAF"];
 
 /// The member path of an origin endpoint's failover settings, as a validation message
 /// names it (lowerCamel, as on the wire). Written once: the setting is restricted twice,
@@ -3890,7 +3894,7 @@ const FORCE_ENDPOINT_ERROR_CONFIGURATION_LABEL: &str = "ForceEndpointErrorConfig
 const ORIGIN_ENDPOINT_INPUT_TYPE_RULES: &[OriginEndpointInputTypeRule] = &[
     OriginEndpointInputTypeRule {
         member: "streamNameOutputMode",
-        allowed: &["HLS"],
+        allowed: &[INPUT_TYPE_HLS],
         exception_type: "ONLY_HLS_INPUT_TYPE_ALLOW_STREAM_NAME_OUTPUT_MODE",
         label: "StreamNameOutputMode",
         present: |submitted| submitted.stream_name_output_mode,
@@ -4863,6 +4867,12 @@ pub use manifest_mss::*;
 /// every caller keeps reaching these rules at `crate::state::…`.
 mod segment_restrictions;
 pub use segment_restrictions::*;
+/// The packed-audio ID3 header settings of that same segment: the layout the service
+/// applies inside a configured block, and the container format and parent input type a
+/// submitted layout is judged against. Re-exported here so every caller keeps reaching
+/// these rules at `crate::state::…`.
+mod segment_id3;
+pub use segment_id3::*;
 /// What the CDN authorization an origin endpoint's policy carries DOES: the gate the
 /// endpoint's egress plane is held to. Re-exported here so every caller keeps reaching
 /// these rules at `crate::state::…`.

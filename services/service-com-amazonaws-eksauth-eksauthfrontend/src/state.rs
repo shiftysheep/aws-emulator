@@ -121,12 +121,17 @@ pub fn is_signing_key_id(value: &str) -> bool {
 /// The greatest number of bytes a value this service will read as a token may carry.
 ///
 /// CHOSEN, not modelled: `JwtToken` declares a `@length` minimum of 1 and no maximum, and
-/// the parse below base64-decodes two caller-controlled segments, so without a bound the
-/// bytes one request can make this service allocate are whatever the transport accepted.
-/// A projected Kubernetes service account token is a header, a claim set and one RSA
-/// signature — a couple of kilobytes — so this is far above any token a cluster issues
-/// and far below a request-sized allocation.
-const MAX_TOKEN_BYTES: usize = 16 * 1024;
+/// the parse below base64-decodes a caller-controlled segment, so without a bound the bytes
+/// one request can make this service allocate are whatever the transport accepted. A
+/// projected Kubernetes service account token is a header, a claim set and one RSA
+/// signature — a couple of kilobytes — so this is far above any token a cluster issues and
+/// far below a request-sized allocation.
+///
+/// This is the size, not the CHECK: the check is the shared reading's
+/// ([`::service_common::jwt::split_compact_within`]), which applies this bound before
+/// anything is decoded, so there is one implementation of "too large to read" and this
+/// service only states how large the tokens it reads are.
+pub const MAX_TOKEN_BYTES: usize = 16 * 1024;
 
 /// The identity a pod identity service account token is issued to, and the only value
 /// `AssumeRoleForPodIdentity` reports in its `audience` output member: the model
@@ -1076,6 +1081,12 @@ pub enum TokenMalformation {
 /// its header names, so a payload that is not even JSON and a well-formed claim set
 /// carrying the same header are the same value as far as this read is concerned.
 ///
+/// Layer 1 and the size bound are not read here at all: the FORM of a compact JWS — how
+/// large a value is read at all, the three segments, and the header segment decoded as the
+/// JOSE header it has to be — is [`::service_common::jwt`]'s one reading for every service
+/// handed such a value, taken as far as the header and no further. Layers 2 to 5 are this
+/// service's own, because they are about what a CLUSTER signs with and publishes.
+///
 /// Never who the token names, which is [`Cluster::verify_service_account_token`]'s
 /// question, and never WHICH provider publishes the key it names, which is
 /// [`Cluster::publishes_signing_key`]'s.
@@ -1083,39 +1094,49 @@ pub enum TokenMalformation {
 /// Reads NOTHING from state and nothing about any cluster, so the answer is the same for
 /// every cluster name a request could carry, registered or not.
 pub fn parse_service_account_token(token: &str) -> Result<JoseHeaders, TokenMalformation> {
-    if token.len() > MAX_TOKEN_BYTES {
-        return Err(TokenMalformation::Length);
-    }
-    let mut segments = token.split('.');
-    let (Some(header), Some(claims), Some(signature), None) = (
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-    ) else {
-        return Err(TokenMalformation::Segments);
-    };
-    if header.is_empty() || claims.is_empty() || signature.is_empty() {
+    // The FORM of a compact JWS is the workspace's one reading
+    // ([`::service_common::jwt`]): the size guard, the split into the three segments, and
+    // the header segment read as the JOSE header it has to be. The SIZE this service reads
+    // up to is its own ([`MAX_TOKEN_BYTES`]) and is passed to that one guard, and so are
+    // the layers past the header, since they are about which algorithm a cluster signs
+    // with and which key its OIDC provider publishes.
+    let segments = ::service_common::jwt::split_compact_within(token, MAX_TOKEN_BYTES).map_err(
+        |defect| match defect {
+            ::service_common::jwt::FormDefect::TooLarge => TokenMalformation::Length,
+            // The split reports nothing else: a value inside the bound either is three
+            // `.`-separated segments or it is not one.
+            _ => TokenMalformation::Segments,
+        },
+    )?;
+    // This service requires all three segments to CARRY something, which the shared split
+    // leaves to its readers: a token whose claim set or signature is empty is one no
+    // cluster's API server minted, and it is refused as a value that is not three
+    // segments rather than on a segment that is never read.
+    if !segments.all_present() {
         return Err(TokenMalformation::Segments);
     }
 
-    // ONLY the header segment is read. `claims` and `signature` are required to BE there
-    // and to be non-empty (above) and nothing more: no claim gates this exchange — who a
-    // token names comes from the issuing cluster's record — and the signature is
-    // authenticated by that record too, so neither segment's content can decide how a
+    // ONLY the header segment is read. The claim set and the signature are required to BE
+    // there and to be non-empty (above) and nothing more — which is why the shared form
+    // read is taken as far as the header and no further: no claim gates this exchange,
+    // since who a token names comes from the issuing cluster's record, and the signature
+    // is authenticated by that record too, so neither segment's content can decide how a
     // value is refused.
-    let header = header_object(header)?;
-
-    // LAYER 1, the structural parse of the header itself: a JOSE header names the
-    // algorithm its signature was produced with, so an object that does not carry `alg`
-    // as a string is not one, and the value is reported as unparseable rather than as a
-    // header with a member to fix.
-    if !matches!(
-        header.get(ALGORITHM_HEADER),
-        Some(::serde_json::Value::String(_))
-    ) {
-        return Err(TokenMalformation::NotJoseHeader);
-    }
+    //
+    // LAYER 1, the structural parse of the header itself: base64url of a JSON object that
+    // names the algorithm its signature was produced with, so a segment that is not
+    // base64url, one that is not an object, and an object not carrying `alg` as a string
+    // are each reported as a value that did not parse rather than as a header with a
+    // member to fix.
+    let header = ::service_common::jwt::read_jose_header(segments.header).map_err(|defect| {
+        match defect {
+            ::service_common::jwt::JoseHeaderDefect::Encoding => TokenMalformation::HeaderEncoding,
+            ::service_common::jwt::JoseHeaderDefect::NotJsonObject => {
+                TokenMalformation::HeaderNotJson
+            }
+            ::service_common::jwt::JoseHeaderDefect::NoAlgorithm => TokenMalformation::NotJoseHeader,
+        }
+    })?;
     // `kid` is read the same way, one value apart: `null` names nothing, which is what an
     // absent member names too, so it falls to the missing-header layer below; any other
     // non-string value is a member no key id could ever be, so the header does not read.
@@ -1169,18 +1190,6 @@ fn string_header<'a>(
         .get(name)
         .and_then(::serde_json::Value::as_str)
         .filter(|value| !value.trim().is_empty())
-}
-
-/// The header segment of a JWT read as a JSON object — the one segment of a presented
-/// token this service decodes.
-fn header_object(
-    segment: &str,
-) -> Result<::serde_json::Map<String, ::serde_json::Value>, TokenMalformation> {
-    let bytes = decode_jwt_segment(segment).ok_or(TokenMalformation::HeaderEncoding)?;
-    match ::serde_json::from_slice::<::serde_json::Value>(&bytes) {
-        Ok(::serde_json::Value::Object(members)) => Ok(members),
-        _ => Err(TokenMalformation::HeaderNotJson),
-    }
 }
 
 /// The characters after the `a-` prefix of an EKS pod identity association id.

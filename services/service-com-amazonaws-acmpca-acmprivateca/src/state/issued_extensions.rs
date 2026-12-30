@@ -170,7 +170,7 @@ fn certificate_policies_extension(policies: Option<&[ApiPolicyInformation]>) -> 
     let mut carried: Vec<PolicyInformation> = Vec::new();
     for policy in supplied {
         carried.push(PolicyInformation {
-            policy_identifier: ObjectIdentifier::new(&policy.cert_policy_id).ok()?,
+            policy_identifier: parse_object_identifier(&policy.cert_policy_id)?,
             policy_qualifiers: policy_qualifiers(policy)?,
         });
     }
@@ -238,7 +238,7 @@ fn extended_key_usage_identifier(purpose: &ApiExtendedKeyUsage) -> Option<Object
         .as_deref()
         .filter(|identifier| !identifier.is_empty())
     {
-        return ObjectIdentifier::new(custom).ok();
+        return parse_object_identifier(custom);
     }
     extended_key_usage_type_identifier(purpose.extended_key_usage_type.as_deref()?)
 }
@@ -290,7 +290,7 @@ fn subject_alternative_name_extension(names: Option<&[ApiGeneralName]>) -> Optio
 pub(crate) fn general_name(name: &ApiGeneralName) -> Option<GeneralName> {
     if let Some(other) = name.other_name.as_ref() {
         return Some(GeneralName::OtherName(OtherName {
-            type_id: ObjectIdentifier::new(&other.type_id).ok()?,
+            type_id: parse_object_identifier(&other.type_id)?,
             value: Any::new(DerTag::Utf8String, other.value.as_bytes()).ok()?,
         }));
     }
@@ -310,9 +310,9 @@ pub(crate) fn general_name(name: &ApiGeneralName) -> Option<GeneralName> {
         return Some(GeneralName::IpAddress(ip_address(address)?));
     }
     if let Some(registered) = stated(name.registered_id.as_deref()) {
-        return Some(GeneralName::RegisteredId(
-            ObjectIdentifier::new(registered).ok()?,
-        ));
+        return Some(GeneralName::RegisteredId(parse_object_identifier(
+            registered,
+        )?));
     }
     None
 }
@@ -348,7 +348,7 @@ fn custom_extensions(custom: Option<&[CustomExtension]>) -> Extensions {
         .iter()
         .filter_map(|extension| {
             Some(Extension {
-                extn_id: ObjectIdentifier::new(&extension.object_identifier).ok()?,
+                extn_id: parse_object_identifier(&extension.object_identifier)?,
                 critical: extension.critical.unwrap_or(false),
                 extn_value: OctetString::new(
                     ::aws_smithy_types::base64::decode(&extension.value).ok()?,

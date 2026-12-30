@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
+use crate::category_id_register::invalid_ids_rule;
 use crate::places_catalog::{
     assert_member_refusal, assert_success, items, place_ids, text, Emulator,
 };
@@ -44,7 +45,12 @@ const WHOLE_CATALOG_RADIUS: i64 = 21_000_000;
 /// Entries no catalog value spells, so adding them to a filter changes nothing
 /// about which places a query matches — and joining one onto a real value makes a
 /// DIFFERENT query, which is the point of every replay row.
-const FILLER: [&str; 2] = ["no-such-value-alpha", "no-such-value-beta"];
+///
+/// They are supported Category IDs no place carries, because the category
+/// dimensions name ids from a published register rather than free text (see
+/// [`Dimension::ids`]): an entry outside that register is refused before any query
+/// is run, so a filler that named none would never mint a token at all.
+const FILLER: [&str; 2] = ["zoo", "winery"];
 
 /// One free-form dimension of `SearchNearbyFilter`, and where the vocabulary it
 /// names is REPORTED on a result.
@@ -63,6 +69,11 @@ struct Dimension {
     /// be carried by at least two of them for a page of one to leave a token) or
     /// drops them (so at least two places must be left behind).
     includes: bool,
+    /// Whether the dimension's entries are CATEGORY IDS: a published register
+    /// (`Category$Id`) rather than free-form text, so an entry naming no supported
+    /// id is refused naming that entry instead of selecting nothing — which is the
+    /// refusal a joined replay of this dimension earns.
+    ids: bool,
 }
 
 /// Every free-form dimension, in the order the model declares them.
@@ -72,31 +83,37 @@ fn dimensions() -> Vec<Dimension> {
             member: "IncludeCategories",
             reported: ("Categories", "Id"),
             includes: true,
+            ids: true,
         },
         Dimension {
             member: "ExcludeCategories",
             reported: ("Categories", "Id"),
             includes: false,
+            ids: true,
         },
         Dimension {
             member: "IncludeBusinessChains",
             reported: ("BusinessChains", "Name"),
             includes: true,
+            ids: false,
         },
         Dimension {
             member: "ExcludeBusinessChains",
             reported: ("BusinessChains", "Name"),
             includes: false,
+            ids: false,
         },
         Dimension {
             member: "IncludeFoodTypes",
             reported: ("FoodTypes", "LocalizedName"),
             includes: true,
+            ids: false,
         },
         Dimension {
             member: "ExcludeFoodTypes",
             reported: ("FoodTypes", "LocalizedName"),
             includes: false,
+            ids: false,
         },
     ]
 }
@@ -271,7 +288,26 @@ async fn a_next_token_resumes_only_the_filter_that_minted_it() {
                     &request(center, dimension.member, &replay, Some(&token)),
                 )
                 .await;
-            assert_member_refusal(&case, &call, NEXT_TOKEN, NOT_A_VALID_TOKEN);
+            // An entry a split JOINED is one entry spelling two values. For a
+            // dimension whose entries are category ids that entry names no
+            // supported id, so the replay is refused on the filter itself; for a
+            // free-form dimension it is a legal entry of another query, so the
+            // replay reaches the cursor and is refused on the token.
+            let joined: Vec<&str> = replay
+                .iter()
+                .filter(|entry| !entries.contains(entry))
+                .map(String::as_str)
+                .collect();
+            if dimension.ids && !joined.is_empty() {
+                assert_member_refusal(
+                    &case,
+                    &call,
+                    &format!("Filter.{}", dimension.member),
+                    &invalid_ids_rule(dimension.member, &joined),
+                );
+            } else {
+                assert_member_refusal(&case, &call, NEXT_TOKEN, NOT_A_VALID_TOKEN);
+            }
         }
     }
 }

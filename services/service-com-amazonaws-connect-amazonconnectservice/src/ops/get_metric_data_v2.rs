@@ -4,7 +4,8 @@
 //!
 //! RULE: this operation reports the historical metrics of the ONE instance its `ResourceArn`
 //! addresses over the window the request asks about, cut into the intervals the request's own
-//! period asks for, counted off the contacts that instance holds.
+//! period asks for, or at each of the instants a snapshot request names instead, counted off the
+//! contacts that instance holds.
 //!
 //! Its parts each live where the rule they apply does:
 //!
@@ -19,7 +20,12 @@
 //! * the window's two bounds are held to the rules their own members publish — the end after the
 //!   start and no later than the call, the range no longer than the interval period asked for
 //!   admits, and the start no earlier than the history this endpoint keeps
-//!   (`crate::state::metric_window_v2`);
+//!   (`crate::state::metric_window_v2`), and they are required of every request that names no
+//!   instants to report at instead (`crate::state::ReportTimes`);
+//! * a request that names instants names no window, no interval and only the metrics that support
+//!   being reported at one, and each of its instants is held to the rules that member publishes —
+//!   none ahead of the call, none further back than the reach it keeps, and each counted once
+//!   (`crate::state::metric_data_v2`);
 //! * the results are the interval-and-dimension rows this instance's own contacts fill, with each
 //!   requested metric's value counted off those contacts (`crate::state::metric_data_v2`); and
 //! * one page of them is cut by `MaxResults`, with a `NextToken` handed back only while rows
@@ -272,20 +278,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => {}
         }
 
-        // The interval period the results are aggregated by, which is also what says how long a
-        // window this request may ask about: a request carrying none asks for the period this
-        // endpoint applies by default.
-        let interval = crate::state::ReportInterval::asked_for(input.interval.as_ref())
-            .ok_or_else(|| {
-                GetMetricDataV2ErrorModeled::InvalidParameterException(
-                    crate::state::invalid_parameter(crate::state::INTERVAL_PARAMETER),
-                )
-            })?;
-        // The window the request asks about, held to the rules its own two members publish, before
-        // anything is read: a window this endpoint does not report over is a bad parameter
-        // whatever the store holds.
-        let window = crate::state::metric_window_v2(&input.start_time, &input.end_time, interval, now)
-            .map_err(GetMetricDataV2ErrorModeled::InvalidParameterException)?;
+        // The time this report covers, read from the request's own time members before anything is
+        // read from the store: the window its two bounds name, cut into the intervals the period it
+        // asks for admits, or the instants a snapshot request names instead of all three
+        // (`crate::state::ReportTimes`). A request this endpoint cannot report for is refused by
+        // naming the member whose rule it broke.
+        let times = crate::state::ReportTimes::asked_for(
+            input.snapshot_times.as_deref(),
+            input.start_time.as_ref(),
+            input.end_time.as_ref(),
+            input.interval.as_ref(),
+            now,
+        )
+        .map_err(|refusal| match refusal {
+            crate::state::MetricRequestRefusal::Request(refusal) => {
+                GetMetricDataV2ErrorModeled::InvalidRequestException(refusal)
+            }
+            crate::state::MetricRequestRefusal::Parameter(refusal) => {
+                GetMetricDataV2ErrorModeled::InvalidParameterException(refusal)
+            }
+        })?;
+        // A request asking for values AT instants may ask only for the metrics that support them,
+        // judged once the catalog has admitted every entry
+        // (`crate::state::snapshot_metrics_refusal`).
+        if matches!(times, crate::state::ReportTimes::Snapshots(_)) {
+            if let Some(refusal) = crate::state::snapshot_metrics_refusal(&input.metrics) {
+                return Err(GetMetricDataV2ErrorModeled::InvalidParameterException(refusal).into());
+            }
+        }
 
         // A `NextToken` names a position in the report THESE parameters produce, so the digest of
         // the request is what a resuming call is checked against — the one rule every metric
@@ -295,8 +315,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             filters: &input.filters,
             groupings: input.groupings.as_deref().unwrap_or_default(),
             metrics: &input.metrics,
-            window,
-            interval,
+            times: &times,
             cursor: None,
             max_results: input.max_results,
             now,

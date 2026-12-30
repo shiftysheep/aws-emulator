@@ -1247,17 +1247,28 @@ struct HeldRow {
 ///
 /// A wait of a container whose task a SERVICE maintains is performed in full (the wait
 /// ceilings of `state::container_shell` take no hold of one), so the span the row states is
-/// the span its container really runs for.
+/// the span its container really runs for. The span is written with its decimals, which the
+/// utility reads ("the argument is read as a number of seconds, decimals included"), so a row
+/// may name a FRACTION of the span a task is held over rather than a whole second of it.
 fn program_ending_after(ends_after: Option<Duration>) -> Vec<String> {
     match ends_after {
         Some(after) => vec![
             "sh".to_string(),
             "-c".to_string(),
-            format!("sleep {}; exit 1", after.as_secs()),
+            format!("sleep {}; exit 1", after.as_secs_f64()),
         ],
         None => STAYS_UP.iter().map(|word| (*word).to_string()).collect(),
     }
 }
+
+/// The run of a row whose container ends INSIDE the span, stated as a fraction of the span
+/// itself rather than as an absolute second of it.
+///
+/// What the row is about is that the container's program ends while the task is still being
+/// held over, which is a comparison between two spans and not a measurement of either: a run
+/// stated as a small fraction of the span still ends inside it on a host running the whole
+/// workspace's tests at once, where a run stated as most of the span does not.
+const ENDS_INSIDE_THE_SPAN: Duration = Duration::from_millis((HELD_SPAN.as_millis() / 10) as u64);
 
 /// RULE: a task counts for the rollout that placed it only once it has STAYED up for the span
 /// a container's work is performed in, so a revision whose essential container ends INSIDE
@@ -1266,8 +1277,8 @@ fn program_ending_after(ends_after: Option<Duration>) -> Vec<String> {
 /// container outlasts the span does, whatever it goes on to do afterwards.
 ///
 /// The rows differ along the one thing the rule generalises over: HOW LONG the container runs
-/// before it ends, taken against the span itself ([`HELD_SPAN`]) — none of it, a second of it,
-/// twice it, and a program that never ends at all.
+/// before it ends, taken against the span itself ([`HELD_SPAN`]) — none of it, a fraction of
+/// it, twice it, and a program that never ends at all.
 #[tokio::test]
 async fn a_rollout_settles_only_on_a_task_that_outlasts_the_span_it_is_held_over() {
     let rows: [HeldRow; 4] = [
@@ -1277,8 +1288,8 @@ async fn a_rollout_settles_only_on_a_task_that_outlasts_the_span_it_is_held_over
             ends: STOPPED,
         },
         HeldRow {
-            case: "a container that ends a second into its run",
-            ends_after: Some(Duration::from_secs(1)),
+            case: "a container that ends a fraction of the way into its run",
+            ends_after: Some(ENDS_INSIDE_THE_SPAN),
             ends: STOPPED,
         },
         HeldRow {

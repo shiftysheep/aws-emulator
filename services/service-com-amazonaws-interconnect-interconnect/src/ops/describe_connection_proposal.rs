@@ -189,8 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owed at this instant whether or not anybody asked. Describing a proposal
         // changes nothing about it, so a second call answers identically.
         let proposal = {
-            let mut store = state.lock();
-            store.materialise_due_transitions(::std::time::Instant::now());
+            let store = crate::state::settled_store(&state, ::std::time::Instant::now());
             // The `activationKey` is the proposal's only handle, and
             // `proposal_in` is what resolves it: the store's `activationKey` ->
             // connection-id index, scoped to the Region this request was signed for

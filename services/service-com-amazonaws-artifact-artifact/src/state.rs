@@ -218,11 +218,15 @@ pub const REASON_INVALID_TOKEN: &str = "invalidToken";
 /// The path prefix the compliance-inquiry EXPORT documents are served under, within this
 /// service's own endpoint (see [`export_document_path`]).
 ///
-/// Like [`DOCUMENT_PATH_PREFIX`] it is not a modelled operation URI — every modelled one
-/// is `/v1/compliance-inquiry/<verb>`, and the segment after this prefix is an inquiry id
-/// rather than a verb — so an export download can never be mistaken for a control-plane
-/// call, and `crate::service` can claim the paths this service publishes its exports at.
-pub const EXPORT_DOCUMENT_PATH_PREFIX: &str = "/v1/compliance-inquiry/download";
+/// Like [`DOCUMENT_PATH_PREFIX`] it begins with the reserved segment this emulator addresses
+/// its own data planes under
+/// (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`) and then this service's
+/// own name, which is what [`document_plane_namespace`] states: no modelled operation URI of
+/// any service begins with that segment, so an export download can never be mistaken for a
+/// control-plane call, and a path under it that names another plane is that plane's — so the
+/// presigned address this service publishes is claimed by this service alone, even though its
+/// credential scope names the object store ([`DOCUMENT_SIGNING_NAME`]).
+pub const EXPORT_DOCUMENT_PATH_PREFIX: &str = "/_aws/artifact/compliance-inquiry/download";
 
 /// The host a document URL names when the request carries neither a `Host` header nor an
 /// authority to read the emulator's own endpoint from. A LOOPBACK literal: this emulator
@@ -233,8 +237,30 @@ const LOOPBACK_HOST: &str = "127.0.0.1";
 ///
 /// It is not a modelled operation URI — every modelled one is `/v1/report/<verb>` — so a
 /// document fetch can never be mistaken for a control-plane call, and no control-plane
-/// call can be mistaken for a document fetch.
-pub const DOCUMENT_PATH_PREFIX: &str = "/v1/report/download";
+/// call can be mistaken for a document fetch. It begins with the reserved segment this
+/// emulator addresses its own data planes under, and then this service's own name — see
+/// [`document_plane_namespace`] and [`EXPORT_DOCUMENT_PATH_PREFIX`], which carries the whole
+/// reason.
+pub const DOCUMENT_PATH_PREFIX: &str = "/_aws/artifact/report/download";
+
+/// The two segments every document address of this service is published under: the namespace
+/// this emulator reserves for its own data planes
+/// (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`) and the plane's own
+/// name, which is this service's.
+///
+/// A function rather than a second spelling of each prefix, so the ONE place the prefixes are
+/// written can be checked against the shared namespace rather than drifting off it.
+pub fn document_plane_namespace() -> String {
+    format!(
+        "/{namespace}/{plane}",
+        namespace = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE,
+        plane = DOCUMENT_PLANE_SEGMENT,
+    )
+}
+
+/// The segment naming THIS service's document planes behind that namespace: the service's own
+/// name, so no other plane of this emulator is addressed under it.
+pub const DOCUMENT_PLANE_SEGMENT: &str = "artifact";
 
 /// The path segment naming a REPORT document, the thing `GetReport` hands a URL for.
 pub const REPORT_DOCUMENT_KIND: &str = "report";
@@ -525,6 +551,15 @@ pub const ACCEPTANCE_TYPE_PASSTHROUGH: &str = "PASSTHROUGH";
 /// of the class file a row is seeded in, so every class that publishes in it names this
 /// rather than repeating the text.
 pub const CERTIFICATIONS_CATEGORY: &str = "Certifications and Attestations";
+
+/// The `category` AWS publishes a document written to help a customer align its own
+/// obligations with the services it uses in — a guide to a regulation, an
+/// information-security FAQ, a sector framework's certification — as the recorded catalog
+/// entries of those reports carry it.
+///
+/// One spelling for the whole catalog, for the same reason [`CERTIFICATIONS_CATEGORY`] is: the
+/// published category is a value of the record, not of the class file a row is seeded in.
+pub const ALIGNMENT_CATEGORY: &str = "Alignment Documents";
 
 /// One version of one AWS Artifact report, as this emulator persists it.
 ///
@@ -1667,6 +1702,27 @@ pub fn parse_export_document_path(path: &str) -> Option<ExportDocumentTarget> {
         export_id: export_id.clone(),
         object: object.clone(),
     })
+}
+
+/// Whether `path` is ADDRESSED to the report and term document plane: a path under
+/// [`DOCUMENT_PATH_PREFIX`], whether or not it names a document this service holds.
+///
+/// What `crate::service` claims and serves such a request BY, rather than the parse of one:
+/// the address is presigned under the object store's signing name
+/// ([`DOCUMENT_SIGNING_NAME`]), so the routing key a fetch resolves to names no service of
+/// this crate and the PATH is the whole of what identifies the plane. A path under a prefix
+/// this service publishes is therefore this service's to answer — including one that names no
+/// document, which the plane answers as the object store answers an address naming no object
+/// rather than leaving it to be read as an operation this emulator does not serve.
+pub fn addresses_report_document_plane(path: &str) -> bool {
+    decoded_path_segments(path, DOCUMENT_PATH_PREFIX).is_some()
+}
+
+/// Whether `path` is ADDRESSED to the compliance-inquiry export document plane: a path under
+/// [`EXPORT_DOCUMENT_PATH_PREFIX`], whether or not it names an export this service holds.
+/// The export plane's half of [`addresses_report_document_plane`], which carries the reason.
+pub fn addresses_export_document_plane(path: &str) -> bool {
+    decoded_path_segments(path, EXPORT_DOCUMENT_PATH_PREFIX).is_some()
 }
 
 /// Per-service state for com-amazonaws-artifact-artifact. A handler reaches it through [`service_state`].

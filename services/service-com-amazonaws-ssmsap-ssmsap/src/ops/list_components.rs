@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // How many candidates there are is counted BEFORE any are built, so the work one
         // request does over the store is bounded rather than growing with how many
-        // requests came before it: a Region holds at most `MAX_APPLICATIONS`
+        // requests came before it: a Region holds at most `APPLICATIONS_QUOTA`
         // applications of at most `MAX_COMPONENTS_PER_APPLICATION` components each, both
         // refused at registration, so the count cannot exceed the ceiling those two
         // bounds imply (`MAX_COMPONENTS_PER_REGION`). A store that exceeded it would be a

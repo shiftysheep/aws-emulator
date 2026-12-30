@@ -48,5 +48,16 @@ csv = "1.4"
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
+[dev-dependencies]
+# The object store this service's metrics export WRITES into, and the owners of the
+# resource classes a resource mapping is resolved against: the suites that read those
+# halves of the rules mount them beside this service on one engine. They live here
+# rather than in the router's test target, whose one binary links every service crate
+# and has to stay inside the link budget.
+service-com-amazonaws-s3-amazons3 = { path = "../service-com-amazonaws-s3-amazons3" }
+service-com-amazonaws-sqs-amazonsqs = { path = "../service-com-amazonaws-sqs-amazonsqs" }
+service-com-amazonaws-sns-amazonsimplenotificationservice = { path = "../service-com-amazonaws-sns-amazonsimplenotificationservice" }
+service-com-amazonaws-dynamodb-dynamodb-20120810 = { path = "../service-com-amazonaws-dynamodb-dynamodb-20120810" }
+
 [lints]
 workspace = true

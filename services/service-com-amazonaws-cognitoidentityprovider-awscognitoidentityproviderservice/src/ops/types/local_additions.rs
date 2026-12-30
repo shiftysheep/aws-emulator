@@ -6,8 +6,10 @@
 //! ([`super::ui_customization_wire`]), the machine-to-machine authentication
 //! flow `GetClientToken` requires ([`super::client_auth_flow_wire`]), the
 //! OAuth grant types an app client may be configured for
-//! ([`super::oauth_grant_wire`]) and the `LogGroupName` a started user import job
-//! vends its per-row results under ([`super::user_import_job_wire`]).
+//! ([`super::oauth_grant_wire`]), the `LogGroupName` a started user import job
+//! vends its per-row results under ([`super::user_import_job_wire`]) and the
+//! `TriggerTimestamp` a listed point-in-time recovery reports the end of its
+//! reverted period as ([`super::restoration_description_wire`]).
 //!
 //! Each is declared in its own module beside the rendered types, because each
 //! belongs with the shapes it is reached through; this module is where a reader
@@ -18,5 +20,6 @@
 
 pub use super::client_auth_flow_wire::*;
 pub use super::oauth_grant_wire::*;
+pub use super::restoration_description_wire::*;
 pub use super::ui_customization_wire::*;
 pub use super::user_import_job_wire::*;

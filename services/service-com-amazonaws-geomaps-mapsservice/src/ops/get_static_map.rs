@@ -248,6 +248,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The two position-list members' own `@length` maxima, which no other
+        // layer enforces (see `MAX_POSITION_LIST_CHARS`). Checked before
+        // anything is read out of them, because a value past the maximum its
+        // member models is refused for that alone.
+        for (name, value, max) in [
+            (
+                "BoundingBox",
+                input.bounding_box.as_deref(),
+                MAX_BOUNDING_BOX_CHARS,
+            ),
+            (
+                "BoundedPositions",
+                input.bounded_positions.as_deref(),
+                MAX_BOUNDED_POSITIONS_CHARS,
+            ),
+        ] {
+            // `@length` on a string bounds its characters, not its bytes.
+            if value.is_some_and(|value| value.chars().count() > max) {
+                return Err(refuse(FieldFault::new(
+                    name,
+                    "FieldValidationFailed",
+                    crate::service::validation::length_at_most(name, max),
+                )));
+            }
+        }
+
         // `FileName` is `map` or `map@2x` (modeled pattern `^map(@2x)?$`): the
         // suffix is a device pixel ratio, not a file extension, so the image
         // format comes from the catalog rather than from the name. Matched
@@ -622,6 +648,21 @@ const MAX_IMAGE_PIXELS: u32 = (MAX_IMAGE_SIDE as u32 * 2) * (MAX_IMAGE_SIDE as u
 /// it keeps the per-marker render work bounded on its own terms rather than
 /// depending on the length trait staying where it is.
 const MAX_BOUNDED_POSITIONS: usize = 1250;
+
+/// The `@length` maxima the model declares on this operation's two
+/// position-list members: `smithy_query(query="operation",
+/// operation="GetStaticMap")` reports `"BoundedPositions": { ..., "length":
+/// {"max": 5000} }` and `"BoundingBox": { ..., "length": {"max": 100} }`.
+///
+/// Enforced HERE rather than at the request boundary, which sees neither bound:
+/// both members target `PositionListString`, which declares a `@length` of its
+/// own (`{"min": 7}`), and the boundary reads a member's `@length` only where
+/// its target shape declares none — so the target's minimum is enforced there
+/// and these two maxima are this operation's to keep. The refusal is worded by
+/// the one grammar this service states a broken bound in
+/// ([`crate::service::validation`]).
+const MAX_BOUNDED_POSITIONS_CHARS: usize = 5000;
+const MAX_BOUNDING_BOX_CHARS: usize = 100;
 
 /// One image side, within the modeled range.
 fn checked_side(name: &str, value: i32) -> Result<u32, FieldFault> {

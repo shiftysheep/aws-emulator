@@ -73,12 +73,13 @@ pub const IPAM_VERIFICATION_TOKEN_STATUS_EXPIRED: &str = "expired";
 ///
 /// "Token expiration" is all the model says of `NotAfter`
 /// (`smithy_query(query="doc",shape="IpamExternalResourceVerificationToken",member="NotAfter")`),
-/// naming no span, so the span is this emulator's own CHOICE: long enough that a caller can
-/// carry the value to the external authority it is proving ownership at within one session,
-/// short enough that an expired token is reachable in a test by holding one past it. Nothing is
+/// but the span is not this emulator's to choose: a token AWS mints reports a `NotAfter`
+/// FOURTEEN DAYS after the instant it was created — the span the Amazon VPC IPAM guide
+/// publishes for an external resource verification token ("the token is valid for 14 days") —
+/// so a client that computes an expiry from the create reads the same instant here. Nothing is
 /// slept for it: the `Status` a read reports is derived from this instant
 /// ([`ipam_verification_token_status_at`]).
-pub const IPAM_VERIFICATION_TOKEN_VALIDITY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const IPAM_VERIFICATION_TOKEN_VALIDITY: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 /// `InvalidIpamExternalResourceVerificationTokenId.NotFound`: the request named a verification
 /// token id this account holds no token for.

@@ -219,6 +219,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => "LoRaWAN",
         };
 
+        // The tag-key namespace the service keeps for its own tags is not a caller's to
+        // write, whichever call offers a key in it, so a create carrying one is refused as
+        // bad input before anything is minted — the one question `crate::state` asks of
+        // every tag a caller offers, asked here so this resource is never created carrying
+        // a key a tag write onto it would be refused for.
+        if let Some(refusal) =
+            crate::state::refused_reserved_tag_key(input.tags.as_deref().unwrap_or_default())
+        {
+            return Err(CreateDeviceProfileErrorModeled::ValidationException(refusal).into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let fingerprint = fingerprint(&input);
         let mut store = state.lock();

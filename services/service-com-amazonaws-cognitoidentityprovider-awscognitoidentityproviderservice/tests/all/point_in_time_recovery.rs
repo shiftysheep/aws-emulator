@@ -606,12 +606,26 @@ async fn a_recovery_point_is_admitted_only_inside_the_published_window() {
             code: None,
         },
         PointCase {
+            // The Plus plan recovers this far and the Essentials plan does not, so
+            // the obstacle is the pool's PLAN rather than the value.
             case: "a point two days back, past the Essentials plan's period",
             tier: "ESSENTIALS",
             pool_age: 10 * DAY,
             point_age: 2 * DAY,
             status: 400,
-            code: Some("InvalidParameterException"),
+            code: Some("FeatureUnavailableInTierException"),
+        },
+        PointCase {
+            // Past every published window, on a plan that is not the widest: the
+            // plan a caller would have to be on for a point past its own window is
+            // what the refusal names, whichever side of the wider window the point
+            // falls.
+            case: "a point a month back on Essentials, further than any plan recovers",
+            tier: "ESSENTIALS",
+            pool_age: 60 * DAY,
+            point_age: 30 * DAY,
+            status: 400,
+            code: Some("FeatureUnavailableInTierException"),
         },
         PointCase {
             case: "the same two days back on the Plus plan, which serves 14",
@@ -810,19 +824,19 @@ async fn an_absent_pool_or_recovery_is_refused_as_a_missing_resource() {
             "a describe of a recovery the pool holds no record of",
             "DescribePointInTimeRecovery",
             json!({ "UserPoolId": user_pool_id, "RestoreId": unknown_id }),
-            format!("Restoration {unknown_id} does not exist."),
+            format!("Restore order {unknown_id} does not exist."),
         ),
         (
             "a cancel of a recovery the pool holds no record of",
             "CancelPointInTimeRecovery",
             json!({ "UserPoolId": user_pool_id, "RestoreId": unknown_id }),
-            format!("Restoration {unknown_id} does not exist."),
+            format!("Restore order {unknown_id} does not exist."),
         ),
         (
             "a start of a recovery the pool holds no record of",
             "StartPointInTimeRecovery",
             json!({ "UserPoolId": user_pool_id, "RestoreId": unknown_id }),
-            format!("Restoration {unknown_id} does not exist."),
+            format!("Restore order {unknown_id} does not exist."),
         ),
     ];
 
@@ -1788,4 +1802,509 @@ fn listed_ids(listed: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Initiate a recovery of `user_pool_id` to `point` and answer its `RestoreId`,
+/// once the clock has made its preview due.
+async fn initiated_and_generated(
+    router: &MultiServiceRouter,
+    case: &str,
+    user_pool_id: &str,
+    point: SystemTime,
+) -> String {
+    let restore_id = initiated(router, user_pool_id, point).await;
+    poll_until_status(router, case, user_pool_id, &restore_id, "PREVIEW_GENERATED").await;
+    restore_id
+}
+
+/// Initiate a recovery of `user_pool_id` to `point` and answer its `RestoreId`.
+async fn initiated(router: &MultiServiceRouter, user_pool_id: &str, point: SystemTime) -> String {
+    let served = ok(
+        router,
+        "InitiatePointInTimeRecovery",
+        &json!({ "UserPoolId": user_pool_id, "RestoreTimestamp": unix_seconds(point) }),
+    )
+    .await;
+    served["Restoration"]["RestoreId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("an initiation answers a recovery id: {served}"))
+        .to_string()
+}
+
+/// One row of the listing table: the recovery the pool holds, which initiation
+/// minted it and the status its own lifecycle leaves it in.
+#[derive(Debug)]
+struct ListedCase {
+    /// What this row asserts.
+    case: &'static str,
+    /// The recovery's own id, as its initiation answered it.
+    restore_id: String,
+    /// The statuses the row's recovery may report: one for a recovery whose
+    /// lifecycle is over, and the two of a standing preview, whose generation is
+    /// a span the clock owes.
+    statuses: Vec<&'static str>,
+}
+
+/// RULE: a listing of a pool's point-in-time recoveries reports EVERY recovery
+/// the pool holds, most recent first — "the response lists the most recent
+/// recoveries first" (`ListPointInTimeRecoveries`) — each carrying its own
+/// `RestoreId`, the status its own stored instants owe, and the
+/// `TriggerTimestamp` that closes the period of changes it reverts: "the recovery
+/// reverts changes to user data that occurred between `RestoreTimestamp` and
+/// `TriggerTimestamp`" (`RestorationType.TriggerTimestamp`), so a summary without
+/// it names one end of that window and not the other.
+///
+/// The rows span the lifecycle a listed recovery can be in — discarded, applied
+/// and run, and a preview still standing — and the listing is read twice: whole,
+/// and a page at a time, because the order a page is cut out of is the order this
+/// listing reports.
+#[tokio::test]
+async fn a_listing_reports_every_recovery_most_recent_first_with_its_own_status() {
+    let case = "a pool holding a discarded, an applied and a standing recovery";
+    let (router, engine) = router_and_engine();
+    let user_pool_id = aged_pool(&router, &engine, "pitr-listing", "ESSENTIALS", 10 * DAY).await;
+    let point = SystemTime::now() - HOUR;
+
+    // Three recoveries, initiated one after another, so the order the listing
+    // owes is the reverse of the order they were minted in. A pool holds one
+    // ACTIVE recovery at a time, so each is taken out of that state before the
+    // next is initiated.
+    let discarded = initiated_and_generated(&router, case, &user_pool_id, point).await;
+    ok(
+        &router,
+        "CancelPointInTimeRecovery",
+        &json!({ "UserPoolId": &user_pool_id, "RestoreId": &discarded }),
+    )
+    .await;
+    let applied = initiated_and_generated(&router, case, &user_pool_id, point).await;
+    ok(
+        &router,
+        "StartPointInTimeRecovery",
+        &json!({ "UserPoolId": &user_pool_id, "RestoreId": &applied }),
+    )
+    .await;
+    poll_until_status(&router, case, &user_pool_id, &applied, "RESTORE_COMPLETED").await;
+    let standing = initiated(&router, &user_pool_id, point).await;
+
+    let rows = [
+        ListedCase {
+            case: "the recovery initiated last, whose preview is still standing",
+            restore_id: standing.clone(),
+            statuses: PREVIEW_STATUSES.to_vec(),
+        },
+        ListedCase {
+            case: "the recovery that was applied, which has run",
+            restore_id: applied.clone(),
+            statuses: vec!["RESTORE_COMPLETED"],
+        },
+        ListedCase {
+            case: "the recovery initiated first, which was discarded",
+            restore_id: discarded.clone(),
+            statuses: vec!["PREVIEW_CANCELLED"],
+        },
+    ];
+
+    let listed = ok(
+        &router,
+        "ListPointInTimeRecoveries",
+        &json!({ "UserPoolId": &user_pool_id }),
+    )
+    .await;
+    let summaries = listed["Restorations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: a listing carries its collection: {listed}"));
+    assert_eq!(
+        summaries.len(),
+        rows.len(),
+        "case {case:?}: expected {} recoveries, got {listed}",
+        rows.len()
+    );
+
+    for (position, row) in rows.iter().enumerate() {
+        let ListedCase {
+            case,
+            restore_id,
+            statuses,
+        } = row;
+        let summary = &summaries[position];
+        assert_eq!(
+            summary["RestoreId"].as_str(),
+            Some(restore_id.as_str()),
+            "case {case:?}: expected it in position {position}, got {listed}"
+        );
+        let reported = summary["RestoreStatus"].as_str().unwrap_or("<none>");
+        assert!(
+            statuses.contains(&reported),
+            "case {case:?}: expected one of {statuses:?}, got {reported} in {summary}"
+        );
+        // The window the recovery reverts, both ends of it: the point it restores
+        // to, and the end of the period of changes it reverts, which is shortly
+        // after the initiation and therefore never before that point.
+        let trigger = summary["TriggerTimestamp"].as_f64().unwrap_or_else(|| {
+            panic!("case {case:?}: a listed recovery carries its TriggerTimestamp: {summary}")
+        });
+        let restore_timestamp = summary["RestoreTimestamp"].as_f64().unwrap_or_else(|| {
+            panic!("case {case:?}: a listed recovery carries its recovery point: {summary}")
+        });
+        assert!(
+            trigger >= restore_timestamp,
+            "case {case:?}: the period a recovery reverts ends at or after the point it \
+             restores to, got {summary}"
+        );
+        // The summary and the detailed read are one record: the listing reports
+        // the same window the describe of that recovery reports.
+        let read = describe(&router, &user_pool_id, restore_id).await;
+        assert_eq!(
+            summary["TriggerTimestamp"], read["TriggerTimestamp"],
+            "case {case:?}: the listing and the describe report one window, got {read}"
+        );
+    }
+
+    // A page is cut out of that same order: the first page carries the newest
+    // recoveries and the token leads to the rest.
+    let first_page = ok(
+        &router,
+        "ListPointInTimeRecoveries",
+        &json!({ "UserPoolId": &user_pool_id, "MaxResults": 2 }),
+    )
+    .await;
+    assert_eq!(
+        listed_ids(&first_page),
+        vec![standing.clone(), applied.clone()],
+        "case {case:?}: a page is cut out of the order the listing reports, got {first_page}"
+    );
+    let next_token = first_page["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: a cut listing carries its token: {first_page}"))
+        .to_string();
+    let second_page = ok(
+        &router,
+        "ListPointInTimeRecoveries",
+        &json!({ "UserPoolId": &user_pool_id, "MaxResults": 2, "NextToken": next_token }),
+    )
+    .await;
+    assert_eq!(
+        listed_ids(&second_page),
+        vec![discarded],
+        "case {case:?}: the token leads to the rest of that same order, got {second_page}"
+    );
+}
+
+/// One row of the write-pause table: a call of this API, and whether a pool with
+/// an outstanding recovery serves it.
+struct PausedCase {
+    /// What this row asserts.
+    case: &'static str,
+    /// The operation the row calls.
+    operation: &'static str,
+    /// Its request body, which names the paused pool.
+    body: Value,
+    /// Whether the pool serves the call while a recovery of it is outstanding:
+    /// "sign-in and read operations continue to work"
+    /// (`StartPointInTimeRecovery`), while a write of the pool's resources is
+    /// withheld.
+    served_while_paused: bool,
+}
+
+/// RULE: while a user pool holds a recovery whose status pauses writes —
+/// `PREVIEW_GENERATING` and `PREVIEW_GENERATED` ("write operations in the user
+/// pool are paused", `RestorationType.RestoreStatus`) and `RESTORING` ("write
+/// operations in the user pool remain paused until the recovery is complete",
+/// `StartPointInTimeRecovery`) — every call that CHANGES that pool's resources is
+/// refused with HTTP 400 `ValidationException` and one fixed sentence, while
+/// reads continue to be served; and once the recovery is over the pool accepts
+/// those same writes again, because a cancel means "Amazon Cognito resumed write
+/// operations and didn't change your user pool data"
+/// (`RestoreStatusType.PREVIEW_CANCELLED`).
+///
+/// The rows span what the rule generalises over: WHICH resource of the pool a
+/// call writes (a new profile, a new group, a change to a stored profile, a
+/// change to one profile's group membership) and whether the call writes at all
+/// (the profile read, the user listing and the recovery's own reads).
+#[tokio::test]
+async fn an_outstanding_recovery_withholds_a_pools_writes_and_resumes_them_when_it_is_over() {
+    let case = "a pool whose recovery preview is outstanding";
+    let (router, engine) = router_and_engine();
+    let user_pool_id = aged_pool(&router, &engine, "pitr-pause", "ESSENTIALS", 10 * DAY).await;
+    let point = SystemTime::now() - HOUR;
+
+    // What the pool holds BEFORE the recovery is initiated: a profile and a group
+    // that existed at the recovery point, which the rows below write to.
+    ok(
+        &router,
+        "AdminCreateUser",
+        &json!({ "UserPoolId": &user_pool_id, "Username": "alice" }),
+    )
+    .await;
+    ok(
+        &router,
+        "CreateGroup",
+        &json!({ "UserPoolId": &user_pool_id, "GroupName": "established" }),
+    )
+    .await;
+    age_user(&engine, &user_pool_id, "alice", 3 * HOUR);
+
+    let rows = vec![
+        PausedCase {
+            case: "a create of a profile the pool does not hold",
+            operation: "AdminCreateUser",
+            body: json!({ "UserPoolId": &user_pool_id, "Username": "carol" }),
+            served_while_paused: false,
+        },
+        PausedCase {
+            case: "a create of a group",
+            operation: "CreateGroup",
+            body: json!({ "UserPoolId": &user_pool_id, "GroupName": "newcomers" }),
+            served_while_paused: false,
+        },
+        PausedCase {
+            case: "a change to a profile the pool already holds",
+            operation: "AdminDisableUser",
+            body: json!({ "UserPoolId": &user_pool_id, "Username": "alice" }),
+            served_while_paused: false,
+        },
+        PausedCase {
+            case: "a change to one profile's group membership",
+            operation: "AdminAddUserToGroup",
+            body: json!({
+                "UserPoolId": &user_pool_id,
+                "Username": "alice",
+                "GroupName": "established",
+            }),
+            served_while_paused: false,
+        },
+        PausedCase {
+            case: "a read of one profile",
+            operation: "AdminGetUser",
+            body: json!({ "UserPoolId": &user_pool_id, "Username": "alice" }),
+            served_while_paused: true,
+        },
+        PausedCase {
+            case: "a read of the pool's profiles",
+            operation: "ListUsers",
+            body: json!({ "UserPoolId": &user_pool_id }),
+            served_while_paused: true,
+        },
+        PausedCase {
+            case: "a read of the pool's recoveries",
+            operation: "ListPointInTimeRecoveries",
+            body: json!({ "UserPoolId": &user_pool_id }),
+            served_while_paused: true,
+        },
+    ];
+
+    let restore_id = initiated(&router, &user_pool_id, point).await;
+    for row in &rows {
+        let (status, payload) = call(&router, row.operation, &row.body).await;
+        if row.served_while_paused {
+            assert_eq!(
+                status, 200,
+                "case {:?}: a read is served while the pool is paused, got {status} with \
+                 {payload}",
+                row.case
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected HTTP 400, got {status} with {payload}",
+            row.case
+        );
+        assert_eq!(
+            error_code(&payload),
+            "ValidationException",
+            "case {:?}: expected ValidationException, got {payload}",
+            row.case
+        );
+        assert_eq!(
+            error_message(&payload),
+            WRITES_PAUSED,
+            "case {:?}: expected the message {WRITES_PAUSED:?}, got {payload}",
+            row.case
+        );
+    }
+    // Nothing a refused write asked for was stored: the profile it would have
+    // created is not there, and the one it would have changed is untouched.
+    let (status, payload) = call(
+        &router,
+        "AdminGetUser",
+        &json!({ "UserPoolId": &user_pool_id, "Username": "carol" }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: a refused create stored no profile, got {payload}"
+    );
+    let alice = ok(
+        &router,
+        "AdminGetUser",
+        &json!({ "UserPoolId": &user_pool_id, "Username": "alice" }),
+    )
+    .await;
+    assert_eq!(
+        alice["Enabled"],
+        json!(true),
+        "case {case:?}: a refused change left the stored profile as it was, got {alice}"
+    );
+
+    // The cancel is served while the pause is on — it is what lifts it — and the
+    // pool accepts the very same writes afterwards.
+    ok(
+        &router,
+        "CancelPointInTimeRecovery",
+        &json!({ "UserPoolId": &user_pool_id, "RestoreId": &restore_id }),
+    )
+    .await;
+    for row in rows.iter().filter(|row| !row.served_while_paused) {
+        let (status, payload) = call(&router, row.operation, &row.body).await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: a discarded recovery resumes the pool's writes, got {status} with \
+             {payload}",
+            row.case
+        );
+    }
+    // The write that was refused while the pause was on is a real write now: the
+    // profile it creates reads back.
+    let created = ok(
+        &router,
+        "AdminGetUser",
+        &json!({ "UserPoolId": &user_pool_id, "Username": "carol" }),
+    )
+    .await;
+    assert_eq!(
+        created["Username"].as_str(),
+        Some("carol"),
+        "case {case:?}: the resumed create stored the profile, got {created}"
+    );
+}
+
+/// The one fixed sentence a write of a paused pool is refused with.
+const WRITES_PAUSED: &str =
+    "Cannot modify user pool resources while point-in-time recovery is in progress.";
+
+/// One row of the recovery-refusal table: a call this API refuses, with the error
+/// class and the whole sentence it refuses with.
+struct RefusalCase {
+    /// What this row asserts.
+    case: &'static str,
+    /// The operation the row calls.
+    operation: &'static str,
+    /// Its request body.
+    body: Value,
+    /// The wire error code the refusal carries.
+    code: &'static str,
+    /// The whole message it carries.
+    message: String,
+}
+
+/// RULE: each refusal of this family states the CAUSE a caller has to act on, in
+/// the words this API states it: a recovery that is not in the status a start
+/// applies from is refused with that status named, and a pool whose feature plan
+/// excludes point-in-time recovery is refused for its PLAN — before any
+/// `RestoreId` is resolved, since such a pool can hold no recovery at all, so the
+/// caller is told about the plan rather than about an id that could never have
+/// resolved.
+///
+/// The rows span the statuses a start is refused from (a discarded recovery and
+/// one that has already run) and the operations of the family a tier-excluded
+/// pool refuses (the start, the describe and the cancel, each of which models
+/// both that refusal and the absent recovery).
+#[tokio::test]
+async fn a_refusal_of_this_family_states_the_cause_the_caller_has_to_act_on() {
+    let (router, engine) = router_and_engine();
+    let served = aged_pool(&router, &engine, "pitr-refusals", "ESSENTIALS", 10 * DAY).await;
+    let lite = aged_pool(&router, &engine, "pitr-refusals-lite", "LITE", 10 * DAY).await;
+    let point = SystemTime::now() - HOUR;
+    let case = "a recovery taken out of the status a start applies from";
+
+    // A discarded recovery and one that has run: the two statuses a start is
+    // refused from here.
+    let discarded = initiated_and_generated(&router, case, &served, point).await;
+    ok(
+        &router,
+        "CancelPointInTimeRecovery",
+        &json!({ "UserPoolId": &served, "RestoreId": &discarded }),
+    )
+    .await;
+    let applied = initiated_and_generated(&router, case, &served, point).await;
+    ok(
+        &router,
+        "StartPointInTimeRecovery",
+        &json!({ "UserPoolId": &served, "RestoreId": &applied }),
+    )
+    .await;
+    poll_until_status(&router, case, &served, &applied, "RESTORE_COMPLETED").await;
+
+    // A well-formed `RestoreId` of a recovery nothing initiated, which the
+    // tier-excluded pool could not hold under any id.
+    let unknown_id = "00000000-0000-4000-8000-00000000beef";
+    let tier_refusal = format!(
+        "The following feature is not available for the LITE pricing tier configured: {}",
+        state::POINT_IN_TIME_RECOVERY_FEATURE
+    );
+    let rows = vec![
+        RefusalCase {
+            case: "a start of a recovery that was discarded",
+            operation: "StartPointInTimeRecovery",
+            body: json!({ "UserPoolId": &served, "RestoreId": &discarded }),
+            code: "InvalidParameterException",
+            message: "Restore order must be in PREVIEW_GENERATED status to start recovery. \
+                      Current: PREVIEW_CANCELLED"
+                .to_string(),
+        },
+        RefusalCase {
+            case: "a start of a recovery that has already run",
+            operation: "StartPointInTimeRecovery",
+            body: json!({ "UserPoolId": &served, "RestoreId": &applied }),
+            code: "InvalidParameterException",
+            message: "Restore order must be in PREVIEW_GENERATED status to start recovery. \
+                      Current: RESTORE_COMPLETED"
+                .to_string(),
+        },
+        RefusalCase {
+            case: "a start against a pool whose plan excludes the feature",
+            operation: "StartPointInTimeRecovery",
+            body: json!({ "UserPoolId": &lite, "RestoreId": unknown_id }),
+            code: "FeatureUnavailableInTierException",
+            message: tier_refusal.clone(),
+        },
+        RefusalCase {
+            case: "a describe against a pool whose plan excludes the feature",
+            operation: "DescribePointInTimeRecovery",
+            body: json!({ "UserPoolId": &lite, "RestoreId": unknown_id }),
+            code: "FeatureUnavailableInTierException",
+            message: tier_refusal.clone(),
+        },
+        RefusalCase {
+            case: "a cancel against a pool whose plan excludes the feature",
+            operation: "CancelPointInTimeRecovery",
+            body: json!({ "UserPoolId": &lite, "RestoreId": unknown_id }),
+            code: "FeatureUnavailableInTierException",
+            message: tier_refusal.clone(),
+        },
+    ];
+
+    for row in &rows {
+        let (status, payload) = call(&router, row.operation, &row.body).await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected HTTP 400, got {status} with {payload}",
+            row.case
+        );
+        assert_eq!(
+            error_code(&payload),
+            row.code,
+            "case {:?}: expected {}, got {payload}",
+            row.case,
+            row.code
+        );
+        assert_eq!(
+            error_message(&payload),
+            row.message,
+            "case {:?}: expected the message {:?}, got {payload}",
+            row.case,
+            row.message
+        );
+    }
 }

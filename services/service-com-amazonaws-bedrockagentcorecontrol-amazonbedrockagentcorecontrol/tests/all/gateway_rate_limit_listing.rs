@@ -181,7 +181,10 @@ async fn stored_rate_limits(router: &MultiServiceRouter, gateway: &str, count: u
         let key = DIMENSION_KEYS[index];
         let metric = RATE_METRICS[index];
         let mut entry = json!({"dimensions": {key: "orders"}});
-        entry[metric] = json!([{"rate": 25.0, "period": "second"}]);
+        // A TOKEN rate is counted per minute alone; the other two metrics take either
+        // period, so each row carries the period its own metric admits.
+        let period = if metric == "tokens" { "minute" } else { "second" };
+        entry[metric] = json!([{"rate": 25.0, "period": period}]);
         let mut body = json!({
             "rateLimitId": RATE_LIMIT_IDS[index],
             "dimensionKeys": [key],

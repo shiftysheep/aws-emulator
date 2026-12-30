@@ -7,16 +7,19 @@
 //!
 //! > The default body of the `MISSING_AUTHENTICATION_TOKEN` gateway response — the class a
 //! > request the endpoint can place no credential or no route for is answered through — is the
-//! > document that type's own default template renders and nothing past it, however
-//! > the refusal was reached and whatever the api declares for OTHER response types; every
+//! > document that type's own default template renders followed by whatever the REFUSAL's own
+//! > class sends past it: a single line terminator where the method's authorization needed a
+//! > CREDENTIAL the request did not carry, and nothing at all where the endpoint could place no
+//! > ROUTE for the request. Neither depends on what the api declares for OTHER response types;
+//! > every
 //! > other response type's default body, and every body a `responseTemplates` entry the api
-//! > declared rendered, ends at its own document with no byte after it too. The `Content-Length`
+//! > declared rendered, ends at its own document with no byte after it. The `Content-Length`
 //! > the answer announces is the body's own byte count either way.
 //!
 //! Why it matters: a client that compares a refusal body byte for byte, hashes it, or
 //! length-delimits it reads a payload the service never sent for every byte of difference —
-//! and because the rule holds for EVERY response type, a client cannot be asked to normalise
-//! one class's ending away.
+//! and because what a class sends past its document is the class's own, a client cannot be
+//! asked to normalise one request's ending onto another's.
 //!
 //! The sibling suites span the refusal CLASSES of one stage
 //! ([`crate::served_refusal_body_terminator_by_class`]), what an api declares for the refused
@@ -53,9 +56,11 @@ const REFUSED_CLASS: &str = "MissingAuthenticationTokenException";
 /// The document that type's own default template renders.
 const REFUSED_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
 
-/// What the endpoint sends PAST that document: nothing, for this type as for every other
-/// default body of this plane.
-const TERMINATOR: &str = "";
+/// What the endpoint sends PAST that document, per REFUSAL of that one type: a single line
+/// terminator for a refusal about the request's CREDENTIAL, and nothing for one about the
+/// ROUTE it addressed.
+const CREDENTIAL_TERMINATOR: &str = "\n";
+const ROUTE_TERMINATOR: &str = "";
 
 /// The OTHER response type the customizing api declares a body and a status of its own for:
 /// the class a method that requires an api key refuses a request presenting none through.
@@ -79,8 +84,9 @@ const SERVED_DOCUMENT: &str = "{\"served\":\"open\"}";
 
 /// What a row expects of the answer.
 enum Answer {
-    /// The class under test: the type's own default document, which is the whole of its body.
-    TheTerminatedDefault,
+    /// The class under test, carrying the ending the refusal's own class states past the
+    /// document that type's default template renders.
+    TheDefault(&'static str),
     /// A refusal of another class, whose status and document depend on whether the api
     /// customized that class, and which ends at its document either way.
     AnotherClass,
@@ -102,19 +108,19 @@ const ROWS: &[Row] = &[
         case: "the AWS_IAM method reached with no credential at all",
         verb: "GET",
         path: SIGNED_ROUTE,
-        answer: Answer::TheTerminatedDefault,
+        answer: Answer::TheDefault(CREDENTIAL_TERMINATOR),
     },
     Row {
         case: "a route the deployment holds no method for",
         verb: "GET",
         path: "nowhere",
-        answer: Answer::TheTerminatedDefault,
+        answer: Answer::TheDefault(ROUTE_TERMINATOR),
     },
     Row {
         case: "a verb the matched resource declares no method for",
         verb: "DELETE",
         path: OPEN_ROUTE,
-        answer: Answer::TheTerminatedDefault,
+        answer: Answer::TheDefault(ROUTE_TERMINATOR),
     },
     Row {
         case: "a key-required method reached with no key",
@@ -130,12 +136,12 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULE: the response type under test carries its own rendered document and nothing past it
-/// whatever earned the refusal and whatever the api declares for other types, as every
+/// RULE: the response type under test carries its own rendered document and the ending its
+/// refusal's own class states past it, whatever the api declares for other types, while every
 /// other body — a default one of another class and a template the api wrote itself — ends at
 /// its own document.
 #[tokio::test]
-async fn the_default_missing_token_body_ends_at_its_document_whatever_else_the_api_declares() {
+async fn the_default_missing_token_body_carries_the_ending_its_refusal_states() {
     let gateway = Gateway::new();
     // The two apis the rows are crossed with: one that declares nothing at all, and one that
     // declares a body and a status of its own for ANOTHER response type — the shape of the
@@ -150,8 +156,8 @@ async fn the_default_missing_token_body_ends_at_its_document_whatever_else_the_a
         for row in ROWS {
             let case = format!("{} under {declares}", row.case);
             let (status, body) = match row.answer {
-                Answer::TheTerminatedDefault => {
-                    (403, format!("{REFUSED_DOCUMENT}{TERMINATOR}"))
+                Answer::TheDefault(terminator) => {
+                    (403, format!("{REFUSED_DOCUMENT}{terminator}"))
                 }
                 Answer::AnotherClass => match customizes_another_type {
                     true => (CUSTOMIZED_STATUS, CUSTOMIZED_DOCUMENT.to_string()),
@@ -185,13 +191,14 @@ async fn the_default_missing_token_body_ends_at_its_document_whatever_else_the_a
                 body.len(),
                 answered.header("content-length")
             );
-            if matches!(row.answer, Answer::TheTerminatedDefault) {
-                // Nothing past the document: a line feed, a space or a carriage return
-                // would be whitespace this endpoint never sends.
+            if let Answer::TheDefault(terminator) = row.answer {
+                // Exactly what that refusal's class states past the document, and no other
+                // whitespace: a space or a carriage return would be a byte this endpoint
+                // never sends.
                 assert_eq!(
                     &answered.body[answered.body.trim_end().len()..],
-                    TERMINATOR,
-                    "case {case:?}: expected the document and {TERMINATOR:?} after it, got {:?}",
+                    terminator,
+                    "case {case:?}: expected the document and {terminator:?} after it, got {:?}",
                     answered.body
                 );
                 assert_eq!(

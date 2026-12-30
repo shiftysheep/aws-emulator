@@ -757,6 +757,11 @@ pub use rolling_update::*;
 mod ec2_capacity;
 pub use ec2_capacity::*;
 
+/// What that registration says about the AGENT itself: the capability attributes a container
+/// instance publishes, which is the vocabulary a revision's `requiresAttributes` is read in.
+mod agent_capabilities;
+pub use agent_capabilities::*;
+
 /// Whether the ROLE a machine runs as lets the container agent on it make that registration at
 /// all: the IAM decision the agent's own `RegisterContainerInstance` call is subject to.
 mod instance_registration_authorization;

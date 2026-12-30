@@ -1,0 +1,174 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.neptunegraph#CreateGraph": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.neptunegraph#CreateGraphInput" },
+      "traits": {
+        "smithy.api#http": { "method": "POST", "uri": "/graphs", "code": 201 }
+      }
+    },
+    "com.amazonaws.neptunegraph#RestoreGraphFromSnapshot": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.neptunegraph#RestoreGraphFromSnapshotInput" },
+      "traits": {
+        "smithy.api#http": {
+          "method": "POST",
+          "uri": "/snapshots/{snapshotIdentifier}/restore",
+          "code": 201
+        }
+      }
+    },
+    "com.amazonaws.neptunegraph#CreateGraphInput": {
+      "type": "structure",
+      "members": {
+        "graphName": {
+          "target": "com.amazonaws.neptunegraph#GraphName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "tags": { "target": "com.amazonaws.neptunegraph#TagMap" },
+        "publicConnectivity": { "target": "smithy.api#Boolean" },
+        "kmsKeyIdentifier": { "target": "com.amazonaws.neptunegraph#KmsKeyArn" },
+        "vectorSearchConfiguration": {
+          "target": "com.amazonaws.neptunegraph#VectorSearchConfiguration"
+        },
+        "replicaCount": { "target": "com.amazonaws.neptunegraph#ReplicaCount" },
+        "deletionProtection": { "target": "smithy.api#Boolean" },
+        "provisionedMemory": {
+          "target": "com.amazonaws.neptunegraph#ProvisionedMemory",
+          "traits": {
+            "smithy.api#deprecated": {
+              "message": "ProvisionedMemory is deprecated. Use ComputeConfiguration instead.",
+              "since": "2026-11-25"
+            }
+          }
+        },
+        "computeConfiguration": {
+          "target": "com.amazonaws.neptunegraph#ComputeConfiguration",
+          "traits": { "smithy.api#clientOptional": {} }
+        }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.neptunegraph#RestoreGraphFromSnapshotInput": {
+      "type": "structure",
+      "members": {
+        "snapshotIdentifier": {
+          "target": "com.amazonaws.neptunegraph#SnapshotIdentifier",
+          "traits": {
+            "smithy.api#httpLabel": {},
+            "smithy.api#required": {}
+          }
+        },
+        "graphName": {
+          "target": "com.amazonaws.neptunegraph#GraphName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "provisionedMemory": {
+          "target": "com.amazonaws.neptunegraph#ProvisionedMemory",
+          "traits": {
+            "smithy.api#deprecated": {
+              "message": "ProvisionedMemory is deprecated. Use ComputeConfiguration instead.",
+              "since": "2026-11-25"
+            }
+          }
+        },
+        "computeConfiguration": {
+          "target": "com.amazonaws.neptunegraph#ComputeConfiguration",
+          "traits": { "smithy.api#clientOptional": {} }
+        },
+        "deletionProtection": { "target": "smithy.api#Boolean" },
+        "tags": { "target": "com.amazonaws.neptunegraph#TagMap" },
+        "replicaCount": { "target": "com.amazonaws.neptunegraph#ReplicaCount" },
+        "publicConnectivity": { "target": "smithy.api#Boolean" }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.neptunegraph#ComputeConfiguration": {
+      "type": "union",
+      "members": {
+        "provisionedGraph": {
+          "target": "com.amazonaws.neptunegraph#ProvisionedGraphConfiguration"
+        },
+        "graphSession": {
+          "target": "com.amazonaws.neptunegraph#GraphSessionConfiguration"
+        }
+      }
+    },
+    "com.amazonaws.neptunegraph#ProvisionedGraphConfiguration": {
+      "type": "structure",
+      "members": {
+        "memory": {
+          "target": "com.amazonaws.neptunegraph#ProvisionedMemory",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.neptunegraph#GraphSessionConfiguration": {
+      "type": "structure",
+      "members": {
+        "minMemory": { "target": "com.amazonaws.neptunegraph#GraphSessionMemory" }
+      }
+    },
+    "com.amazonaws.neptunegraph#GraphSessionMemory": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 4, "max": 8 } }
+    },
+    "com.amazonaws.neptunegraph#ProvisionedMemory": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 1, "max": 24576 } }
+    },
+    "com.amazonaws.neptunegraph#GraphName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 63 },
+        "smithy.api#pattern": "^(?!g-)[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+      }
+    },
+    "com.amazonaws.neptunegraph#SnapshotIdentifier": {
+      "type": "string",
+      "traits": { "smithy.api#pattern": "^gs-[a-z0-9]{10}$" }
+    },
+    "com.amazonaws.neptunegraph#KmsKeyArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 1024 },
+        "smithy.api#pattern": "^arn:aws[^:]*:kms:[a-zA-Z0-9-]*:[0-9]{12}:key/[a-zA-Z0-9-]{36}$"
+      }
+    },
+    "com.amazonaws.neptunegraph#ReplicaCount": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 0, "max": 2 } }
+    },
+    "com.amazonaws.neptunegraph#VectorSearchConfiguration": {
+      "type": "structure",
+      "members": {
+        "dimension": {
+          "target": "com.amazonaws.neptunegraph#VectorSearchDimension",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.neptunegraph#VectorSearchDimension": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 1, "max": 65536 } }
+    },
+    "com.amazonaws.neptunegraph#TagMap": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.neptunegraph#TagKey" },
+      "value": { "target": "com.amazonaws.neptunegraph#TagValue" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 50 } }
+    },
+    "com.amazonaws.neptunegraph#TagKey": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 },
+        "smithy.api#pattern": "^[a-zA-Z+-=._:/]+$"
+      }
+    },
+    "com.amazonaws.neptunegraph#TagValue": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 0, "max": 256 } }
+    }
+  }
+}

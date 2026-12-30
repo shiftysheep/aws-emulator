@@ -16,23 +16,31 @@
 //! the SERVICE's own semantic refusals rather than the clause the framework's shape walk would
 //! render from the member alone: the profile as `ClientException`, the infrastructure role as
 //! `InvalidParameterException` (both HTTP 400, `smithy_query(query="operation",
-//! operation="CreateCapacityProvider")`). No provider is created by any of them.
+//! operation="CreateCapacityProvider")`). No provider is created by any of them. A member that
+//! STATES a value which is no instance profile at all is the other half of that rule, refused as
+//! the bad parameter it is and naming the member.
 //!
 //! The rows span what the rule generalises over: WHICH identity is unstated (the
 //! configuration's own role, the launch template's profile), HOW it is unstated (the member
 //! left out, an empty string, a value spelling nothing but whitespace) and WHERE it sits (the
-//! configuration itself, the template nested inside it). The configuration every row starts
-//! from is the shared valid one ([`crate::capacity_providers::managed_instances`]), so a row
+//! configuration itself, the template nested inside it) — and, for the profile, WHAT the value
+//! it does state names, since an instance runs as an instance PROFILE and as no other IAM
+//! resource. The configuration every row starts from is the shared valid one
+//! ([`crate::capacity_providers::managed_instances`]), so a row
 //! differs from an accepted create in exactly the member it is about.
 
 use serde_json::{json, Value};
 
 use crate::capacity_providers::managed_instances;
-use crate::ecs_wire::{create_cluster, list, ok, refusal, service};
+use crate::ecs_wire::{create_cluster, list, ok, refusal, service, ACCOUNT};
 
 /// The cluster every provider below is scoped to: "Managed instances capacity providers are
 /// cluster-scoped", so each create names one.
 const CLUSTER: &str = "miidentities";
+
+/// The cluster the profile-form rows scope their providers to, so one suite's rows cannot
+/// collide on a provider name in the other's cluster.
+const PROFILE_CLUSTER: &str = "miprofileforms";
 
 /// The error class Amazon ECS answers a request it will not serve at all with.
 const CLIENT_EXCEPTION: &str = "ClientException";
@@ -208,5 +216,152 @@ async fn a_provider_that_states_no_identity_is_refused_and_creates_nothing() {
         stated["instanceLaunchTemplate"]["ec2InstanceProfileArn"],
         "case {case:?}: expected the provider to carry the instance profile it was created \
          with, got {created}"
+    );
+}
+
+/// The sentence a launch template whose `ec2InstanceProfileArn` STATES a value that is no
+/// instance profile earns: the member at fault, under the name the API publishes for it, and
+/// nothing of the request's own value — a different condition, and a different class, from the
+/// member being left unstated ([`PROFILE_REQUIRED`]).
+const PROFILE_PARAMETER_INVALID: &str = "Invalid parameter: ec2InstanceProfileArn";
+
+/// RULE: `InstanceLaunchTemplate$ec2InstanceProfileArn` is "the Amazon Resource Name (ARN) of
+/// the instance profile that Amazon ECS applies to Amazon ECS Managed Instances" — an Amazon EC2
+/// instance runs as an instance PROFILE, never as a role directly ("an instance profile can
+/// contain only one role"), so a value naming any other IAM resource names nothing Amazon ECS
+/// could apply to an instance and is refused as the bad parameter it is, naming the member.
+///
+/// The rows differ along WHAT the value names: the role a caller mistypes for a profile, a
+/// user, the whole account's root, another service's resource, a bare name that is no ARN at
+/// all — beside the profile forms IAM really holds, a profile at the account root and one under
+/// a path, which are served.
+#[tokio::test]
+async fn a_launch_template_profile_that_names_no_instance_profile_is_refused() {
+    // (case, the value the launch template states, whether it is refused)
+    let rows: [(&str, String, bool); 8] = [
+        (
+            "the role a caller mistypes for a profile",
+            format!("arn:aws:iam::{ACCOUNT}:role/ecsInstanceRole"),
+            true,
+        ),
+        (
+            "a role under a path",
+            format!("arn:aws:iam::{ACCOUNT}:role/service-role/ecsInstanceRole"),
+            true,
+        ),
+        (
+            "an IAM user",
+            format!("arn:aws:iam::{ACCOUNT}:user/operator"),
+            true,
+        ),
+        (
+            "the account's root",
+            format!("arn:aws:iam::{ACCOUNT}:root"),
+            true,
+        ),
+        (
+            "another service's resource",
+            format!("arn:aws:ecs:us-west-2:{ACCOUNT}:cluster/default"),
+            true,
+        ),
+        (
+            "a bare name that is no ARN at all",
+            "ecsInstanceRole".to_string(),
+            true,
+        ),
+        (
+            "an instance profile at the account root",
+            format!("arn:aws:iam::{ACCOUNT}:instance-profile/ecsInstanceRole"),
+            false,
+        ),
+        (
+            "an instance profile under a path",
+            format!("arn:aws:iam::{ACCOUNT}:instance-profile/fleet/ecsInstanceRole"),
+            false,
+        ),
+    ];
+
+    let router = service();
+    create_cluster(&router, PROFILE_CLUSTER, "setup").await;
+
+    for (index, (case, stated, refused_value)) in rows.into_iter().enumerate() {
+        let name = format!("miprofile{index}");
+        let request = json!({
+            "name": name,
+            "cluster": PROFILE_CLUSTER,
+            "managedInstancesProvider": with_profile(Some(&stated)),
+        });
+        if refused_value {
+            let (code, reported) = refusal(&router, "CreateCapacityProvider", request, case).await;
+            assert_eq!(
+                (code.as_str(), reported.as_str()),
+                (INVALID_PARAMETER_EXCEPTION, PROFILE_PARAMETER_INVALID),
+                "case {case:?}: expected the member to be named as the bad parameter, got \
+                 {code:?} with {reported:?}"
+            );
+            // Nothing was created: a refused create leaves no provider behind.
+            let described = ok(
+                &router,
+                "DescribeCapacityProviders",
+                json!({ "capacityProviders": [name] }),
+                case,
+            )
+            .await;
+            assert!(
+                list(&described, "capacityProviders", case).is_empty(),
+                "case {case:?}: a refused create must leave no provider, got {described}"
+            );
+            continue;
+        }
+        let created = ok(&router, "CreateCapacityProvider", request, case).await;
+        assert_eq!(
+            created["capacityProvider"]["managedInstancesProvider"]["instanceLaunchTemplate"]
+                ["ec2InstanceProfileArn"],
+            json!(stated),
+            "case {case:?}: expected the provider to carry the profile it was created with, got \
+             {created}"
+        );
+    }
+
+    // The UPDATE carries the same member, so it is held to the same rule: the provider created
+    // above with a profile keeps the one it has.
+    let case = "an update that restates a role for the profile";
+    let (code, reported) = refusal(
+        &router,
+        "UpdateCapacityProvider",
+        json!({
+            "name": "miprofile6",
+            "cluster": PROFILE_CLUSTER,
+            "managedInstancesProvider": {
+                "infrastructureRoleArn": managed_instances()["infrastructureRoleArn"].clone(),
+                "instanceLaunchTemplate": {
+                    "ec2InstanceProfileArn": format!("arn:aws:iam::{ACCOUNT}:role/ecsInstanceRole"),
+                },
+            },
+        }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), reported.as_str()),
+        (INVALID_PARAMETER_EXCEPTION, PROFILE_PARAMETER_INVALID),
+        "case {case:?}: expected the update to be held to the same rule, got {code:?} with \
+         {reported:?}"
+    );
+    let described = ok(
+        &router,
+        "DescribeCapacityProviders",
+        json!({ "capacityProviders": ["miprofile6"] }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        described["capacityProviders"][0]["managedInstancesProvider"]["instanceLaunchTemplate"]
+            ["ec2InstanceProfileArn"],
+        json!(format!(
+            "arn:aws:iam::{ACCOUNT}:instance-profile/ecsInstanceRole"
+        )),
+        "case {case:?}: a refused update must leave the stored profile where it was, got \
+         {described}"
     );
 }

@@ -76,6 +76,32 @@ pub(crate) const EKS_CLUSTER_IN_PLACE_PROPERTIES: &[&str] = &[
     "ZonalShiftConfig",
 ];
 
+/// The `AWS::EKS::Cluster` properties a cluster cannot take a new value for while it goes on
+/// existing — the ones the resource and property types reference publishes with "Update
+/// requires: `Replacement`" — BESIDE the `Name`, which is create-only for every type whose
+/// owning service cannot rename the resource
+/// ([`crate::state::template::name_is_create_only`]).
+///
+/// They are the members `CreateCluster` takes that NO call changing a live cluster takes: the
+/// role the control plane assumes, the envelope encryption of the cluster's secrets, whether
+/// the create bootstrapped the self-managed add-ons, the Outpost a local control plane sits
+/// on, the hybrid remote node and pod networks, and the address families and service CIDR a
+/// cluster's Kubernetes services are assigned from — the same four `UpdateClusterConfig` and
+/// `UpdateClusterVersion` carry no member for that [`EKS_CLUSTER_IN_PLACE_PROPERTIES`] leaves
+/// out, with the remote networks beside them. So a declaration restating one of them asks for
+/// a DIFFERENT cluster, which CloudFormation REPLACES rather than reporting as a change it
+/// could not apply. (The EKS Auto Mode compute and block storage capabilities are NOT here:
+/// `UpdateClusterConfig` takes a member for each, so a cluster takes a new value for them
+/// while it goes on running.)
+pub(crate) const EKS_CLUSTER_REPLACEMENT_PROPERTIES: &[&str] = &[
+    "BootstrapSelfManagedAddons",
+    "EncryptionConfig",
+    "KubernetesNetworkConfig",
+    "OutpostConfig",
+    "RemoteNetworkConfig",
+    "RoleArn",
+];
+
 /// Apply a CHANGED `AWS::EKS::Cluster` declaration to the cluster the stack already has,
 /// through the two calls Amazon EKS changes a live cluster with — `UpdateClusterConfig` for
 /// its configuration and `UpdateClusterVersion` for the Kubernetes version it runs.

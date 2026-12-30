@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS a web function endpoint is published on, and what this emulator answers
-//! there.
+//! The LISTENER a web function endpoint is served on, and what this emulator answers there.
 //!
 //! `FunctionEndpointSummary$domainName` and `GetWebFunctionEndpointResponse$domainName` are
 //! "The domain name assigned to the endpoint", and that domain is the whole DATA PLANE of a
 //! web function endpoint: a client reads it off the endpoint and issues its HTTP request to
-//! it. A published address is therefore an address A CLIENT USES, so this emulator
-//! publishes one it answers on ITSELF — a listener the core owns
-//! (`engine.listeners().http(..)`, which owns the socket, the bind interface and the TLS) —
-//! rather than a name under a zone this emulator does not serve, which resolves to nothing
-//! on the machine it runs on and would send a client off the emulator entirely.
+//! it. The NAME this emulator publishes for it is composed where that one reading lives
+//! ([`super::endpoint_domain`]) — a DNS host name of the form the member's own shape declares,
+//! in a zone this emulator may announce a name of its own in rather than one AWS publishes its
+//! endpoints in. This module opens the SOCKET behind that name: a listener the core owns
+//! (`engine.listeners()`, which owns the socket, the bind interface and the TLS), whose
+//! `host:port` is kept beside the published name because the name carries no port of its own.
 //!
-//! ONE listener per endpoint, so the ADDRESS identifies the endpoint: a client that was
-//! handed `domainName` dials it with the endpoint's own path and nothing else, so the
-//! endpoint cannot be carried in a path segment. The handle lives in
+//! ONE listener per endpoint, and one NAME per endpoint, so either identifies it: a client
+//! that was handed `domainName` dials it with the endpoint's own path and nothing else, so
+//! the endpoint cannot be carried in a path segment. The handle lives in
 //! [`super::ComAmazonawsLambdawebLambdawebState::endpoint_planes`] under the endpoint's
 //! ARN, beside the records that say which endpoints exist: dropping it closes the port, so
 //! a deleted endpoint stops answering ([`super::ComAmazonawsLambdawebLambdawebState::
@@ -31,12 +31,17 @@
 //! through `engine.listeners()`, so this plane binds the interface the operator chose
 //! (loopback unless they asked otherwise) and never names an address of its own.
 //!
-//! WHAT answers at that address is recorded where any service of this emulator can read it
-//! (`service_common::published_data_planes`), for as long as the port is open: a `host:port`
-//! is an address nobody can read a service off, so a service handed this endpoint's
-//! `domainName` by a client resolves it through that record. The record names this service's
-//! signing name and the KIND of plane it is ([`PLANE_KIND`]), because the signing name covers
-//! more than one kind of `lambda` plane.
+//! WHAT answers at the published name and at that address is recorded where any service of
+//! this emulator can read it (`service_common::published_data_planes` and
+//! `service_common::dialable_data_planes`), for as long as the port is open: the first label
+//! of a name in this emulator's own zone names no service and a `host:port` names none
+//! either, so a service handed this endpoint's `domainName` by a client resolves it through
+//! those records, and an in-process client that dials the name as it stands
+//! ([`PUBLISHED_NAME_PORT`]) reaches this endpoint's own handler. The record names this
+//! service's signing name and the KIND of plane it is ([`PLANE_KIND`]), because the signing
+//! name covers more than one kind of `lambda` plane. A client that dials this emulator's own
+//! endpoint addressing that name is served by the same decision
+//! ([`crate::service::published_endpoint_host`]).
 //!
 //! What the address answers, in this order:
 //!
@@ -244,9 +249,9 @@ pub struct EndpointPlane {
     /// The `host:port` the CORE says this listener is dialable at, which the endpoint keeps
     /// beside the address it published ([`super::Endpoint::published_authority`]).
     authority: String,
-    /// The address this endpoint is PUBLISHED at, which is what it reports as its
-    /// `domainName` ([`super::endpoint_domain`]): the same listener, named as the
-    /// provisioning caller reaches it.
+    /// The NAME this endpoint is PUBLISHED under, which is what it reports as its
+    /// `domainName` ([`super::endpoint_domain`]): the DNS host name of this very endpoint,
+    /// which a resolver answers with the interface this listener is bound on.
     domain_name: String,
     /// The engine-wide records of WHAT answers at [`EndpointPlane::authority`] and at
     /// [`EndpointPlane::domain_name`], held for as long as this plane is: a `host:port` says
@@ -256,27 +261,43 @@ pub struct EndpointPlane {
     /// port. Empty on an engine that vends no such records.
     _announced: Vec<::service_common::published_data_planes::AnnouncedPlane>,
     /// The engine-wide record of the plane an IN-PROCESS client reaches when it dials the
-    /// published ADDRESS: a connection opened there is served by this endpoint's own handler,
-    /// so a client inside this emulator that followed `domainName` is answered by the very
-    /// endpoint that published it. `None` on an engine that vends no such records.
+    /// published NAME — at the port a client dialling a name as it stands addresses
+    /// ([`PUBLISHED_NAME_PORT`]) and under the name alone, for a reader holding only a host
+    /// — and the listener's own `host:port` beside it: a connection opened at any of them is
+    /// served by this endpoint's own handler, so a client inside this emulator that followed
+    /// `domainName` is answered by the very endpoint that published it. `None` on an engine
+    /// that vends no such records.
     _dialable: Option<::service_common::dialable_data_planes::OpenedPlanes>,
     /// The listener itself. Never read: it is held because dropping it closes the port.
     _listener: ResourceListener,
 }
 
 impl EndpointPlane {
-    /// The `host:port` a client on this machine reaches this endpoint at.
+    /// The `host:port` of the listener this emulator answers this endpoint's own HTTP
+    /// requests on.
     #[must_use]
     pub fn authority(&self) -> &str {
         &self.authority
     }
 
-    /// The address this endpoint is published at — its `domainName`.
+    /// The name this endpoint is published under — its `domainName`.
     #[must_use]
     pub fn domain_name(&self) -> &str {
         &self.domain_name
     }
 }
+
+/// The port a client that dials a PUBLISHED NAME as it stands addresses it at: the default
+/// port of `https`, the scheme a web function endpoint is reached over ("an HTTPS request to
+/// `https://<domainName>/<path>` reaches the revision's HTTP server"), since the name carries
+/// no port of its own — `DomainName` admits none — and this emulator cannot bind the port a
+/// scheme is served on.
+///
+/// It is the port the engine-wide register of dialable planes records the published name
+/// under, so a client of this emulator that resolves `domainName` and connects to it — a
+/// running function's code, a distribution whose origin is this endpoint — reaches this
+/// endpoint's own handler.
+const PUBLISHED_NAME_PORT: u16 = 443;
 
 /// Written by hand rather than derived: an [`EndpointPlane`] holds a core
 /// `ResourceListener`, which is a live socket and carries no `Debug`. What is diagnosable
@@ -305,19 +326,26 @@ impl std::fmt::Debug for EndpointPlane {
 /// `None` when this engine vends no listener, which leaves the caller to answer with a
 /// modelled server error rather than publish an address nothing serves.
 ///
-/// `reached` is the address the provisioning request reached this emulator at
-/// (`service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`), and `None`
-/// a caller that reached it at no address of its own: it decides which spelling of a
-/// WILDCARD bind the endpoint is published at, and nothing else
-/// ([`::service_common::data_plane_addressing::published_listener_authority_reached_at`]).
+/// `ctx` is the request that provisions the endpoint: the address it reached this emulator at
+/// decides which spelling of a WILDCARD bind the listener is reported at
+/// ([`::service_common::data_plane_addressing::published_listener_authority_reached_at`]), the
+/// base this emulator is SERVED at decides the zone the published name is written in
+/// ([`super::announced_zone`]), and its callback is the handle into this emulator a request
+/// this address serves reaches other services through.
 pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<ServiceState>,
     function: &super::FunctionKey,
     endpoint_name: &str,
-    reached: Option<&str>,
-    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Option<EndpointPlane> {
+    let callback = ctx.callback();
+    let reached =
+        ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(ctx.parts());
+    // The zone the published NAME is written in: the zone this emulator may announce a name of
+    // its own in, read off the base it is SERVED at ([`super::announced_zone`]).
+    let zone = super::announced_zone(ctx);
+    let zone = zone.as_str();
     let listeners = super::shared_engine(engine)?.listeners();
     // What a request SERVED here will need of the shared engine, stated while the engine is
     // in hand: a published address answers long after this call returns, and the handler
@@ -354,46 +382,59 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     })
     .await;
     let listener = opened.ok().flatten()?;
-    // The core's OWN reading of the address a client dials, which names the loopback
-    // interface for a wildcard bind — where `host()` would report `0.0.0.0`, an
-    // address no client dials.
-    let authority = listener.authority();
-    // The address this endpoint is PUBLISHED at — its `domainName` ([`super::endpoint_domain`]):
-    // this listener's own, named as the caller that provisioned it reaches it, which for a
-    // wildcard bind is the address that caller reached this emulator at and the core's reading
-    // for every other bind.
-    let domain_name = ::service_common::data_plane_addressing::published_listener_authority_reached_at(
-        &listener, reached,
+    // The `host:port` of the listener this endpoint answers on, in the spelling the caller
+    // that provisioned it reaches: the core's own reading of the address a client dials — which
+    // names the loopback interface for a wildcard bind, where `host()` would report `0.0.0.0`,
+    // an address no client dials — and the address that caller reached this emulator at where
+    // the bind took every address of the machine and names none.
+    let authority = ::service_common::data_plane_addressing::published_listener_authority_reached_at(
+        &listener,
+        reached.as_deref(),
     );
-    // Neither of the two addresses this endpoint answers at says which service answers
-    // there — a `host:port` is no endpoint hostname — so the one record of WHAT answers is
-    // the engine-wide one, written here for both and withdrawn when the port closes. The
-    // KIND is recorded with them ([`PLANE_KIND`]), because this service's signing name alone
-    // does not say which kind of `lambda` plane an address serves.
+    // The NAME this endpoint is PUBLISHED under — its `domainName`
+    // ([`super::endpoint_domain`]): the DNS host name of this very endpoint, written over the
+    // zone this emulator may announce a name of its own in, which a resolver answers with the
+    // interface this listener is bound on. The ARN it is derived from is this endpoint's own
+    // identity, minted the same way the store mints it ([`super::endpoint_arn`]), so the name
+    // the create publishes is the name every later reader of the endpoint reports.
+    let domain_name = super::endpoint_domain_name(
+        &super::endpoint_arn(
+            &super::function_arn(&function.region, &function.name),
+            endpoint_name,
+        ),
+        &function.region,
+        zone,
+    );
+    // Neither the published NAME nor the listener's `host:port` says which SERVICE answers
+    // there — the first label of a name in this emulator's own zone names no service, and a
+    // `host:port` is no endpoint hostname at all — so the one record of what answers is the
+    // engine-wide one, written here for both and withdrawn when the port closes. The KIND is
+    // recorded with them ([`PLANE_KIND`]), because this service's signing name alone does not
+    // say which kind of `lambda` plane an address serves.
     let announced = ::service_common::published_data_planes::PublishedPlanes::of(engine)
         .map(|planes| {
-            // One record per DISTINCT address: the two readings agree unless the operator
-            // bound a wildcard address, and a record held twice under one key is withdrawn by
-            // the first of the two that drops.
-            let mut addresses = vec![authority.clone()];
-            if domain_name != authority {
-                addresses.push(domain_name.clone());
-            }
-            addresses
+            [authority.as_str(), domain_name.as_str()]
                 .into_iter()
-                .map(|address| planes.announcing_plane_kind(&address, SIGNING_NAME, PLANE_KIND))
+                .map(|address| planes.announcing_plane_kind(address, SIGNING_NAME, PLANE_KIND))
                 .collect()
         })
         .unwrap_or_default();
-    // What an IN-PROCESS client reaches when it dials the published ADDRESS: a connection
-    // opened there is served by THIS endpoint's handler — the same handler, and therefore the
-    // same decision, the socket above serves.
+    // What an IN-PROCESS client reaches when it dials the published NAME: a connection opened
+    // there is served by THIS endpoint's handler — the same handler, and therefore the same
+    // decision, the socket above serves. The name is recorded at the port a client dialling a
+    // name as it stands addresses ([`PUBLISHED_NAME_PORT`]) and under the name alone, for a
+    // reader holding only a host, with the listener's own address beside them.
     let dialable = ::service_common::dialable_data_planes::DialablePlanes::of(engine).map(|planes| {
         let plane = ::service_common::dialable_data_planes::served_in_process(
             ::std::sync::Arc::clone(&handler),
             None,
         );
-        planes.opening([domain_name.clone()], SIGNING_NAME, &plane)
+        let dialled_as = vec![
+            authority.clone(),
+            domain_name.clone(),
+            format!("{domain_name}:{PUBLISHED_NAME_PORT}"),
+        ];
+        planes.opening(dialled_as, SIGNING_NAME, &plane)
     });
     Some(EndpointPlane {
         authority,
@@ -631,8 +672,45 @@ const NO_WEBSOCKETS: &str = "This address does not serve WebSocket connections.\
 /// The body of an answer for a request larger than this address accepts.
 const BODY_TOO_LARGE: &str = "This request is larger than this address accepts.\n";
 
+/// Whether a request to a published endpoint PRESENTS a credential this service's endpoints
+/// admit — the authentication decision every such request is served under, read from the
+/// request alone.
+///
+/// Public because the decision belongs to whoever is about to SERVE the request rather than to
+/// the address it arrived at: the endpoint's own listener and this emulator's own endpoint
+/// ([`crate::service::published_endpoint_host`]) each take it for the request in hand and hand
+/// it to [`serve_presenting`], so neither serves a request whose credential nothing read.
+///
+/// What it decides is the one thing an `IamAuth` endpoint ("Lambda uses IAM to authorize
+/// requests, which must be signed with Signature Version 4 (SigV4)") holds every request to
+/// ([`admits_the_presented_credential`]): where this process VERIFIES request signatures the
+/// signature is verified by the core's own verifier, and where it verifies none the request's
+/// SigV4 presentation for this service is read. An `ApplicationManaged` endpoint ("Your
+/// application handles authorization") is served whatever it presents, which is what AWS serves
+/// such an endpoint as; WHICH of the two an endpoint is comes from its stored record, read by
+/// [`serve_presenting`].
+#[must_use]
+pub fn presented_credential(req: &::http::Request<Vec<u8>>) -> bool {
+    admits_the_presented_credential(req, SystemTime::now())
+}
+
 /// One request to a published endpoint, answered from this store — the decision the
 /// listener's handler serves, and the one this service's tests drive.
+///
+/// The authentication decision is [`presented_credential`]'s, taken here for a caller that
+/// serves the request as it stands.
+pub async fn serve_request(
+    state: &::engine::ServiceState<ServiceState>,
+    function: &super::FunctionKey,
+    endpoint_name: &str,
+    req: &::http::Request<Vec<u8>>,
+) -> ::http::Response<Vec<u8>> {
+    serve_presenting(state, function, endpoint_name, req, presented_credential(req)).await
+}
+
+/// [`serve_request`] for a caller that took the authentication decision itself
+/// ([`presented_credential`]) — `presented` is that decision, and nothing else about the
+/// request is read differently.
 ///
 /// The endpoint is resolved FIRST and the authorization second, which is the order the real
 /// address works in: only an address that publishes an endpoint answers at all, and then
@@ -643,14 +721,14 @@ const BODY_TOO_LARGE: &str = "This request is larger than this address accepts.\
 /// the `Forbidden` page, so the two cannot disagree. The one write is the clock's own
 /// ([`ServiceState::materialise_due_transitions`]), owed at this instant whether or not
 /// anybody connected, so reaching an endpoint changes nothing a later caller sees.
-pub async fn serve_request(
+pub async fn serve_presenting(
     state: &::engine::ServiceState<ServiceState>,
     function: &super::FunctionKey,
     endpoint_name: &str,
     req: &::http::Request<Vec<u8>>,
+    presented: bool,
 ) -> ::http::Response<Vec<u8>> {
     let head = req.method() == ::http::Method::HEAD;
-    let presented = admits_the_presented_credential(req, SystemTime::now());
     // One id per RESPONSE, minted before the decision and reported by whichever answer this
     // request earns: two answers are then distinguishable, which is what a client logging
     // or reporting a refusal correlates on.

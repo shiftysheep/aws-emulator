@@ -55,10 +55,14 @@ const MODELLED_VALIDATION_SHAPE: &str = "com.amazonaws.aiops#ValidationException
 /// The wire error code that shape renders with on this service's restJson1 protocol.
 const VALIDATION_CODE: &str = "ValidationException";
 
-/// The requirement clause a refused `nextToken` is worded with: the token is opaque, so
-/// the only requirement it can state is where a valid one comes from.
-const NEXT_TOKEN_REQUIREMENT: &str =
-    "Member must be a pagination token returned by a previous ListInvestigationGroups call";
+/// The sentence a refused `nextToken` is worded with, as the pagination layer reports the
+/// token: the operation it was presented to and what the token's own payload left
+/// unreadable. Its wording is owned by
+/// `tests/all/pagination_token_refusal_wording.rs`; this suite only requires that the
+/// refusal carries it, which is what rules out the member-constraint wording.
+fn expected_refusal_message(token: &str) -> String {
+    state::pagination_token_message("ListInvestigationGroups", token)
+}
 
 /// One emulator: the shared engine, the service mounted on a router (for the callback a
 /// handler is given, and for the wire leg of each row) and the request metadata a
@@ -291,7 +295,6 @@ async fn a_forged_page_token_is_refused_with_the_shape_this_service_models() {
         .next()
         .expect("an investigation-group ARN names its id")
         .to_string();
-    let expected_message = state::validation_message("nextToken", NEXT_TOKEN_REQUIREMENT);
 
     for (case, token) in forged_tokens() {
         let refused = emulator.list(Some(&token)).await.expect_err(&format!(
@@ -320,9 +323,10 @@ async fn a_forged_page_token_is_refused_with_the_shape_this_service_models() {
             refused.shape_name()
         );
 
-        // The refusal still reads like every other refusal this service makes, and a
+        // The refusal is the pagination layer's own report of the token, and a
         // `@sensitive` token is never echoed.
         let message = modelled_refusal_message(case, &refused);
+        let expected_message = expected_refusal_message(&token);
         assert_eq!(
             message, expected_message,
             "case {case:?}: expected {expected_message:?}, got {message:?}"

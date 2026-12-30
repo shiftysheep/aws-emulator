@@ -148,13 +148,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the browser profile store is unavailable".to_string()),
             })
         })?;
-        let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // A profile whose accepted deletion the clock has already made due is
-        // gone before this read walks the store — the removal was owed at this
-        // instant whether or not anybody called — so a removed profile is
-        // listed no more, exactly as `GetBrowserProfile` stops finding it.
-        store.expire_deleted_browser_profiles(now);
+        let store = state.lock();
 
         // The token is opaque on the wire: it carries the `profileId` the
         // previous page ended on, and the next page starts strictly after it.

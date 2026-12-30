@@ -185,24 +185,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
+        // "outputVariables can be included only when there is no continuation token on
+        // the request": a continuing action has not produced its output yet, so a
+        // request carrying both states two incompatible things about the same job. It is
+        // decided on the REQUEST's own shape, so it is decided here — beside the
+        // authorization above and before anything is looked up or materialised, the way
+        // AWS refuses a request it will not accept. The refusal is the sentence the
+        // service states for that condition, which carries no variable part at all — so it
+        // is reproduced exactly rather than reworded over the request's own values.
+        if input.continuation_token.is_some() && input.output_variables.is_some() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::CONTINUATION_TOKEN_WITH_OUTPUT_VARIABLES,
+            ));
+        }
+
         // Every step the clock had already made due, for each pipeline that could be
         // waiting on a worker: the job this result names exists from the moment the step
         // that starts its action was due.
         let pipelines = state.lock().pipelines_with_live_executions();
         for pipeline_name in pipelines {
             crate::state::advance(&*self.engine, ctx, &pipeline_name).await;
-        }
-
-        // "outputVariables can be included only when there is no continuation token on
-        // the request": a continuing action has not produced its output yet, so a
-        // request carrying both states two incompatible things about the same job. The
-        // refusal is the sentence the service states for that condition, which carries no
-        // variable part at all — so it is reproduced exactly rather than reworded over the
-        // request's own values.
-        if input.continuation_token.is_some() && input.output_variables.is_some() {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::CONTINUATION_TOKEN_WITH_OUTPUT_VARIABLES,
-            ));
         }
 
         {

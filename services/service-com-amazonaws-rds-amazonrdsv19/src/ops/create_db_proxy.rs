@@ -244,7 +244,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         let tags = input.tags.unwrap_or_default();
-        crate::state::check_tags(&tags).map_err(CreateDBProxyError::invalid_parameter_value)?;
+        crate::state::check_created_tags(&tags, crate::state::tag_key_origin(ctx))
+            .map_err(CreateDBProxyError::invalid_parameter_value)?;
         // "The EC2 subnet IDs for the proxy": a value that is not a subnet id names no
         // subnet, which is the modelled `InvalidSubnet`.
         for subnet_id in &input.vpc_subnet_ids {

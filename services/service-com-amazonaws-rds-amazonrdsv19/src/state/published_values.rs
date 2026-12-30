@@ -649,12 +649,19 @@ pub const MAX_AUTHORIZATIONS_PER_DB_SECURITY_GROUP: usize = 20;
 /// have reached the maximum number of event subscriptions").
 pub const EVENT_SUBSCRIPTION_QUOTA_PER_REGION: usize = 20;
 
-/// How many Aurora global database clusters this account may hold: the allowance Amazon
-/// Aurora publishes for global databases (5). Reaching it is the modelled
-/// `GlobalClusterQuotaExceededFault` — "The number of global database clusters for this
-/// account is already at the maximum allowed" — which is worded per ACCOUNT, as is the
-/// map this bounds: a global cluster is account-scoped and carries no region.
-pub const GLOBAL_CLUSTER_QUOTA_PER_ACCOUNT: usize = 5;
+/// How many global database clusters this emulator's store holds for one account.
+///
+/// NOT an AWS allowance: the number of Neptune/Aurora global databases an account may hold is
+/// an adjustable account quota rather than a fixed figure, and AWS accepts far more than a
+/// handful — a recorded run creates twenty-one in one Region and then pages
+/// `DescribeGlobalClusters` over them, so a create refused at a small count refuses what AWS
+/// serves. Each global cluster is request data that enters the store, so a bound is still
+/// needed: this is a store guard, the same kind as [`MAX_FILTER_TERMS`], set well above any
+/// listing a client pages through. Reaching it is the modelled
+/// `GlobalClusterQuotaExceededFault`, which is what AWS answers when a create would exceed the
+/// account's own allowance; it is worded per ACCOUNT, as is the map this bounds: a global
+/// cluster is account-scoped and carries no region.
+pub const GLOBAL_CLUSTER_QUOTA_PER_ACCOUNT: usize = 100;
 
 /// How many DB shard groups one region may hold.
 ///

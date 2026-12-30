@@ -43,6 +43,28 @@ pub const POSTGRES_DEFAULT_DATABASE: &str = "postgres";
 pub const MYSQL_SYSTEM_DATABASES: [&str; 4] =
     ["information_schema", "mysql", "performance_schema", "sys"];
 
+/// The databases a SQL Server instance always has: its own system databases, which "are
+/// created when SQL Server is installed" — `master`, which records the server's own
+/// configuration, `model`, the template every new database is made from, `msdb`, which the
+/// agent's jobs live in, and `tempdb`.
+pub const SQLSERVER_SYSTEM_DATABASES: [&str; 4] = ["master", "model", "msdb", "tempdb"];
+
+/// The database a SQL Server login that names none gets: `master`, the database a connection
+/// to an Amazon RDS for SQL Server instance opens in (such an instance is created with no
+/// database of its own — `DBName` "is not applicable" to these engines — so the databases a
+/// client uses are the ones its own `CREATE DATABASE` made).
+pub const SQLSERVER_DEFAULT_DATABASE: &str = "master";
+
+/// The schema of a SQL Server database a name written without one resolves in: `dbo`, "the
+/// default schema for a newly created database", which is the schema a table created without
+/// one belongs to and the schema an export writes its tables under.
+pub const SQLSERVER_DEFAULT_SCHEMA: &str = "dbo";
+
+/// The collation an Amazon RDS for SQL Server instance is created with when the create names
+/// none: `SQL_Latin1_General_CP1_CI_AS`, which the engine-version catalogue publishes as the
+/// default collation of these engines.
+pub const SQLSERVER_DEFAULT_COLLATION: &str = "SQL_Latin1_General_CP1_CI_AS";
+
 /// The master user's password, kept only as the DIGESTS a login can be verified against.
 ///
 /// The password itself is `@sensitive` in the model, is never reported by any operation
@@ -727,6 +749,9 @@ pub(super) fn facts_of(record: RecordFacts, database: &Arc<InstanceDatabase>) ->
         EngineWire::MySql => {
             comes_with.extend(MYSQL_SYSTEM_DATABASES.iter().map(|name| (*name).to_string()));
         }
+        EngineWire::Tds => {
+            comes_with.extend(SQLSERVER_SYSTEM_DATABASES.iter().map(|name| (*name).to_string()));
+        }
     }
     database.seed(&comes_with);
     let default_database = match record.wire {
@@ -735,6 +760,10 @@ pub(super) fn facts_of(record: RecordFacts, database: &Arc<InstanceDatabase>) ->
             .clone()
             .unwrap_or_else(|| POSTGRES_DEFAULT_DATABASE.to_string()),
         EngineWire::MySql => record.database_name.clone().unwrap_or_default(),
+        EngineWire::Tds => record
+            .database_name
+            .clone()
+            .unwrap_or_else(|| SQLSERVER_DEFAULT_DATABASE.to_string()),
     };
     InstanceFacts {
         kind: record.kind,
@@ -1527,6 +1556,10 @@ impl IamLogin {
                 user,
             ),
             EngineWire::MySql => super::mysql_accounts::holds_account_for(&self.engine, user),
+            // This server holds no catalog of SQL Server logins yet: no statement of that
+            // dialect creates one, so the resource's master user is the only login such a
+            // database holds.
+            EngineWire::Tds => false,
         }
     }
 
@@ -1634,6 +1667,11 @@ impl IamLogin {
             EngineWire::MySql => {
                 super::mysql_accounts::authenticates_with_a_token(&self.engine, user)
             }
+            // Amazon RDS does not serve IAM database authentication on the SQL Server engines
+            // at all ("IAM database authentication ... is supported for RDS for MariaDB, MySQL
+            // and PostgreSQL"), so no database user of such an instance authenticates with a
+            // token.
+            EngineWire::Tds => false,
         }
     }
 }
@@ -1838,7 +1876,7 @@ impl SessionFacts {
     #[must_use]
     pub fn time_zone(&self) -> String {
         let named = match self.wire {
-            EngineWire::Postgres => TIMEZONE_PARAMETER,
+            EngineWire::Postgres | EngineWire::Tds => TIMEZONE_PARAMETER,
             EngineWire::MySql => MYSQL_TIMEZONE_PARAMETER,
         };
         self.settings
@@ -1855,7 +1893,10 @@ impl SessionFacts {
     #[must_use]
     pub fn opening_time_zone(wire: EngineWire, runtime: &EngineRuntime) -> String {
         let named = match wire {
-            EngineWire::Postgres => TIMEZONE_PARAMETER,
+            // SQL Server carries no time-zone parameter of its own: its sessions read the
+            // clock of the server, so an instance whose group names none reads the engine's
+            // default below.
+            EngineWire::Postgres | EngineWire::Tds => TIMEZONE_PARAMETER,
             EngineWire::MySql => MYSQL_TIMEZONE_PARAMETER,
         };
         runtime
@@ -2039,7 +2080,7 @@ fn server_setting(facts: &SessionFacts, lowered: &str) -> Option<String> {
         // such variable, and no `@@` form to read one with ([`super::dialect`]).
         "version_comment" => match facts.wire {
             EngineWire::MySql => Some(mysql_version_comment(&facts.engine).to_string()),
-            EngineWire::Postgres => None,
+            EngineWire::Postgres | EngineWire::Tds => None,
         },
         "server_encoding" | "client_encoding" | "character_set_server"
         | "character_set_client" | "character_set_results" | "character_set_connection" => {
@@ -2048,11 +2089,17 @@ fn server_setting(facts: &SessionFacts, lowered: &str) -> Option<String> {
                 // `utf8mb4` tables are stored in.
                 EngineWire::MySql => "utf8mb4".to_string(),
                 EngineWire::Postgres => "UTF8".to_string(),
+                // A SQL Server instance holds its `nvarchar` text as UCS-2, which is the
+                // encoding its wire carries every character value in.
+                EngineWire::Tds => "UCS-2".to_string(),
             })
         }
         "collation_server" | "collation_connection" => match facts.wire {
             EngineWire::MySql => Some("utf8mb4_0900_ai_ci".to_string()),
             EngineWire::Postgres => None,
+            // The collation an Amazon RDS for SQL Server instance is created with when the
+            // create names none, which is the one its columns are compared under.
+            EngineWire::Tds => Some(SQLSERVER_DEFAULT_COLLATION.to_string()),
         },
         "datestyle" => Some("ISO, MDY".to_string()),
         TIMEZONE_PARAMETER | MYSQL_TIMEZONE_PARAMETER => {
@@ -2066,18 +2113,24 @@ fn server_setting(facts: &SessionFacts, lowered: &str) -> Option<String> {
         "transaction_isolation" | "tx_isolation" => Some(match facts.wire {
             EngineWire::MySql => "REPEATABLE-READ".to_string(),
             EngineWire::Postgres => "read committed".to_string(),
+            EngineWire::Tds => "READ COMMITTED".to_string(),
         }),
         "autocommit" => match facts.wire {
-            EngineWire::MySql => Some("ON".to_string()),
+            // Every statement of a SQL Server session that opened no transaction is its own
+            // transaction ("autocommit transaction mode is the default transaction management
+            // mode of the SQL Server Database Engine"), as it is on a MySQL session.
+            EngineWire::MySql | EngineWire::Tds => Some("ON".to_string()),
             EngineWire::Postgres => None,
         },
         "rds.force_ssl" => match facts.wire {
-            EngineWire::Postgres => Some(if facts.requires_secure_transport { "1" } else { "0" }.to_string()),
+            EngineWire::Postgres | EngineWire::Tds => {
+                Some(if facts.requires_secure_transport { "1" } else { "0" }.to_string())
+            }
             EngineWire::MySql => None,
         },
         "require_secure_transport" => match facts.wire {
             EngineWire::MySql => Some(if facts.requires_secure_transport { "ON" } else { "OFF" }.to_string()),
-            EngineWire::Postgres => None,
+            EngineWire::Postgres | EngineWire::Tds => None,
         },
         "ssl_cipher" => facts
             .tls
@@ -2106,11 +2159,11 @@ fn server_setting(facts: &SessionFacts, lowered: &str) -> Option<String> {
         // ([`super::dialect`]).
         "read_only" | "super_read_only" | "innodb_read_only" => match facts.wire {
             EngineWire::MySql => Some(if facts.read_only { "ON" } else { "OFF" }.to_string()),
-            EngineWire::Postgres => None,
+            EngineWire::Postgres | EngineWire::Tds => None,
         },
         "transaction_read_only" | "default_transaction_read_only" => match facts.wire {
             EngineWire::Postgres => on_off(facts.read_only),
-            EngineWire::MySql => None,
+            EngineWire::MySql | EngineWire::Tds => None,
         },
         // WHICH Aurora member is serving this session. Aurora MySQL publishes it as a server
         // variable of its own, which is how a client that dialled an endpoint standing in
@@ -2126,7 +2179,7 @@ fn server_setting(facts: &SessionFacts, lowered: &str) -> Option<String> {
             EngineWire::MySql if crate::state::is_aurora(&facts.engine) => {
                 facts.server_id.clone()
             }
-            EngineWire::MySql | EngineWire::Postgres => None,
+            EngineWire::MySql | EngineWire::Postgres | EngineWire::Tds => None,
         },
         _ => None,
     }
@@ -2427,7 +2480,12 @@ pub fn streamed_rows(
     // ([`read_only::refused_command`]).
     if facts.read_only_transaction() {
         if let Some(command) = read_only::refused_command(&tokens) {
-            return Err(read_only::refusal(facts.wire, &facts.engine, &command));
+            return Err(read_only::refusal(
+                facts.wire,
+                &facts.engine,
+                &facts.database,
+                &command,
+            ));
         }
     }
     let (target, stream) = resolve_qualifiers(database, facts, &stream)?;
@@ -2521,7 +2579,12 @@ pub(super) fn run_statement_at(
     // reaches the storage behind it.
     if facts.read_only_transaction() {
         if let Some(command) = read_only::refused_command(&tokens) {
-            return Err(read_only::refusal(facts.wire, &facts.engine, &command));
+            return Err(read_only::refusal(
+                facts.wire,
+                &facts.engine,
+                &facts.database,
+                &command,
+            ));
         }
     }
     // And on a STANDBY, the statements that would put the transaction they open, or the one
@@ -2588,7 +2651,7 @@ pub(super) fn run_statement_at(
         if let Some(answer) = super::pg_grants::grant_statement(database, facts, &words, &tokens)? {
             return Ok(answer);
         }
-    } else {
+    } else if facts.wire == EngineWire::MySql {
         // The ACCOUNT statements of a MySQL server — the accounts, their authentication
         // plugins and the privileges granted to them — which this server likewise keeps in
         // its own catalog and answers in MySQL's words.
@@ -2775,7 +2838,7 @@ pub(super) fn run_statement_at(
                 ..answer
             }
         }
-        EngineWire::Postgres => answer,
+        EngineWire::Postgres | EngineWire::Tds => answer,
     };
     // A MySQL table's columns carry a CHARACTER SET and a COLLATION the engine declares
     // nothing for, so what the client declared is recorded for the column catalog to report
@@ -2982,7 +3045,10 @@ fn take_the_rows_it_locks(
             // and this is the one: its rows go back and its locks are let go, which is what
             // lets the transactions it was waiting for finish.
             let _ = database.rollback_transaction(facts.connection_id);
-            Err(row_locks::the_cycle_was_broken(facts.wire))
+            Err(row_locks::the_cycle_was_broken(
+                facts.wire,
+                facts.connection_id,
+            ))
         }
         // The wait ran out. Which condition that is depends on WHOSE limit ended it: the
         // session's own wait for a row is that engine's lock-wait timeout, and a wait cut
@@ -3035,13 +3101,15 @@ fn transaction_isolation(
     let default = || {
         let named = match facts.wire {
             EngineWire::Postgres => "default_transaction_isolation",
-            EngineWire::MySql => "transaction_isolation",
+            EngineWire::MySql | EngineWire::Tds => "transaction_isolation",
         };
         facts.setting(named).unwrap_or_else(|| match facts.wire {
             // Each engine's own default, for an instance whose parameter group and
             // family catalogue carry no value for it.
             EngineWire::Postgres => "read committed".to_string(),
             EngineWire::MySql => "REPEATABLE-READ".to_string(),
+            // "READ COMMITTED … is the default level for SQL Server".
+            EngineWire::Tds => "READ COMMITTED".to_string(),
         })
     };
     if ends {
@@ -3075,10 +3143,12 @@ fn transaction_isolation(
         return Some(default());
     }
     Some(match facts.wire {
-        // The two engines report the level in their own spelling: PostgreSQL in lower case
-        // with a space, MySQL in upper case with a hyphen.
+        // The engines report the level in their own spelling: PostgreSQL in lower case
+        // with a space, MySQL in upper case with a hyphen, SQL Server in upper case with a
+        // space ("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").
         EngineWire::Postgres => level.to_ascii_lowercase(),
         EngineWire::MySql => level.replace(' ', "-"),
+        EngineWire::Tds => level,
     })
 }
 
@@ -3322,11 +3392,15 @@ fn server_command(
             Err(global_variable_write_denied(&facts.engine))
         }
         (EngineWire::MySql, "SET", _) => Ok(Some(mysql_set(database, facts, tokens)?)),
-        (EngineWire::MySql, "USE", _) => {
+        // A SQL Server `SET` turns one of the session's own options on or off, or gives it a
+        // value (`SET QUOTED_IDENTIFIER ON`, `SET LOCK_TIMEOUT 5000`): the option is the
+        // SESSION's, which is what this records.
+        (EngineWire::Tds, "SET", _) => Ok(Some(tds_set(facts, tokens)?)),
+        (EngineWire::MySql, "USE", _) | (EngineWire::Tds, "USE", _) => {
             let named: String = tokens
                 .iter()
                 .skip(1)
-                .map(|token| token.to_string().replace(['`', '"'], ""))
+                .map(|token| token.to_string().replace(['`', '"', '[', ']'], ""))
                 .collect();
             if server_statements::database_exists(database, facts, &named) {
                 let mut answer = StatementAnswer::new("USE", ResultSet::default());
@@ -3553,6 +3627,61 @@ fn mysql_set(
         answer.setting_changed = Some(recorded_setting(facts, lowered, value)?);
     }
     Ok(answer)
+}
+
+/// `SET <option> <value>` on the SQL Server wire, for the session.
+///
+/// A T-SQL `SET` names one of the session's own options and the value it takes — `ON` or
+/// `OFF` for the switches a driver sets when it connects (`QUOTED_IDENTIFIER`, `ANSI_NULLS`,
+/// `NOCOUNT`), a number for the ones that carry one (`LOCK_TIMEOUT`, `TEXTSIZE`) — and the
+/// option belongs to the session that set it ("SET statements … are set at execute or run
+/// time and affect only the session in which they are set"). So the assignment is recorded as
+/// this session's setting, which is what every reader of the session's values then resolves,
+/// rather than being matched against a list of options.
+///
+/// `SET TRANSACTION ISOLATION LEVEL …` is the one form that is not an option of its own: the
+/// level belongs to the session's transactions, and [`transaction_isolation`] is the one
+/// reading of it every wire shares.
+fn tds_set(facts: &SessionFacts, tokens: &[Token]) -> Result<StatementAnswer, EngineError> {
+    let words: Vec<String> = tokens
+        .iter()
+        .skip(1)
+        .map(|token| match token {
+            Token::Word(word) => word.value.clone(),
+            other => other.to_string(),
+        })
+        .collect();
+    let answer = StatementAnswer::new("SET", ResultSet::default());
+    let Some(option) = words.first() else {
+        return Ok(answer);
+    };
+    if option.eq_ignore_ascii_case("TRANSACTION") {
+        let level = words
+            .iter()
+            .skip(3)
+            .map(|word| word.to_ascii_uppercase())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if level.is_empty() {
+            return Ok(answer);
+        }
+        return Ok(answer.with_setting("transaction_isolation", level));
+    }
+    let value = words
+        .iter()
+        .skip(1)
+        .map(|word| word.trim_matches('\'').to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (name, value) = recorded_setting(
+        facts,
+        option.to_ascii_lowercase(),
+        match value.is_empty() {
+            true => "ON".to_string(),
+            false => value,
+        },
+    )?;
+    Ok(answer.with_setting(&name, value))
 }
 
 /// The VARIABLE a MySQL assignment names, with a scope the reference carried taken off:
@@ -3980,7 +4109,7 @@ fn statement_verb(words: &[String]) -> String {
 pub fn server_version_banner(facts: &SessionFacts) -> String {
     match facts.wire {
         EngineWire::Postgres => format!("PostgreSQL {}", facts.server_version),
-        EngineWire::MySql => facts.server_version.clone(),
+        EngineWire::MySql | EngineWire::Tds => facts.server_version.clone(),
     }
 }
 
@@ -4031,6 +4160,7 @@ pub(super) fn statement_tokens(wire: EngineWire, sql: &str) -> Result<Vec<Token>
     let dialect: Box<dyn Dialect> = match wire {
         EngineWire::Postgres => Box::new(PostgreSqlDialect {}),
         EngineWire::MySql => Box::new(MySqlDialect {}),
+        EngineWire::Tds => Box::new(::sqlparser::dialect::MsSqlDialect {}),
     };
     let tokens = Tokenizer::new(dialect.as_ref(), sql)
         .tokenize()

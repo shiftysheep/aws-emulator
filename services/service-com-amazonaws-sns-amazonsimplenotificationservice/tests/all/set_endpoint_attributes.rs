@@ -30,7 +30,7 @@ use std::collections::HashMap;
 
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::{
     attribute_flag, custom_user_data_refusal, mobile_push_unknown_attribute_refusal,
-    platform_endpoint_arn, ATTRIBUTES_MEMBER, CHANNEL_ENDPOINT_ATTRIBUTE_NAMES,
+    platform_endpoint_arn, AttributeMember, ATTRIBUTES_MEMBER, CHANNEL_ENDPOINT_ATTRIBUTE_NAMES,
     ENDPOINT_ATTRIBUTE_NAMES, ENDPOINT_CUSTOM_USER_DATA_ATTRIBUTE, ENDPOINT_DOES_NOT_EXIST,
     ENDPOINT_ENABLED_ATTRIBUTE, ENDPOINT_TOKEN_ATTRIBUTE, MAX_ENDPOINT_CUSTOM_USER_DATA_BYTES,
     PLATFORM_NAMES, PLATFORM_WITH_CHANNEL_ENDPOINTS,
@@ -591,13 +591,15 @@ async fn user_data_past_its_published_size_is_refused() {
     );
     let before = held(&sns, &endpoint);
 
-    // The size refusal, pinned as literal text: the member, the published ceiling and the
-    // size the request offered.
-    let message = "Invalid parameter: CustomUserData - at most 2047 bytes: 2048";
+    // The size refusal, pinned as literal text: the attribute whose value was measured, the
+    // published ceiling and the encoding the bytes are counted in. This call carried the
+    // value in its `Attributes` map, so the sentence names that member.
+    let message = "Invalid parameter: Attributes Reason: Invalid value for attribute: \
+                  CustomUserData: must be at most 2048 bytes long in UTF-8 encoding";
     assert_eq!(
-        custom_user_data_refusal(&past_bound).as_deref(),
+        custom_user_data_refusal(&past_bound, AttributeMember::Map).as_deref(),
         Some(message),
-        "the size refusal must state the member, the ceiling and the size offered"
+        "the size refusal must state the attribute, the ceiling and the encoding"
     );
     let answer = write(
         &sns,

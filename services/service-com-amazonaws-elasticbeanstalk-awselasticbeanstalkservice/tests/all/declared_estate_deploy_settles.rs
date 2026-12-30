@@ -48,14 +48,17 @@ use crate::harness::{Emulator, POLL_INTERVAL, STATUS_DEADLINE, TEST_REGION};
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
 /// CloudFormation's own awsQuery surface, as a client's SDK addresses it.
-const CLOUDFORMATION: &str = "cloudformation";
+///
+/// `pub(crate)` so the other suites of this one binary that DECLARE an estate address the
+/// same front door rather than spelling a second signing name of their own.
+pub(crate) const CLOUDFORMATION: &str = "cloudformation";
 /// See [`CLOUDFORMATION`].
-const CLOUDFORMATION_API_VERSION: &str = "2010-05-15";
+pub(crate) const CLOUDFORMATION_API_VERSION: &str = "2010-05-15";
 
 /// The `StackStatus` a clean create concludes in, and the statuses that say the create
 /// concluded some other way — all of them TERMINAL, which is what a client's waiter is
 /// waiting for.
-const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
+pub(crate) const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 /// The suffix every failed stack status ends in, and the fragment every rolled-back one
 /// carries: a reading in either is terminal too, so the poll below stops on it and the
 /// assertion names what was reached.
@@ -71,11 +74,11 @@ const SAMPLE_APPLICATION: &str = "Sample Application";
 
 /// The `EnvironmentHealthStatus` values an environment running its application is
 /// reported under, which is where the deploy loop's last read settles.
-const RUNNING_HEALTH: &[&str] = &[eb::state::HEALTH_STATUS_OK, "Info"];
+pub(crate) const RUNNING_HEALTH: &[&str] = &[eb::state::HEALTH_STATUS_OK, "Info"];
 
 /// The entries the uploaded archive carries for the platform the estates run: the
 /// manifest a Node.js platform names its entry point in, and that entry point.
-const BUNDLE_ENTRIES: &[(&str, &[u8])] = &[
+pub(crate) const BUNDLE_ENTRIES: &[(&str, &[u8])] = &[
     (
         "package.json",
         br#"{"name":"declared-estate","version":"1.0.0","main":"app.js"}"#,
@@ -252,7 +255,11 @@ fn template(
 }
 
 /// Whether `status` is a reading a client's waiter STOPS on.
-fn terminal(status: &str) -> bool {
+///
+/// `pub(crate)` so every suite of this one binary that waits for a stack stops on the same
+/// readings: a second copy of this predicate is a second answer to "has the create
+/// concluded".
+pub(crate) fn terminal(status: &str) -> bool {
     status == CREATE_COMPLETE || status.ends_with(FAILED_SUFFIX) || status.contains(ROLLBACK)
 }
 

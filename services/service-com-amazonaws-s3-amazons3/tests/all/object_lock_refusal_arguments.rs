@@ -507,9 +507,9 @@ async fn an_sse_kms_only_member_refusal_names_the_encryption_header() {
             None,
         ),
         (
-            "an S3 Bucket Key beside an algorithm that is not an SSE-KMS one",
+            "an encryption context beside an algorithm that is not an SSE-KMS one",
             vec![
-                ("x-amz-server-side-encryption-bucket-key-enabled", "true"),
+                ("x-amz-server-side-encryption-context", "e30="),
                 (SERVER_SIDE_ENCRYPTION_HEADER, "AES256"),
             ],
             Some("AES256"),

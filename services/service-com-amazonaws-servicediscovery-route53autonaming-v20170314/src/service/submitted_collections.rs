@@ -95,7 +95,7 @@ fn applying_every_modelled_pattern<O: Operation>(
 ) {
     table.add_operation(
         O::NAME,
-        Box::new(ApplyingEveryModelledPattern::<O>::new(
+        Box::new(ApplyingEveryModelledPattern::new::<O>(
             served,
             INVALID_INPUT,
             super::error_message_member::with_modelled_message_member,

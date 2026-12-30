@@ -200,8 +200,8 @@ async fn setting_a_documented_subscription_attribute_persists_and_round_trips() 
             "true",
         ),
         (
-            "raw delivery left disabled on a lambda subscription",
-            "lambda",
+            "raw delivery left disabled on an sqs subscription",
+            "sqs",
             "RawMessageDelivery",
             "false",
             "false",
@@ -621,6 +621,23 @@ async fn a_protocol_scoped_attribute_is_refused_with_the_whole_sentence() {
             "email-json",
             "RawMessageDelivery",
             "true",
+            "raw message delivery",
+        ),
+        // The attribute is scoped to the PROTOCOL rather than to one of its values: a
+        // subscription whose endpoint never takes bare bodies refuses the flag switched off
+        // exactly as it refuses it switched on.
+        (
+            "raw delivery switched off on an email subscription",
+            "email",
+            "RawMessageDelivery",
+            "false",
+            "raw message delivery",
+        ),
+        (
+            "raw delivery switched off on a lambda subscription",
+            "lambda",
+            "RawMessageDelivery",
+            "false",
             "raw message delivery",
         ),
         (

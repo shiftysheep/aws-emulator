@@ -11,23 +11,33 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-// `skip_validation` names the filter and the grouping list, because this operation judges each
-// itself: a filter list naming the same key twice is refused by NAMING that key, ahead of the
-// list's own modelled bound, and a list outside that bound — or a grouping list past the maximum
-// this endpoint admits — is this endpoint's own published sentence
-// (`crate::state::filters_refusal`, `crate::state::groupings_v2_refusal`), neither of which the
-// request boundary can state: it reports only the member path and the rule it broke, in a
-// framework `ValidationException` this operation does not model. `skip_validation` drops only
-// those members' constraint traits; every other member of this shape keeps its own.
+// `skip_validation` names the filter list and the grouping list, because this operation judges
+// both itself.
+//
+// The filter list: a list that names the same `FilterKey` twice is refused by NAMING that key,
+// ahead of the list's own modelled bound, and the bound itself is stated in this service's own
+// published sentence for the list (`crate::state::filters_refusal`) — where the boundary's
+// generic walk would report the member path and the modelled bound under a shape this model
+// declares for no operation.
+//
+// The grouping list: the number of dimensions this endpoint admits is its own published sentence
+// for that limit (`crate::state::groupings_v2_refusal`), and the member's value set is judged in
+// the handler for the same reason — dropping the member's constraints drops the set with the
+// bound.
+//
+// `skip_validation` drops only those two members' constraint traits; every other member of this
+// request keeps its own, and the boundary's refusal of one is worded by this service as the body
+// it could not read (`crate::service::EmulatedService::override_refusal`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.connect#GetMetricDataV2Request",
     skip_validation = ["Filters", "Groupings"]
 )]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct GetMetricDataV2Input {
     pub resource_arn: String,
-    pub start_time: ::aws_smithy_types::DateTime,
-    pub end_time: ::aws_smithy_types::DateTime,
+    pub start_time: Option<::aws_smithy_types::DateTime>,
+    pub end_time: Option<::aws_smithy_types::DateTime>,
+    pub snapshot_times: Option<Vec<::aws_smithy_types::DateTime>>,
     pub interval: Option<IntervalDetails>,
     pub filters: Vec<FilterV2>,
     pub groupings: Option<Vec<String>>,
@@ -83,6 +93,7 @@ pub struct GetMetricDataV2Output {
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#MetricResultV2")]
 #[derive(Debug, Clone, Default)]
 pub struct MetricResultV2 {
+    pub metric_result_type: Option<String>,
     pub dimensions: Option<std::collections::HashMap<String, String>>,
     pub metric_interval: Option<MetricInterval>,
     pub collections: Option<Vec<MetricDataV2>>,

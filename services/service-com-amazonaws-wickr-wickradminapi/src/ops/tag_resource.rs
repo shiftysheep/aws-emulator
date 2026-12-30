@@ -223,13 +223,15 @@ fn store_unavailable() -> TagResourceError {
     .into()
 }
 
-/// The modelled refusal for an `arn` naming no network of this account: the shape this
-/// operation documents for "a network … that doesn't exist or has been deleted", stating the
-/// service's fixed sentence for a network it cannot resolve. The sentence names no ARN, so
-/// it discloses nothing about what the account holds.
+/// The modelled refusal for an `arn` this surface resolves to no network of this account:
+/// the shape this operation documents for a resource "that doesn't exist or has been
+/// deleted", stating the sentence the TAG surface words such a refusal in
+/// ([`crate::state::TAG_RESOURCE_GONE_MESSAGE`]) — the resource it was asked about, not the
+/// network behind the ARN. The sentence names no ARN, so it discloses nothing about what
+/// the account holds.
 fn network_not_found() -> TagResourceError {
     TagResourceErrorModeled::ResourceNotFoundError(ResourceNotFoundError {
-        message: Some(crate::state::NETWORK_GONE_MESSAGE.to_string()),
+        message: Some(crate::state::TAG_RESOURCE_GONE_MESSAGE.to_string()),
     })
     .into()
 }

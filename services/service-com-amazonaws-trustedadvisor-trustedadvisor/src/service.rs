@@ -77,7 +77,8 @@
 pub(crate) mod validation;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use aws_smithy_schema::serde::SerdeError;
+use aws_smithy_schema::serde::{SerdeError, SerializableStruct};
+use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::constraints;
 use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
@@ -198,17 +199,10 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            let started = std::time::Instant::now();
-            // Read the protocol out before the await: `&dyn ErasedServiceDefinition` is
-            // not `Sync`, and this future is. The protocol itself is.
-            let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
-            if let Some(refusal) = modelled_refusal::<O>(protocol, req) {
-                record_refusal::<O>(ctx, started.elapsed());
-                return refusal;
-            }
-            self.operation.run(svc, req, ctx).await
-        })
+        // One copy of the serving future for all 12 wrapped operations: the only part of it
+        // that depends on the operation TYPE is the refusal walk, which is passed as the
+        // function it is.
+        served_in_modelled_envelope(&self.operation, modelled_refusal::<O>, O::NAME, svc, req, ctx)
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not
@@ -218,18 +212,51 @@ where
     }
 }
 
+/// Serve one wrapped operation: refuse the request this service words a refusal for, or
+/// hand it to the operation untouched.
+///
+/// `refuse` is [`modelled_refusal`] for the operation being served — the one piece of this
+/// that depends on the operation's input TYPE, passed as a function so this future is
+/// compiled once rather than once per operation.
+fn served_in_modelled_envelope<'r>(
+    operation: &'r dyn ErasedOperation,
+    refuse: fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<RtResponse>,
+    operation_name: &'static str,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+) -> BoxFuture<'r, RtResponse> {
+    Box::pin(async move {
+        let started = std::time::Instant::now();
+        // Read the protocol out before the await: `&dyn ErasedServiceDefinition` is not
+        // `Sync`, and this future is. The protocol itself is.
+        let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
+        if let Some(refusal) = refuse(protocol, req) {
+            record_refusal(ctx, operation_name, started.elapsed());
+            return refusal;
+        }
+        operation.run(svc, req, ctx).await
+    })
+}
+
 /// Record the refusal answered above as the operation row the framework sequence would
 /// have recorded, so a refused request is not a hole in the telemetry series: the same
 /// classification (from this refusal's status and error shape), the same folded handle
 /// (this service's signing name and the operation's own name), and the same already
 /// sanitized request metadata. Everything is gated on a client collecting, exactly as the
 /// framework gates it.
-fn record_refusal<O: Operation>(ctx: &OperationContext<'_>, latency: std::time::Duration) {
+fn record_refusal(
+    ctx: &OperationContext<'_>,
+    operation_name: &'static str,
+    latency: std::time::Duration,
+) {
     if !emulator_telemetry::recording_active() {
         return;
     }
-    let handle =
-        emulator_telemetry::OperationHandle::folded(ctx.identity().signing_name_static(), O::NAME);
+    let handle = emulator_telemetry::OperationHandle::folded(
+        ctx.identity().signing_name_static(),
+        operation_name,
+    );
     emulator_telemetry::record_generated_operation_with_handle(
         &handle,
         latency,
@@ -262,50 +289,69 @@ fn record_refusal<O: Operation>(ctx: &OperationContext<'_>, latency: std::time::
 ///   the request rather than off that rendering — the members this service models reach
 ///   2048 and 10000 bytes, well past the cap, so a value inside its modelled maximum
 ///   can break a `@pattern` and still be too long for it.
+///
+/// Only the READ is generic: what is done with what was read is one copy for all 12
+/// operations ([`refusal_for_input`], [`absent_member_refusal`]), because every step of it
+/// walks the built input through `&dyn SerializableStruct` and the operation's schema. This
+/// function is instantiated once per operation, so the work that does not depend on the
+/// input TYPE is kept out of it.
 fn modelled_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<RtResponse> {
-    let input = {
-        let mut deserializer = protocol.deserialize_input(req, O::INPUT_SCHEMA).ok()?;
-        match <O::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
-            Ok(input) => input,
-            // A member the shape requires is absent. It is found while READING the
-            // request rather than by walking what was read, but to a caller it is the
-            // same refusal — so it is stated the same way, naming the member and the
-            // rule it broke. Nothing was read, so there is no collection to render.
-            //
-            // ONE clause: the codec stops at the first required member it misses, so a
-            // request missing two is stated as missing one, and a request missing one
-            // while also breaking a constraint states only the absence. That
-            // short-circuit is the frozen crate's (`DeserializableStruct::deserialize`
-            // returns on the first `MissingMember`), not a choice here; the
-            // constraint path below does report every violation it collects.
-            Err(SerdeError::MissingMember { member_name }) => {
-                let absent = Violation {
-                    // The validating walk spells a member's path in lowerCamel; the codec
-                    // hands over the Smithy name, so it is cased here to the one spelling
-                    // the clause builder uses.
-                    path: constraints::path::member(&member_name),
-                    kind: ViolationKind::MissingRequiredMember,
-                    value: None,
-                    sensitive: false,
-                };
-                let message = refusal_message(&[absent], &RenderedCollections::new())?;
-                return validation_exception(protocol, message);
-            }
-            // Any other codec failure is not a refusal this service rewords.
-            Err(_) => return None,
+    let mut deserializer = protocol.deserialize_input(req, O::INPUT_SCHEMA).ok()?;
+    match <O::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
+        Ok(input) => refusal_for_input(protocol, &input, O::INPUT_SCHEMA),
+        // A member the shape requires is absent. It is found while READING the request
+        // rather than by walking what was read, but to a caller it is the same refusal —
+        // so it is stated the same way, naming the member and the rule it broke.
+        Err(SerdeError::MissingMember { member_name }) => {
+            absent_member_refusal(protocol, &member_name)
         }
-    };
-    let violations = constraints::validate(&input, O::INPUT_SCHEMA);
+        // Any other codec failure is not a refusal this service rewords.
+        Err(_) => None,
+    }
+}
+
+/// How this service refuses a request it READ, given the input that was read and the
+/// schema it was read against: the constraint half of [`modelled_refusal`], and `None`
+/// when the model accepts the request.
+fn refusal_for_input(
+    protocol: &dyn ServerHttpProtocol,
+    input: &dyn SerializableStruct,
+    schema: &'static Schema,
+) -> Option<RtResponse> {
+    let violations = constraints::validate(input, schema);
     if violations.is_empty() {
         return None;
     }
-    let collections = rendered_collections(&input, O::INPUT_SCHEMA);
-    let violations =
-        validation::with_submitted_values(violations, &input, O::INPUT_SCHEMA, &collections);
+    let collections = rendered_collections(input, schema);
+    let violations = validation::with_submitted_values(violations, input, schema, &collections);
     let message = refusal_message(&violations, &collections)?;
+    validation_exception(protocol, message)
+}
+
+/// How this service states a required member the codec missed: the member named, and the
+/// null it was in place of a value. Nothing was read, so there is no collection to render.
+///
+/// ONE clause: the codec stops at the first required member it misses, so a request
+/// missing two is stated as missing one, and a request missing one while also breaking a
+/// constraint states only the absence. That short-circuit is the frozen crate's
+/// (`DeserializableStruct::deserialize` returns on the first `MissingMember`), not a
+/// choice here; the constraint path does report every violation it collects.
+fn absent_member_refusal(
+    protocol: &dyn ServerHttpProtocol,
+    member_name: &str,
+) -> Option<RtResponse> {
+    let absent = Violation {
+        // The validating walk spells a member's path in lowerCamel; the codec hands over
+        // the Smithy name, so it is cased here to the one spelling the clause builder uses.
+        path: constraints::path::member(member_name),
+        kind: ViolationKind::MissingRequiredMember,
+        value: None,
+        sensitive: false,
+    };
+    let message = refusal_message(&[absent], &RenderedCollections::new())?;
     validation_exception(protocol, message)
 }
 

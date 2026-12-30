@@ -209,6 +209,13 @@ form_urlencoded = "1.2.3"
 # (`state::provisioner::s3_table_buckets`): a suite that deploys one must have its owning
 # service mounted beside CloudFormation, or the create is refused and the stack fails.
 service-com-amazonaws-s3tables-s3tablebuckets = { workspace = true }
+# AWS Backup, which OWNS the `AWS::Backup::BackupVault`, `AWS::Backup::ReportPlan`,
+# `AWS::Backup::RestoreTestingPlan` and `AWS::Backup::RestoreTestingSelection` a stack really
+# creates there (`state::provisioner::backup_resources`). It is mounted by ONE suite's own router
+# (`backup_audit_estate_beside_a_bucket`), which deploys such an estate beside a bucket with
+# request authentication ON and reads every resource back through that service's own wire —
+# deliberately NOT by the shared harness, which no other suite needs it in.
+service-com-amazonaws-backup-cryocontrollerusermanager = { workspace = true }
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # AWS Batch, which OWNS the `AWS::Batch::ComputeEnvironment` a stack really creates there
 # (`state::provisioner::network_and_delivery::certificates_and_dns`). It is mounted by ONE
@@ -452,6 +459,12 @@ service-com-amazonaws-eks-awswesleyfrontend = { workspace = true }
 # through that service's own wire beside the Amazon EKS cluster it is registered against —
 # deliberately NOT by the shared harness, which no other suite needs it in.
 service-com-amazonaws-emrcontainers-awschicagowebservice = { workspace = true }
+# Amazon EMR, which OWNS the `AWS::EMR::Cluster` a stack really creates there
+# (`state::provisioner::data_and_storage::run_job_flow`). It is mounted by ONE suite's own router
+# (`emr_cluster_estate_failure_names_the_refused_resource`), which reads the cluster back through
+# that service's own wire beside the bucket the cluster logs into — deliberately NOT by the shared
+# harness, which no other suite needs it in.
+service-com-amazonaws-emr-elasticmapreduce = { workspace = true }
 # Neptune Analytics, for the `AWS::NeptuneGraph::Graph` and the
 # `AWS::NeptuneGraph::GraphSnapshot` of one a stack really creates there
 # (`state::provisioner::neptune_graphs`): a suite that deploys one must have its owning

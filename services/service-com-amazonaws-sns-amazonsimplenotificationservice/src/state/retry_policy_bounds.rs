@@ -6,11 +6,13 @@
 //! service would never run under is refused rather than stored: "the value must be a
 //! delivery policy document" ([`super::delivery_policy_refusal`]) judges the document's
 //! SHAPE, and the rules here judge its retry policy member by member — the numbers against
-//! their published bounds, and the backoff curve against the published vocabulary. The
-//! document's OTHER bounded member, the rate its throttle policy asks for, is judged beside
-//! them ([`super::throttle_policy_bounds`]) by the two entry points below: one write of a
-//! delivery policy is held to every published bound of the document it wrote, whichever
-//! section carries the member at fault.
+//! their published bounds, the backoff curve against the published vocabulary, and the
+//! budget the numbers come to TOGETHER against the hour a retry policy spans at most. The
+//! document's OTHER bounded members, the rate its throttle policy asks for
+//! ([`super::throttle_policy_bounds`]) and the content type its request policy names
+//! ([`super::request_policy_bounds`]), are judged beside them by the two entry points
+//! below: one write of a delivery policy is held to every published bound of the document
+//! it wrote, whichever section carries the member at fault.
 //!
 //! The same retry policy appears in both documents a delivery policy is written as — a
 //! topic's `http.defaultHealthyRetryPolicy` and a subscription's own
@@ -141,6 +143,51 @@ fn backoff_function_reason(retry: &ConfiguredRetryPolicy, path: &str) -> Option<
         })
 }
 
+/// The most seconds the retries ONE delivery policy asks for may come to TOGETHER: the
+/// service caps a retry policy's whole budget at an hour, whatever the individual members
+/// are inside their own bounds ("Total policy retry time cannot be greater than 3600
+/// seconds" is the sentence it refuses a longer budget with).
+const MAX_TOTAL_RETRY_SECONDS: i64 = 3600;
+
+/// The seconds the retries `retry` asks for come to TOGETHER.
+///
+/// The schedule is the policy's own phases, read as the delivery that runs them reads
+/// them: the `numNoDelayRetries` retries wait nothing, the `numMaxDelayRetries` retries
+/// wait `maxDelayTarget`, and every retry in between waits `minDelayTarget` — the delay
+/// the policy states as the one a retry waits at all. A member the document does not state
+/// asks for nothing, so a document naming no retry count asks for no waiting at all and a
+/// document naming no delay target asks for none either.
+///
+/// Saturating throughout: every number is the caller's, taken from the document before any
+/// per-member bound has necessarily run, and a sum that saturates is still larger than the
+/// cap it is compared against.
+fn total_retry_seconds(retry: &ConfiguredRetryPolicy) -> i64 {
+    let stated = |value: Option<i64>| value.unwrap_or(0).max(0);
+    let retries = stated(retry.num_retries);
+    let immediate = stated(retry.num_no_delay_retries).min(retries);
+    let at_maximum = stated(retry.num_max_delay_retries).min(retries - immediate);
+    let at_minimum = retries - immediate - at_maximum;
+    at_minimum
+        .saturating_mul(stated(retry.min_delay_target))
+        .saturating_add(at_maximum.saturating_mul(stated(retry.max_delay_target)))
+}
+
+/// The reason clause a retry policy whose retries come to more than
+/// [`MAX_TOTAL_RETRY_SECONDS`] is refused for, or `None` when their budget fits.
+///
+/// No single member decides this one — each of them can be inside its own bound while the
+/// schedule they describe together runs for longer than the service retries at all — so it
+/// is stated for the retry policy as a whole, by the path the document writes that policy
+/// at, with the cap in the sentence and nothing of the request in it.
+fn total_retry_time_reason(retry: &ConfiguredRetryPolicy, path: &str) -> Option<String> {
+    (total_retry_seconds(retry) > MAX_TOTAL_RETRY_SECONDS).then(|| {
+        format!(
+            "{path}: Total policy retry time cannot be greater than \
+             {MAX_TOTAL_RETRY_SECONDS} seconds"
+        )
+    })
+}
+
 /// Why the retry policy a caller wrote is outside its documented bounds, or `None` when
 /// every member it names is within them.
 ///
@@ -148,9 +195,11 @@ fn backoff_function_reason(retry: &ConfiguredRetryPolicy, path: &str) -> Option<
 /// ([`SUBSCRIPTION_RETRY_POLICY_PATH`] / [`TOPIC_RETRY_POLICY_PATH`]), which is how the
 /// refusal names the member.
 ///
-/// The numeric members are judged in the order the document lists them, and the backoff
+/// The numeric members are judged in the order the document lists them, the backoff
 /// curve — the one member whose domain is a vocabulary rather than a range
-/// ([`backoff_function_reason`]) — last, which is where the document writes it.
+/// ([`backoff_function_reason`]) — where the document writes it, and the budget those
+/// numbers come to together ([`total_retry_time_reason`]) once each of them is known to be
+/// inside its own bound.
 fn retry_policy_refusal(retry: &ConfiguredRetryPolicy, path: &str) -> Option<String> {
     RETRY_POLICY_BOUNDS
         .iter()
@@ -169,6 +218,7 @@ fn retry_policy_refusal(retry: &ConfiguredRetryPolicy, path: &str) -> Option<Str
                 .then(|| bound_reason(path, bound.member, "less than or equal to", maximum))
         })
         .or_else(|| backoff_function_reason(retry, path))
+        .or_else(|| total_retry_time_reason(retry, path))
 }
 
 /// The WHOLE message a write of a SUBSCRIPTION's `DeliveryPolicy` is refused with when a
@@ -227,4 +277,134 @@ pub fn topic_delivery_policy_bounds_refusal(
         .and_then(|retry| retry_policy_refusal(retry, TOPIC_RETRY_POLICY_PATH))
         .map(|reason| member.refusal(DELIVERY_POLICY_ATTRIBUTE, &reason));
     retry.or_else(|| super::throttle_policy_bounds::topic_throttle_policy_refusal(value, member))
+        .or_else(|| super::request_policy_bounds::topic_request_policy_refusal(value, member))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sentence a retry policy whose budget crosses the cap is refused for, by the path
+    /// the document carries that policy at.
+    fn budget_refusal(path: &str) -> String {
+        format!(
+            "Invalid parameter: DeliveryPolicy: {path}: Total policy retry time cannot be \
+             greater than 3600 seconds"
+        )
+    }
+
+    /// RULE: the retries one delivery policy asks for may come to at most an hour of waiting
+    /// together, however the policy spreads them over its phases, and a policy past that
+    /// budget is refused with the service's own sentence for the retry policy as a whole.
+    ///
+    /// The rows differ along what the rule generalises over: which phase holds the retries
+    /// (the minimum-delay phase, the maximum-delay phase, the immediate phase and the
+    /// retries in between), how many retries there are, how long each waits, and whether the
+    /// budget lands under, exactly at, or past the cap.
+    #[test]
+    fn a_retry_budget_past_an_hour_is_refused() {
+        // (case, the retry policy members, whether the budget fits)
+        let policies: &[(&str, &str, bool)] = &[
+            (
+                "thirty retries of two minutes, exactly at the cap",
+                r#""minDelayTarget":120,"maxDelayTarget":120,"numRetries":30,"numMinDelayRetries":30"#,
+                true,
+            ),
+            (
+                "thirty-one retries of two minutes, past the cap",
+                r#""minDelayTarget":120,"maxDelayTarget":120,"numRetries":31,"numMinDelayRetries":31"#,
+                false,
+            ),
+            (
+                "thirty-six retries of a hundred seconds, exactly at the cap",
+                r#""minDelayTarget":100,"maxDelayTarget":100,"numRetries":36,"numMinDelayRetries":36"#,
+                true,
+            ),
+            (
+                "thirty-seven retries of a hundred seconds, past the cap",
+                r#""minDelayTarget":100,"maxDelayTarget":100,"numRetries":37,"numMinDelayRetries":37"#,
+                false,
+            ),
+            (
+                "the whole budget spent in the maximum-delay phase",
+                r#""minDelayTarget":1,"maxDelayTarget":1200,"numRetries":4,"numMaxDelayRetries":4"#,
+                false,
+            ),
+            (
+                "the same retries waiting the minimum instead",
+                r#""minDelayTarget":1,"maxDelayTarget":1200,"numRetries":4"#,
+                true,
+            ),
+            (
+                "immediate retries, which wait nothing at all",
+                r#""minDelayTarget":3600,"maxDelayTarget":3600,"numRetries":100,"numNoDelayRetries":100"#,
+                true,
+            ),
+            (
+                "two phases at the maximum beside retries at the minimum",
+                r#""minDelayTarget":600,"maxDelayTarget":1200,"numRetries":5,"numMaxDelayRetries":2"#,
+                false,
+            ),
+            (
+                "one phase at the maximum, which the budget still holds",
+                r#""minDelayTarget":600,"maxDelayTarget":1200,"numRetries":5,"numMaxDelayRetries":1"#,
+                true,
+            ),
+            (
+                "delay targets with no retry count to spend them",
+                r#""minDelayTarget":3600,"maxDelayTarget":3600"#,
+                true,
+            ),
+            (
+                "a retry count with no delay target to wait",
+                r#""numRetries":100"#,
+                true,
+            ),
+            ("the account defaults restated", r#""numRetries":3"#, true),
+        ];
+        for (case, members, fits) in policies {
+            let subscription = format!(r#"{{"healthyRetryPolicy":{{{members}}}}}"#);
+            let expected = (!fits).then(|| budget_refusal(SUBSCRIPTION_RETRY_POLICY_PATH));
+            let refusal =
+                subscription_delivery_policy_bounds_refusal(&subscription, AttributeMember::Named);
+            assert_eq!(
+                refusal, expected,
+                "case {case:?} on a subscription: expected {expected:?}, got {refusal:?}"
+            );
+
+            let topic = format!(r#"{{"http":{{"defaultHealthyRetryPolicy":{{{members}}}}}}}"#);
+            let expected = (!fits).then(|| budget_refusal(TOPIC_RETRY_POLICY_PATH));
+            let refusal = topic_delivery_policy_bounds_refusal(&topic, AttributeMember::Named);
+            assert_eq!(
+                refusal, expected,
+                "case {case:?} on a topic: expected {expected:?}, got {refusal:?}"
+            );
+            // The same fault carried in an `Attributes` map names that member as well.
+            let framed = expected.map(|sentence| {
+                sentence.replace("Invalid parameter: ", "Invalid parameter: Attributes Reason: ")
+            });
+            let refusal = topic_delivery_policy_bounds_refusal(&topic, AttributeMember::Map);
+            assert_eq!(
+                refusal, framed,
+                "case {case:?} on a topic through the map: expected {framed:?}, got {refusal:?}"
+            );
+        }
+    }
+
+    /// A member outside its OWN published bound is still reported as that member's bound,
+    /// not as the budget: the budget is what is left once every member is inside its bound.
+    #[test]
+    fn a_member_past_its_own_bound_keeps_its_own_sentence() {
+        let document = r#"{"http":{"defaultHealthyRetryPolicy":{"minDelayTarget":3600,
+            "maxDelayTarget":3600,"numRetries":200,"numMinDelayRetries":200}}}"#;
+        let refusal = topic_delivery_policy_bounds_refusal(document, AttributeMember::Named);
+        assert_eq!(
+            refusal.as_deref(),
+            Some(
+                "Invalid parameter: DeliveryPolicy: http.defaultHealthyRetryPolicy.numRetries \
+                 must be less than or equal to 100"
+            ),
+            "a retry count past its ceiling must keep its own sentence, got {refusal:?}"
+        );
+    }
 }

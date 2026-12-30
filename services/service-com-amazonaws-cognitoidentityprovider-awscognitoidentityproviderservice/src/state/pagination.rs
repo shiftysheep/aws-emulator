@@ -163,6 +163,35 @@ pub fn page_of_up_to(
     Some(page_from(scope, keys, size, start))
 }
 
+/// The page of `keys` that `limit` and `next_token` ask for in `scope`'s
+/// listing, for a listing whose stable order is NOT the keys' own ascending
+/// order — one the service publishes an order of its own for, such as newest
+/// first — or `None` when `next_token` names no key of this listing.
+///
+/// `keys` must be in the order the listing REPORTS them; the page resumes at the
+/// position after the key the token names, which is the same page boundary
+/// [`page_of`] cuts and the only reading of a token that holds when the order is
+/// not the keys' own. A listing whose items are never removed therefore pages
+/// exactly as that one does; a token naming a key the listing no longer carries
+/// resumes nothing, which the calling operation refuses with its own modelled
+/// error.
+#[must_use]
+pub fn page_of_ordered(
+    scope: &str,
+    keys: &[String],
+    limit: Option<i32>,
+    next_token: Option<&str>,
+) -> Option<Page> {
+    let start = match next_token {
+        None => 0,
+        Some(token) => {
+            let after = decode_page_token(scope, token)?;
+            keys.iter().position(|key| *key == after)?.saturating_add(1)
+        }
+    };
+    Some(page_from(scope, keys, page_size(limit), start))
+}
+
 /// The FIRST page of `keys` for `limit` in `scope`'s listing: the page a request
 /// that resumes from no token asks for.
 ///

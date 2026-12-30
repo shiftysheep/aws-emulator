@@ -58,6 +58,41 @@ pub fn is_flex_cost_allocation_policy_id_member(path: &str) -> bool {
         .any(|member| path == *member || path.starts_with(&format!("{member}.")))
 }
 
+/// The paths the constraint walk reports a `FlexCostAllocationPolicyAssociationId` under: the
+/// member one association is named by, and an ELEMENT of the list several are named by (the
+/// describe's `$FcaPolicyAssociationIds` and the disassociate's member of the same name, whose
+/// elements the walk paths through their 1-based position).
+///
+/// Both spellings of the member as the walk paths them, so every operation of this model that
+/// names a policy association by id is refused an unreadable one in the same words. The LIST's own
+/// path is NOT one of them: a violation reported there is the rule about HOW MANY ids the request
+/// named, which is no statement about any id's form.
+const FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_MEMBER: &str = "fcaPolicyAssociationId";
+const FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_LIST_MEMBER: &str = "fcaPolicyAssociationIds";
+
+/// Whether the member at `path` carries a flex cost allocation policy ASSOCIATION id.
+///
+/// The id publishes an `@length` of 27..27 and a `@pattern` of `^fcapassoc-[a-f0-9]{17}$`
+/// (`smithy_query(query="shape",shape="FlexCostAllocationPolicyAssociationId")`), which are two
+/// readings of ONE rule — the value is an id EC2 could have issued — so a value outside either is
+/// refused with this resource's own id-malformed code and sentence
+/// ([`super::flex_cost_allocation_policy_association_id_malformed_message`]) rather than as a
+/// model-constraint clause, which is what lets a caller tell "not an association id" from "no such
+/// association".
+///
+/// The LIST's own path is NOT one of these: a violation reported there is the rule about HOW MANY
+/// ids one request may name, which says nothing about any id's form and is stated in the sentence
+/// recorded for that member ([`super::RECORDED_LIST_COUNT_REFUSALS`]).
+pub fn is_flex_cost_allocation_policy_association_id_member(path: &str) -> bool {
+    path == FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_MEMBER
+        || path.starts_with(&format!(
+            "{FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_MEMBER}."
+        ))
+        || path.starts_with(&format!(
+            "{FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_LIST_MEMBER}."
+        ))
+}
+
 /// The input shape of the operation that creates a Reachability Analyzer path, whose members
 /// this surface's own sentence is keyed to.
 const NETWORK_INSIGHTS_PATH_INPUT_SHAPE: &str = "CreateNetworkInsightsPathRequest";
@@ -87,6 +122,47 @@ const NETWORK_INSIGHTS_PORT_MEMBER_PATHS: &[&str] = &[
 pub fn is_network_insights_port_member(input_shape: Option<&str>, path: &str) -> bool {
     input_shape == Some(NETWORK_INSIGHTS_PATH_INPUT_SHAPE)
         && NETWORK_INSIGHTS_PORT_MEMBER_PATHS.contains(&path)
+}
+
+/// Every port RANGE of that request, as the walk paths one: the range either filter scopes the
+/// source end by and the range it scopes the destination end by.
+///
+/// A range is a STRUCTURE — `PathRequestFilter$SourcePortRange` and `$DestinationPortRange`
+/// target `RequestFilterPortRange`, whose `FromPort` and `ToPort` are its two members
+/// (`smithy_query(query="shape",shape="PathRequestFilter")`) — so a port of one is not a
+/// parameter of the request on its own: it is an endpoint of the range the request stated, and
+/// the range is the member whose value the service could not use
+/// ([`super::network_insights_filter_port_range_message`]).
+pub const NETWORK_INSIGHTS_FILTER_PORT_RANGE_PATHS: &[&str] = &[
+    "filterAtSource.sourcePortRange",
+    "filterAtSource.destinationPortRange",
+    "filterAtDestination.sourcePortRange",
+    "filterAtDestination.destinationPortRange",
+];
+
+/// The two members one port range carries, as the walk paths each of them inside the range.
+const NETWORK_INSIGHTS_PORT_RANGE_ENDPOINTS: [&str; 2] = ["fromPort", "toPort"];
+
+/// The port RANGE the member at `path` of `input_shape` is an endpoint of, as the walk paths the
+/// range — `None` for every other member, the path's own `DestinationPort` included, which is a
+/// port of the REQUEST rather than an endpoint of a range.
+pub fn network_insights_filter_port_range(
+    input_shape: Option<&str>,
+    path: &str,
+) -> Option<&'static str> {
+    if input_shape != Some(NETWORK_INSIGHTS_PATH_INPUT_SHAPE) {
+        return None;
+    }
+    NETWORK_INSIGHTS_FILTER_PORT_RANGE_PATHS
+        .iter()
+        .copied()
+        .find(|range| {
+            path.strip_prefix(range).is_some_and(|endpoint| {
+                endpoint
+                    .strip_prefix('.')
+                    .is_some_and(|member| NETWORK_INSIGHTS_PORT_RANGE_ENDPOINTS.contains(&member))
+            })
+        })
 }
 
 /// The request members a flex cost allocation policy DOCUMENT arrives under, paired with the
@@ -251,6 +327,32 @@ mod tests {
         }
     }
 
+    /// Both spellings of the ASSOCIATION-id member are recognised — the single id and an element
+    /// of a list of them — and the POLICY id's own member, whose refusal is another resource's,
+    /// is not.
+    #[test]
+    fn the_association_id_member_is_recognised_by_the_path_the_walk_reports() {
+        // (the path the walk reports, whether it carries a policy association id)
+        let rows: [(&str, bool); 7] = [
+            ("fcaPolicyAssociationId", true),
+            ("fcaPolicyAssociationIds.1.member", true),
+            ("fcaPolicyAssociationIds.1000.member", true),
+            // The list's OWN path carries the rule about how many ids were named, not an id.
+            ("fcaPolicyAssociationIds", false),
+            ("fcaPolicyId", false),
+            ("fcaPolicyIds.1.member", false),
+            ("networkResourceIds.1.member", false),
+        ];
+
+        for (path, carries) in rows {
+            let answered = is_flex_cost_allocation_policy_association_id_member(path);
+            assert_eq!(
+                answered, carries,
+                "case {path:?}: expected {carries}, got {answered}"
+            );
+        }
+    }
+
     /// Every port member of a Reachability Analyzer path is recognised, and only under the
     /// request that creates one.
     #[test]
@@ -273,6 +375,64 @@ mod tests {
             !is_network_insights_port_member(None, "destinationPort"),
             "a refusal given before any input shape was read keeps the framework's own answer"
         );
+    }
+
+    /// Every port of a FILTER's range is read as an endpoint of that range, while the path's own
+    /// destination port is a port of the request and belongs to no range.
+    #[test]
+    fn a_filters_port_is_read_as_an_endpoint_of_the_range_it_sits_in() {
+        // (the path the walk reports, the range it is an endpoint of)
+        let rows: [(&str, Option<&str>); 11] = [
+            (
+                "filterAtSource.sourcePortRange.fromPort",
+                Some("filterAtSource.sourcePortRange"),
+            ),
+            (
+                "filterAtSource.sourcePortRange.toPort",
+                Some("filterAtSource.sourcePortRange"),
+            ),
+            (
+                "filterAtSource.destinationPortRange.fromPort",
+                Some("filterAtSource.destinationPortRange"),
+            ),
+            (
+                "filterAtSource.destinationPortRange.toPort",
+                Some("filterAtSource.destinationPortRange"),
+            ),
+            (
+                "filterAtDestination.sourcePortRange.fromPort",
+                Some("filterAtDestination.sourcePortRange"),
+            ),
+            (
+                "filterAtDestination.sourcePortRange.toPort",
+                Some("filterAtDestination.sourcePortRange"),
+            ),
+            (
+                "filterAtDestination.destinationPortRange.fromPort",
+                Some("filterAtDestination.destinationPortRange"),
+            ),
+            (
+                "filterAtDestination.destinationPortRange.toPort",
+                Some("filterAtDestination.destinationPortRange"),
+            ),
+            ("destinationPort", None),
+            ("filterAtSource.sourcePortRange", None),
+            ("filterAtSource.sourceAddress", None),
+        ];
+
+        for (path, expected) in rows {
+            let answered =
+                network_insights_filter_port_range(Some(NETWORK_INSIGHTS_PATH_INPUT_SHAPE), path);
+            assert_eq!(
+                answered, expected,
+                "case {path:?}: expected {expected:?}, got {answered:?}"
+            );
+            assert_eq!(
+                network_insights_filter_port_range(Some("CreateNetworkAclEntryRequest"), path),
+                None,
+                "case {path:?}: another request's member of the same name is another parameter"
+            );
+        }
     }
 
     /// Every member of a document whose reason the handler states is worded as that document,

@@ -23,6 +23,13 @@
 //! a `RoutingControlState` member this API performs, so the two state updates cannot come to
 //! read one value set two ways, or to state two different answers for a value outside it.
 //!
+//! The refusals the WRITE PATH decides ([`crate::state::RoutingControlUpdateRefusal`]) are
+//! two of the four, and the answer to a whole refusal of it — which modelled class it is as
+//! well as its shape and its words — is stated here for both state updates by
+//! [`routing_control_update_refused`]: a handler hands it the two variants of its own
+//! generated error enum and states nothing else, so the single update and the batch cannot
+//! come to answer one refusal of the one write path with two modelled classes.
+//!
 //! A refusal only ONE operation can answer (the batch quota, a duplicate entry, a batch
 //! spanning two clusters) stays with that operation, where nothing can disagree with it —
 //! but the SHAPE every modelled `ValidationException` of this API is stated in is decided
@@ -34,7 +41,7 @@ use crate::ops::types::{
     InternalServerException, ResourceNotFoundException, ValidationException,
     ValidationExceptionField, ROUTING_CONTROL_STATE_VALUES,
 };
-use crate::state::SafetyRuleViolation;
+use crate::state::{RoutingControlUpdateRefusal, SafetyRuleViolation};
 
 /// The modelled `ValidationExceptionReason` a refusal that is about no single member of the
 /// request carries: the request's shape is valid and something else about it is not
@@ -205,6 +212,34 @@ pub fn routing_control_state(
 ) -> Result<crate::state::RoutingControlState, ValidationException> {
     crate::state::RoutingControlState::from_wire(value)
         .ok_or_else(|| routing_control_state_outside_value_set(member_path))
+}
+
+/// The answer a routing-control state update refused by this API's write path
+/// ([`crate::state::DataPlane::update_states`]) is stated in, lifted into the calling
+/// operation's own generated error enum by the variant it hands for that modelled class.
+///
+/// Both state updates drive that one write path, so each refusal of it is one refusal of
+/// this API rather than of either operation: an ARN the control plane minted no routing
+/// control for is the not-found class ([`routing_control_not_found`]), a deployed safety
+/// rule the transaction would leave unsatisfied is the validation class
+/// ([`safety_rule_violation`]), and both of those choices are made here. `not_found` and
+/// `validation` are the handler's own variants for those two classes — the one part of the
+/// answer that is per operation — and each takes the structure of its own class, so a
+/// handler cannot hand the two the other way round and still compile.
+#[must_use]
+pub fn routing_control_update_refused<E>(
+    refusal: RoutingControlUpdateRefusal,
+    not_found: impl FnOnce(ResourceNotFoundException) -> E,
+    validation: impl FnOnce(ValidationException) -> E,
+) -> E {
+    match refusal {
+        RoutingControlUpdateRefusal::RoutingControlNotFound(routing_control_arn) => {
+            not_found(routing_control_not_found(&routing_control_arn))
+        }
+        RoutingControlUpdateRefusal::SafetyRule(violation) => {
+            validation(safety_rule_violation(violation))
+        }
+    }
 }
 
 #[cfg(test)]

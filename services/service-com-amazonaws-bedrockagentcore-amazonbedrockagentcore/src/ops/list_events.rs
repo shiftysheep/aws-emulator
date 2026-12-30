@@ -108,7 +108,7 @@
 use super::types::*;
 
 use crate::state::StoredEvent;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 /// The list this operation's `nextToken` belongs to, so a token minted by another
 /// paginated operation does not silently resume this one.
@@ -122,53 +122,67 @@ const PAGE_KIND: &str = "events";
 /// inherited from the validator.
 const MAX_FILTER_EXPRESSIONS: usize = 5;
 
-/// The branch names a `BranchFilter` keeps.
+/// The branches a `BranchFilter` keeps, each with the point on it the filter reaches back
+/// to: `None` for the whole branch, and `Some(key)` for a branch kept only UP TO the event
+/// the fork was taken from.
 ///
-/// `name` is the branch asked for. `includeParentBranches` (default true) widens that
-/// to the branches the named one descends from: a branch records the `rootEventId` it
-/// forked from, so the branch of that event is the named branch's parent, and the walk
-/// continues until it reaches a branch that forked from nothing (the session's default
-/// thread) or one whose root is not in this session.
+/// `name` is the branch asked for, and its own events are kept whole.
+/// `includeParentBranches` (default true) widens that to the HISTORY the named branch
+/// descends from: a branch records the `rootEventId` it forked from, so the parent branch is
+/// the branch of that event — but only as far as that event. A turn written on the parent
+/// AFTER the fork belongs to the parent's own thread and not to the conversation this branch
+/// continues, so it is not kept; the walk then continues from the parent's own fork point,
+/// until it reaches a branch that forked from nothing (the session's default thread) or one
+/// whose root is not in this session.
 ///
-/// The session's events are indexed ONCE up front, so the walk costs one hop per
-/// distinct branch name rather than a rescan per hop, and the `names` set makes a
-/// branch cycle terminate.
+/// The session's events are indexed ONCE up front, so the walk costs one hop per distinct
+/// branch name rather than a rescan per hop, and the `names` set makes a branch cycle
+/// terminate.
 fn branch_scope<'a>(
     events: &'a VecDeque<StoredEvent>,
     filter: &'a BranchFilter,
-) -> HashSet<&'a str> {
-    // branch name -> the event id it forked from, and event id -> its branch name.
+) -> HashMap<&'a str, Option<(i64, u32, u64)>> {
+    // branch name -> the event id it forked from, and event id -> the event itself.
     let mut forked_from: HashMap<&str, Option<&str>> = HashMap::new();
-    let mut branch_of: HashMap<&str, &str> = HashMap::new();
+    let mut event_by_id: HashMap<&str, &StoredEvent> = HashMap::new();
     for event in events {
-        branch_of.insert(event.event_id.as_str(), event.branch_name());
+        event_by_id.insert(event.event_id.as_str(), event);
         forked_from
             .entry(event.branch.name.as_str())
             .or_insert(event.branch.root_event_id.as_deref());
     }
 
-    let mut names: HashSet<&str> = HashSet::new();
+    let mut names: HashMap<&str, Option<(i64, u32, u64)>> = HashMap::new();
     let mut name: &str = filter.name.as_str();
+    // The named branch itself is kept whole; each parent is kept only up to the event the
+    // branch below it forked from.
+    let mut up_to: Option<(i64, u32, u64)> = None;
     loop {
         // A branch already in the set closes a cycle; stop rather than walk it again.
-        if !names.insert(name) || !filter.include_parent_branches {
+        if names.insert(name, up_to).is_some() || !filter.include_parent_branches {
             break;
         }
         let Some(root) = forked_from.get(name).copied().flatten() else {
             break;
         };
-        match branch_of.get(root) {
+        match event_by_id.get(root) {
             // The fork point is not in this session, so its branch is unknown.
             None => break,
-            Some(parent) => name = parent,
+            Some(fork) => {
+                name = fork.branch_name();
+                up_to = Some(fork.order_key());
+            }
         }
     }
     names
 }
 
-/// Whether `event` is on one of the branches `scope` keeps.
-fn on_branch(event: &StoredEvent, scope: &HashSet<&str>) -> bool {
-    scope.contains(event.branch_name())
+/// Whether `event` is on one of the branches `scope` keeps, and inside the part of that
+/// branch it keeps.
+fn on_branch(event: &StoredEvent, scope: &HashMap<&str, Option<(i64, u32, u64)>>) -> bool {
+    scope
+        .get(event.branch_name())
+        .is_some_and(|up_to| up_to.is_none_or(|fork| event.order_key() <= fork))
 }
 
 /// The CRITERIA one listing selected its events by, as the parts its page token is bound

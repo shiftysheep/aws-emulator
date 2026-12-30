@@ -409,7 +409,6 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
             (BROWSER_PROFILE_ARN_RESOURCE, None) => self
                 .browser_profiles
                 .get(resource_id)
-                .filter(|record| !record.is_deleting())
                 .map(|record| &record.tags),
             (CODE_INTERPRETER_ARN_RESOURCE, None) => self
                 .code_interpreters
@@ -482,7 +481,6 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
             (BROWSER_PROFILE_ARN_RESOURCE, None) => self
                 .browser_profiles
                 .get_mut(resource_id)
-                .filter(|record| !record.is_deleting())
                 .map(|record| &mut record.tags),
             (CODE_INTERPRETER_ARN_RESOURCE, None) => self
                 .code_interpreters
@@ -523,7 +521,6 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         self.expire_deleted_agent_runtimes(now);
         self.expire_deleted_gateways_and_targets(now);
         self.expire_deleted_memories(now);
-        self.expire_deleted_browser_profiles(now);
         self.expire_deleted_policy_engines_and_policies(now);
         self.expire_deleted_datasets(now);
     }

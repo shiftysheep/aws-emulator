@@ -69,6 +69,9 @@ pub use service_execution_role::*;
 mod encryption_at_rest;
 pub use encryption_at_rest::*;
 
+mod application_logs;
+pub use application_logs::*;
+
 use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
@@ -247,6 +250,12 @@ pub struct Application {
     /// two can never disagree about how long a maintenance window is.
     pub maintenance_window_start: String,
     pub cloud_watch_logging_options: Vec<CloudWatchLoggingOptionDescription>,
+    /// The id of the Apache Flink job this application is RUNNING, while it is running one:
+    /// minted by the lifecycle call that starts a run and dropped when the clock settles the
+    /// application anywhere but RUNNING, so it names the run in force and nothing else. It is
+    /// what the job's own log events are about ([`application_logs`]); no member of this
+    /// API reports it.
+    pub job_id: Option<String>,
     /// The optimistic-concurrency token for the current version.
     pub conditional_token: Option<String>,
     pub tags: BTreeMap<String, String>,
@@ -283,6 +292,11 @@ impl Application {
             return;
         }
         self.status = pending.to_status;
+        // A run belongs to an application that is RUNNING: a settle that leaves it anywhere
+        // else has taken its job down, so the id of that run names nothing from here on.
+        if self.status != STATUS_RUNNING {
+            self.job_id = None;
+        }
         self.last_update_timestamp = pending.due_wall;
         if let Some(op) = self
             .operations
@@ -559,7 +573,6 @@ impl Application {
         &mut self,
         update: &ApplicationConfigurationUpdate,
     ) -> Result<(), String> {
-        let name = self.name.clone();
         let runtime_environment = self.runtime_environment.clone();
         let application_mode = self.application_mode.clone();
         let cfg = self.configuration.get_or_insert_with(Default::default);
@@ -699,10 +712,9 @@ impl Application {
                 .flatten()
                 .find(|described| described.vpc_configuration_id == vpc.vpc_configuration_id)
                 .ok_or_else(|| {
-                    missing_update_target_message(
-                        "VPC configuration",
+                    unknown_update_element_message(
+                        VPC_CONFIGURATION_ID_MEMBER,
                         &vpc.vpc_configuration_id,
-                        &name,
                     )
                 })?;
             if let Some(subnets) = vpc.subnet_id_updates.clone() {
@@ -800,7 +812,7 @@ impl Application {
                     .flatten()
                     .find(|described| described.input_id.as_deref() == Some(&input.input_id))
                     .ok_or_else(|| {
-                        missing_update_target_message("Input", &input.input_id, &name)
+                        unknown_update_element_message(INPUT_ID_MEMBER, &input.input_id)
                     })?;
                 if let Some(prefix) = input.name_prefix_update.clone() {
                     described.name_prefix = Some(prefix);
@@ -872,7 +884,7 @@ impl Application {
                     .flatten()
                     .find(|described| described.output_id.as_deref() == Some(&output.output_id))
                     .ok_or_else(|| {
-                        missing_update_target_message("Output", &output.output_id, &name)
+                        unknown_update_element_message(OUTPUT_ID_MEMBER, &output.output_id)
                     })?;
                 if let Some(stream) = output.name_update.clone() {
                     described.name = Some(stream);
@@ -908,10 +920,9 @@ impl Application {
                     .flatten()
                     .find(|described| described.reference_id == reference.reference_id)
                     .ok_or_else(|| {
-                        missing_update_target_message(
-                            "Reference data source",
+                        unknown_update_element_message(
+                            REFERENCE_ID_MEMBER,
                             &reference.reference_id,
-                            &name,
                         )
                     })?;
                 if let Some(table) = reference.table_name_update.clone() {
@@ -945,7 +956,6 @@ impl Application {
         &mut self,
         updates: &[CloudWatchLoggingOptionUpdate],
     ) -> Result<(), String> {
-        let name = self.name.clone();
         for update in updates {
             let described = self
                 .cloud_watch_logging_options
@@ -955,10 +965,9 @@ impl Application {
                         == Some(&update.cloud_watch_logging_option_id)
                 })
                 .ok_or_else(|| {
-                    missing_update_target_message(
-                        "CloudWatch logging option",
+                    unknown_update_element_message(
+                        CLOUD_WATCH_LOGGING_OPTION_ID_MEMBER,
                         &update.cloud_watch_logging_option_id,
-                        &name,
                     )
                 })?;
             if let Some(arn) = update.log_stream_arn_update.clone() {
@@ -1124,6 +1133,8 @@ pub struct ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     /// the export that wrote it completes ([`enhanced_snapshots::OwedSavepointObject`]).
     /// Bounded by [`MAX_OWED_SAVEPOINT_OBJECTS`].
     pub owed_savepoint_objects: Vec<OwedSavepointObject>,
+    /// How many job-log hand-overs are outstanding ([`application_logs`]).
+    job_log_publishers: usize,
     /// Bumped for every server-assigned id, so two ids minted in the same instant differ.
     id_sequence: u64,
 }
@@ -3065,15 +3076,45 @@ pub fn existing_snapshot_message(snapshot: &str, application: &str) -> String {
     snapshot_message(snapshot, "already exists", application)
 }
 
-/// How this service words an update that names an element of an application's
-/// configuration — an input, an output, a reference data source, a VPC configuration, a
-/// CloudWatch logging option — by an id the application holds no such element under.
+/// How this service words a DELETE that names an element of an application's configuration
+/// — a CloudWatch logging option — by an id the application holds no such element under.
 ///
-/// `kind` names the element as the API spells it, so every update that resolves one by id
-/// reports a miss the same way.
+/// `kind` names the element as the API spells it, so every delete that resolves one by id
+/// reports a miss the same way. An UPDATE that names one is worded by
+/// [`unknown_update_element_message`], which is the sentence AWS answers that refusal with.
 pub fn missing_update_target_message(kind: &str, id: &str, application: &str) -> String {
     format!("{kind} '{id}' does not exist for application {application}.")
 }
+
+/// How this service words an `UpdateApplication` entry that addresses an element of the
+/// application's configuration — an input, an output, a reference data source, a VPC
+/// configuration, a CloudWatch logging option — by an id the application holds no such
+/// element under.
+///
+/// ONE sentence for every kind of element, because what is refused is the same thing in each
+/// case: the id the entry is addressed by resolves no element of this application, so there
+/// is nothing for the entry to update. `id_member` is the member the id travelled in,
+/// spelled as the model spells it (`CloudWatchLoggingOptionId`, `InputId`, `OutputId`,
+/// `ReferenceId`, `VpcConfigurationId`), and `id` is taken verbatim from that member: those
+/// are the sentence's only variable parts, and the application's own name is not one of them
+/// — an id is resolved within the application the request already names.
+pub fn unknown_update_element_message(id_member: &str, id: &str) -> String {
+    format!(
+        "The {id_member} '{id}' that you would like to update doesn't exist, please choose \
+         correct {id_member} to update."
+    )
+}
+
+/// The members an `UpdateApplication` entry addresses one element of the application's
+/// configuration by, spelled as the model spells them
+/// (`smithy_query(query="shape",shape="CloudWatchLoggingOptionUpdate")` and the sibling
+/// update shapes). Named here, once, so the refusal above and the lookups that raise it
+/// cannot disagree about what a caller is being told to correct.
+pub const CLOUD_WATCH_LOGGING_OPTION_ID_MEMBER: &str = "CloudWatchLoggingOptionId";
+pub const INPUT_ID_MEMBER: &str = "InputId";
+pub const OUTPUT_ID_MEMBER: &str = "OutputId";
+pub const REFERENCE_ID_MEMBER: &str = "ReferenceId";
+pub const VPC_CONFIGURATION_ID_MEMBER: &str = "VpcConfigurationId";
 
 /// How the service words a Studio notebook's catalog reference that the Glue Data Catalog
 /// holds no database for: the database the request's `DatabaseARN` names, quoted, and the

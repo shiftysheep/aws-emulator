@@ -11,7 +11,10 @@
 //! that peer stops naming this cluster too, and its own status is recomputed from
 //! what the removal leaves it with. A `metricGroups` REPLACES the advanced monitoring
 //! the cluster collected on the same terms — every group the new list omits stops
-//! being collected, and an empty list stops all of them. Unknown identifier -> `ResourceNotFoundException` (404);
+//! being collected, and an empty list stops all of them. A `versions` REPLACES the
+//! major versions the cluster runs on, with the action each of them carries, so a
+//! version the new list omits is an upgrade this call cancels
+//! (`state::requested_cluster_versions`). Unknown identifier -> `ResourceNotFoundException` (404);
 //! a cluster in a status that does not accept a mutation -> `ConflictException` (409),
 //! except that a cluster waiting in `PENDING_SETUP` takes a request asking for
 //! NOTHING BUT the configuration change that completes its peering;
@@ -22,7 +25,12 @@
 //! never becomes a single-Region one
 //! (`state::validate_multi_region_configuration`) —, a `metricGroups` naming one
 //! metric group twice
-//! (`state::duplicated_metric_group`), or a `kmsEncryptionKey` naming a key KMS holds
+//! (`state::duplicated_metric_group`), a `versions` outside a condition its
+//! documentation states — a cluster without the `version-upgrades` early-access
+//! feature, more versions than the list admits, one version named twice, an action
+//! that appears only in responses, no single `DEFAULT`, a version added as `DEFAULT`
+//! or a retired version put back on another action
+//! (`state::requested_cluster_versions`), or a `kmsEncryptionKey` naming a key KMS holds
 //! none of (`state::kms_key`) ->
 //! `ValidationException` (400), with the cluster left unchanged.
 //! A repeat of the same `clientToken` with the same parameters is the same request,
@@ -318,6 +326,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateClusterErrorModeled::ValidationException(invalid).into());
         }
 
+        // The major versions a request asks for are weighed against the CLUSTER it
+        // addresses — the early-access feature that admits the member at all, the
+        // versions the cluster is on and the action each of them carries — none of
+        // which the model can express, so a list outside one of those documented
+        // conditions is refused here with the cluster left unchanged
+        // (`crate::state::requested_cluster_versions`). Decided ahead of the
+        // idempotency ledger and the status gate like every other input check, and
+        // applied below: `None` is the member absent, which asks for no change.
+        let requested_versions = {
+            let Some(addressed) = state.clusters.get(&input.identifier) else {
+                return Err(UpdateClusterErrorModeled::ResourceNotFoundException(
+                    crate::state::cluster_not_found(&region, &input.identifier),
+                )
+                .into());
+            };
+            match crate::state::requested_cluster_versions(addressed, input.versions.as_deref()) {
+                Ok(requested) => requested,
+                Err(invalid) => {
+                    return Err(UpdateClusterErrorModeled::ValidationException(invalid).into());
+                }
+            }
+        };
+
         // `@idempotencyToken`: a repeat of the SAME request is the same request,
         // so it answers from the cluster the first call acted on — ahead of the
         // status gate below, which would otherwise refuse the retry for the very
@@ -464,6 +495,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(metric_groups) = input.metric_groups.as_deref() {
             cluster.metric_groups = crate::state::requested_metric_groups(Some(metric_groups));
         }
+        // The major versions the cluster runs on are REPLACED by the list the request
+        // carries on the same terms, with the actions it names: the entries it drops
+        // are the upgrade it cancels and the version it retires keeps being reported,
+        // which the one reading of the member decided above
+        // (`crate::state::requested_cluster_versions`). The actions this call asks for
+        // are in progress until the change the clock owes the cluster is complete
+        // (`crate::state::complete_version_actions`), exactly as its status is.
+        if let Some(versions) = requested_versions {
+            cluster.versions = versions;
+        }
         // How far back the cluster can be recovered to: "to opt the cluster out of
         // point-in-time recovery, specify 0. If you omit this parameter, the
         // recovery period doesn't change", so the absent member leaves the stored
@@ -542,15 +583,16 @@ fn updated_cluster_output(cluster: &crate::state::Cluster) -> UpdateClusterOutpu
 ///
 /// Every member of `UpdateClusterInput` that changes the stored cluster is weighed:
 /// `multiRegionProperties` is the configuration itself, `deletionProtectionEnabled`,
-/// `kmsEncryptionKey`, `recoveryPeriodInDays` and `metricGroups` are mutations of
-/// their own, and `identifier` addresses the cluster while `clientToken` only names
-/// the request, so neither asks for a change.
+/// `kmsEncryptionKey`, `recoveryPeriodInDays`, `metricGroups` and `versions` are
+/// mutations of their own, and `identifier` addresses the cluster while `clientToken`
+/// only names the request, so neither asks for a change.
 fn configures_multi_region_only(input: &UpdateClusterInput) -> bool {
     input.multi_region_properties.is_some()
         && input.deletion_protection_enabled.is_none()
         && input.kms_encryption_key.is_none()
         && input.metric_groups.is_none()
         && input.recovery_period_in_days.is_none()
+        && input.versions.is_none()
 }
 
 /// The parameters an `UpdateCluster` `clientToken` is bound to: the cluster it
@@ -566,6 +608,7 @@ fn update_fingerprint(input: &UpdateClusterInput) -> String {
         crate::state::fingerprint_optional(input.kms_encryption_key.as_deref()),
         crate::state::fingerprint_multi_region(input.multi_region_properties.as_ref()),
         crate::state::fingerprint_metric_groups(input.metric_groups.as_deref()),
+        crate::state::fingerprint_versions(input.versions.as_deref()),
         crate::state::fingerprint_optional(
             input.recovery_period_in_days.map(|days| days.to_string()),
         ),

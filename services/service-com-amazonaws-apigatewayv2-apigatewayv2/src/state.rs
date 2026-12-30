@@ -3281,7 +3281,11 @@ pub mod route_request_models;
 /// are asked in — see [`authorizer_config`], the one gate every writer of an authorizer
 /// weighs a configuration through.
 mod authorizer_config;
+/// The NAME this service generates for a portal's website, and the zone it is written in —
+/// see [`portal_default_domain`].
+mod portal_default_domain;
 pub use authorizer_config::*;
+pub use portal_default_domain::{portal_default_domain_name, PORTAL_DEFAULT_DOMAIN_ZONE};
 pub use quick_create_integration::*;
 pub use route_request_models::{
     validate_route_request_models, MODEL_SELECTION_EXPRESSION_REQUIRED_FOR_REQUEST_MODELS,
@@ -3908,70 +3912,6 @@ pub fn portal_arn(region: &str, portal_id: &str) -> String {
 /// that carries the endpoint in its path, so the path a client is given and the path that is
 /// served cannot drift apart.
 pub const PORTAL_ENDPOINT_LABEL: &str = "portal";
-
-/// The parts of the host a portal's default domain name is GENERATED from, around the
-/// portal's own id and the Region it lives in:
-/// `p-{portal-id}.apigw-portal.{region}.{zone}`.
-///
-/// The labels around the id and the Region are CARRIED from the answers AWS gives for a
-/// created portal — the prefix the id is written behind and the label that names the portal
-/// endpoint — the same practice [`PORTAL_DOMAIN_HOSTED_ZONES`] follows for the zone those
-/// domains are aliased through. The id and the Region are the portal's own, the ZONE is
-/// [`PORTAL_DEFAULT_DOMAIN_ZONE`], and everything between them is this fixed text.
-///
-/// The name those parts compose is what the member publishes
-/// ([`portal_default_domain_name`], which states the whole rule).
-const PORTAL_DEFAULT_DOMAIN_ID_PREFIX: &str = "p-";
-const PORTAL_DEFAULT_DOMAIN_LABEL: &str = "apigw-portal";
-
-/// The DNS zone this emulator writes a generated portal domain in: the zone RFC 6761 reserves
-/// for the LOOPBACK interface — the interface the core binds its listeners on — which is where
-/// a resolver answers every name under it
-/// (`service_common::data_plane_addressing::LOOPBACK_ZONE`), so a name written here leads back
-/// to this process.
-///
-/// AWS generates these domains in a zone of its OWN
-/// (`service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`, the same question
-/// [`EXECUTE_API_DNS_ZONE`] answers for an api's endpoint), and a name written there resolves
-/// nowhere near this process or, worse, at genuine AWS infrastructure — so no name of this
-/// emulator's own may be written in it.
-pub const PORTAL_DEFAULT_DOMAIN_ZONE: &str = ::service_common::data_plane_addressing::LOOPBACK_ZONE;
-
-/// The name generated for a portal: `p-{portal-id}.apigw-portal.{region}.localhost`, the
-/// parts of which are [`PORTAL_DEFAULT_DOMAIN_ID_PREFIX`], [`PORTAL_DEFAULT_DOMAIN_LABEL`] and
-/// [`PORTAL_DEFAULT_DOMAIN_ZONE`], filled in with the portal's own id and the Region it
-/// lives in.
-///
-/// It is the NAME API Gateway gives a portal's website — "this domain name is generated and
-/// managed by API Gateway" — a portless, multi-label name whose labels name ONE portal and
-/// nothing else, which a client resolves, writes into a `CNAME` or a Route 53 alias beside the
-/// hosted zone the member next to it reports ([`portal_domain_hosted_zone_id`]), and presents
-/// as a TLS `server_name`. This service ANSWERS for it: its portal plane claims it host-style
-/// (`crate::service::portal`) and the create records it as an address this emulator answers at
-/// (`::service_common::published_data_planes`, which is where Route 53 reads what an alias or a
-/// `CNAME` pointed at the value resolves to), in a zone that resolves to the interface this
-/// process is reached on.
-///
-/// What `EndpointConfigurationResponse$PortalDefaultDomainName` PUBLISHES, though, is the
-/// ADDRESS that name stands for — the `host:port` of the socket the core opened for the portal
-/// ([`portal_transport`]), which the portal's URL-typed members carry too
-/// ([`portal_preview_url`]) — because what a client does with the member is reach the portal's
-/// site at it, and no resolver on the machine this emulator runs on answers for a name composed
-/// here, so a name published there would be a portal address nothing reaches. The name is
-/// published only where this emulator could open no socket for the portal at all. That is the
-/// reading every member of this tree publishing an endpoint shares
-/// (`::service_common::regional_custom_domain_host::published_endpoint_address`, which
-/// `DomainNameConfiguration$ApiGatewayDomainName` publishes through as well).
-///
-/// Both are settled ONCE, by the create, and stored on the record
-/// ([`Portal::site_base`], [`Portal::generated_domain_name`]), so every later reader of the
-/// portal reports that one value and no later caller's endpoint moves it.
-pub fn portal_default_domain_name(portal_id: &str, region: &str) -> String {
-    format!(
-        "{PORTAL_DEFAULT_DOMAIN_ID_PREFIX}{portal_id}.{PORTAL_DEFAULT_DOMAIN_LABEL}.\
-         {region}.{PORTAL_DEFAULT_DOMAIN_ZONE}"
-    )
-}
 
 /// The single path segment a portal's preview is served under, and the one
 /// [`portal_preview_url`] announces it at. CHOSEN, like the rest of that URL, and read

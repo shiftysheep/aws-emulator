@@ -54,8 +54,7 @@
 
 mod omni_syntax;
 
-use std::collections::{BTreeSet, HashMap};
-use std::ops::ControlFlow;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,9 +65,7 @@ use ::rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use ::rusqlite::limits::Limit;
 use ::rusqlite::types::{Value, ValueRef};
 use ::rusqlite::{Connection, OpenFlags};
-use ::sqlparser::ast::{
-    Expr, Ident, ObjectName, ObjectNamePart, Statement, Visit, VisitMut, Visitor, VisitorMut,
-};
+use ::sqlparser::ast::Statement;
 
 use super::super::{folded_field, HeldRecord, ScannedTelemetry};
 
@@ -548,70 +545,15 @@ fn quoted(named: &str) -> String {
 /// ([`omni_syntax`]).
 fn rendered_for_engine(statement: &Statement, relations: &[String]) -> String {
     let mut rewritten = statement.clone();
-    let mut naming = NameWalk { relations };
-    let _ = VisitMut::visit(&mut rewritten, &mut naming);
+    omni_syntax::as_resolved_names(&mut rewritten, relations);
     omni_syntax::as_engine_productions(&mut rewritten);
     rewritten.to_string()
 }
 
-/// The rewriting of the names a statement reads from.
-struct NameWalk<'a> {
-    /// The names the store resolved for this reading — the account's datastores and the views
-    /// it holds.
-    relations: &'a [String],
-}
-
-impl VisitorMut for NameWalk<'_> {
-    /// The walk never stops early: every relation of the statement is rewritten.
-    type Break = ();
-
-    fn pre_visit_relation(&mut self, relation: &mut ObjectName) -> ControlFlow<Self::Break> {
-        let named = super::dotted_name(relation);
-        // A name the store did NOT resolve is one the statement defined for itself (a common
-        // table expression), which is left exactly as it was written.
-        if self.relations.contains(&named) {
-            *relation = ObjectName(vec![ObjectNamePart::Identifier(Ident::with_quote(
-                '"', named,
-            ))]);
-        }
-        ControlFlow::Continue(())
-    }
-}
-
 /// Add every field `statement` names to `fields`.
 fn read_fields(statement: &Statement, fields: &mut Fields) {
-    let mut walk = FieldWalk {
-        fields: BTreeSet::new(),
-    };
-    let _ = Visit::visit(statement, &mut walk);
-    for named in &walk.fields {
+    for named in &super::StatementWalk::of(statement).fields {
         note_field(fields, named);
-    }
-}
-
-/// The fields a statement names, which are the fields of the record it reads.
-#[derive(Debug, Default)]
-struct FieldWalk {
-    /// Every field named, each once.
-    fields: BTreeSet<String>,
-}
-
-impl Visitor for FieldWalk {
-    /// The walk never stops early: every expression of the statement is read.
-    type Break = ();
-
-    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
-        let named = match expr {
-            Expr::Identifier(ident) => Some(ident.value.clone()),
-            // A qualified name is the field its last part spells; what qualifies it is the
-            // relation it is read from.
-            Expr::CompoundIdentifier(parts) => parts.last().map(|ident| ident.value.clone()),
-            _ => None,
-        };
-        if let Some(named) = named.filter(|named| !named.is_empty()) {
-            self.fields.insert(named);
-        }
-        ControlFlow::Continue(())
     }
 }
 

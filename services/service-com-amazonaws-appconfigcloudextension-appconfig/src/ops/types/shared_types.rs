@@ -124,11 +124,11 @@ const FLAG_MEMBER: &str = "flag";
 /// holds no configuration for — the refusal BOTH reads answer, so neither can word it
 /// differently from the other.
 ///
-/// The `message` describes the failure, as the shape documents ("The message describes
-/// every failure"), and every part of it that is not fixed text comes from the request:
-/// the three identifiers the read named. What a client branches on is `reason` and
-/// `errors`, so the semantic failure travels there too, with the member the problem
-/// concerns and the value that could not be resolved.
+/// The same SEMANTIC failure as [`no_such_flag`], and worded the same way: fixed text
+/// naming the thing that was not found and the levels it was looked for under, with every
+/// variable part — the three identifiers — taken from the request. What a client branches
+/// on is `reason` and `errors`, so the failure travels there too, with the member the
+/// problem concerns and the value that could not be resolved.
 pub fn no_cached_configuration(
     application: &str,
     environment: &str,
@@ -136,8 +136,8 @@ pub fn no_cached_configuration(
 ) -> ValidationException {
     ValidationException {
         message: format!(
-            "1 validation error detected: no configuration is cached for application \
-             '{application}', environment '{environment}', configuration '{configuration}'"
+            "configuration '{configuration}' not found in application '{application}', \
+             environment '{environment}'"
         ),
         reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
         errors: Some(vec![ValidationError::semanticError(SemanticError {
@@ -152,14 +152,16 @@ pub fn no_cached_configuration(
 /// profile does not configure — including a profile that is not a feature flag profile
 /// at all, which configures no flag under any key.
 ///
-/// Worded like [`no_cached_configuration`]: fixed text plus the flag key and the
-/// configuration profile the request named.
+/// A SEMANTIC failure rather than one of the request's form: the key is a flag key the
+/// model admits and the configuration simply configures no flag under it, so the message
+/// states exactly that — fixed text naming the thing that was not found and the thing it
+/// was looked for in, with the flag key and the configuration profile taken from the
+/// request — and the failure travels in `errors` as the `semanticError` the shape
+/// documents for it ("A configuration or flag that doesn't exist is a semanticError with
+/// problem RESOURCE_NOT_FOUND or FLAG_NOT_FOUND").
 pub fn no_such_flag(configuration: &str, flag: &str) -> ValidationException {
     ValidationException {
-        message: format!(
-            "1 validation error detected: the configuration profile '{configuration}' \
-             configures no flag '{flag}'"
-        ),
+        message: format!("flag '{flag}' not found in configuration '{configuration}'"),
         reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
         errors: Some(vec![ValidationError::semanticError(SemanticError {
             problem: PROBLEM_FLAG_NOT_FOUND.to_string(),

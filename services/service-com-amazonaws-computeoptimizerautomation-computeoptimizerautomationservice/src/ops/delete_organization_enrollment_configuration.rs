@@ -14,9 +14,19 @@
 //! ([`crate::state::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::effective_rule_mode_for_account`]).
 //!
 //! "Automation stays enabled for affected accounts and earlier account
-//! associations aren't restored": the delete writes nothing but the
-//! configuration, so no account's enrollment status and no association moves
-//! with it.
+//! associations aren't restored": the affected accounts are the ones the
+//! configuration covered right up to the moment it was removed, so this handler
+//! applies both halves of every stored configuration against the organization
+//! and the opt-ins as they stand before it removes the one the request names
+//! ([`crate::state::ObservedOrganization::observe`]). An account the
+//! organization placed at or under the target, or that opted in to Compute
+//! Optimizer, after the put was owed that from the instant it became affected,
+//! so THIS call can be the one at which its enrollment status first reaches
+//! enabled and the organization rule mode an earlier `AssociateAccounts` set on
+//! it is dropped — both of which a later `ListAccounts` or
+//! `GetEnrollmentConfiguration` reports. What the delete itself DECIDES is only
+//! the removal of the configuration: it restores no association and disables
+//! Automation for nobody.
 //!
 //! The target may not name the organization's management account — "The
 //! management account can't be specified as an account target", the rule the

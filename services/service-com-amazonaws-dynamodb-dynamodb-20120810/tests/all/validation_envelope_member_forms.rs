@@ -161,8 +161,8 @@ async fn an_empty_projected_name_list_is_named_by_its_api_cased_member_alone() {
 }
 
 /// RULE 2: wherever a clause about the table-naming member stands beside another member's,
-/// it states the form a table NAME takes — ONE clause, for the first rule of that form the
-/// submitted name breaks, with the name echoed — and not the wider bound the member declares,
+/// it states the form a table NAME takes — one clause per rule of that form the submitted name
+/// breaks, with the name echoed — and not the wider bound the member declares,
 /// for every name that bound admits; on the operations recorded to state an absent member
 /// alone nothing of the form stands beside that absence.
 #[tokio::test]
@@ -194,12 +194,11 @@ async fn a_table_name_beside_another_member_is_held_to_the_name_form() {
         (
             // An empty name is outside BOTH rules on an operation whose refusal of that member
             // is the validator's own — it is shorter than the form's minimum and no expression
-            // admitting a character is satisfied by it — and the refusal reports the member
-            // once, by the first of them.
+            // admitting a character is satisfied by it — and the refusal states both.
             "a control-plane update beside an empty name",
             "UpdateTable",
             json!({"TableName": "", "ProvisionedThroughput": capacity.clone()}),
-            vec![too_short("")],
+            vec![too_short(""), outside_the_pattern("")],
         ),
         (
             // A one-character name is INSIDE the bound the member declares (`@length` min 1)
@@ -300,16 +299,19 @@ async fn two_operations_state_the_same_members_in_their_own_orders() {
 
     // The same members broken by the same values, on the two operations that carry
     // them. The keyed READ states them in the order the model declares them and holds the
-    // name to the FORM a table name takes, reporting it by the first rule of that form the
-    // empty name is outside of; the keyed WRITE states the same members in an order of its own
+    // name to the FORM a table name takes, reporting every rule of that form the empty name is
+    // outside of; the keyed WRITE states the same members in an order of its own
     // and masks that form for a request stating no value for a member its input requires,
     // reporting the name by its own member's floor instead.
+    let outside_the_form = "Value '' at 'tableName' failed to satisfy constraint: Member must \
+                            satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
     let rows: Vec<(&str, &str, Vec<String>)> = vec![
         (
             "a keyed read",
             "GetItem",
             vec![
                 below_the_form.to_string(),
+                outside_the_form.to_string(),
                 absent_key.clone(),
                 capacity.to_string(),
             ],
@@ -341,12 +343,11 @@ async fn two_operations_state_the_same_members_in_their_own_orders() {
     }
 }
 
-/// RULE 3: a transactional action list outside its declared bound is refused with the bound
-/// it broke stated — the list PAST its maximum quoting the actions it carried at the member
-/// path the request validator builds, and the EMPTY list at the other end of the same bound
-/// naming the member as the API spells it with nothing of the request quoted.
+/// RULE 3: a transactional action list outside its declared bound is refused with the member
+/// named as the API spells it and the bound it broke stated, with nothing of the request
+/// quoted — at BOTH ends of that bound.
 #[tokio::test]
-async fn a_transactional_action_list_outside_its_cap_quotes_the_list_at_its_member() {
+async fn a_transactional_action_list_outside_its_cap_states_its_member_and_bound() {
     let router = seeded().await;
 
     // (case, operation, how many actions, the element the row builds). One row of the table
@@ -397,13 +398,13 @@ async fn a_transactional_action_list_outside_its_cap_quotes_the_list_at_its_memb
             &router,
             case,
             operation,
-            json!({"TransactItems": Value::Array(actions.clone())}),
+            json!({"TransactItems": Value::Array(actions)}),
         )
         .await;
-        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
+        let expected = crate::transact_items_cap_refusal::expected_cap_message();
         assert_eq!(
             stated, expected,
-            "case {case:?} ({operation}): expected the quoted list at its member and bound, got \
+            "case {case:?} ({operation}): expected the member and the bound alone, got \
              {stated:?}"
         );
         // What the emulator COUNTED about the request does not reach the clause: the walk's

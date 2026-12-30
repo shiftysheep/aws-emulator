@@ -276,10 +276,9 @@ async fn an_arn_that_reads_is_answered_by_the_resource_it_names() {
         let expected_message = if expected_code == MISSING_ENTITY_CODE {
             format!("ARN {arn} does not exist.")
         } else {
-            format!(
-                "ARN {arn} is not valid: Arn must be the ARN of an IAM user, group, role or \
-                 managed policy"
-            )
+            // An ARN this service READS that names no resource a last-accessed report covers
+            // is reported as an unsupported entity ARN, naming the ARN the request supplied.
+            format!("Invalid Entity Arn: {arn} is not supported.")
         };
         assert_eq!(
             element(&body, "Message"),

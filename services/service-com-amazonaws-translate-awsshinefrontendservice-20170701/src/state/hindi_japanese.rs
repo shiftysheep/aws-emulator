@@ -11,8 +11,10 @@
 //! it holds the words of.
 //!
 //! A headword a column has no word for is left EMPTY there rather than filled
-//! with a guess, and a word with no entry is carried through as it was written
-//! (see the module docs of [`super::bilingual`]).
+//! with a guess. A word of a text that is not spelled like a headword is read
+//! back to the headword it is a form of before this table answers for it (see the
+//! module docs of [`super::bilingual`] and [`super::derivation`]), so the table
+//! lists headwords rather than every word English writes out of them.
 //!
 //! Two things these languages write differently from the table's other
 //! languages are worth stating:

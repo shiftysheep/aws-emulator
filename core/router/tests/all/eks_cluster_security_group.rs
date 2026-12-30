@@ -133,10 +133,7 @@ fn group_name_suffix(case: &str, cluster: &str, group_name: &str) -> String {
 
 #[test]
 fn eks_mints_the_cluster_security_group_in_ec2_and_releases_it_on_delete() {
-    std::thread::Builder::new()
-        .name("eks-cluster-security-group".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-cluster-security-group", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -454,10 +451,7 @@ fn eks_mints_the_cluster_security_group_in_ec2_and_releases_it_on_delete() {
                     );
                 }
             }
-        })
-        .expect("spawning the sized thread")
-        .join()
-        .expect("the suite thread");
+    });
 }
 
 /// The wrapped tail of the refusal EKS answers when the EC2 call it made on the caller's
@@ -502,10 +496,7 @@ fn assert_wrapped_tail(case: &str, unresolved: &str, answer: &Answer) -> String 
 
 #[test]
 fn a_refusal_that_carries_an_ec2_failure_carries_its_whole_wrapped_form() {
-    std::thread::Builder::new()
-        .name("eks-wrapped-ec2-refusal".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-wrapped-ec2-refusal", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -596,8 +587,5 @@ fn a_refusal_that_carries_an_ec2_failure_carries_its_whole_wrapped_form() {
                 request_ids.len(),
                 "each refusal must name the id of its own inner call, got {request_ids:?}"
             );
-        })
-        .expect("spawning the sized thread")
-        .join()
-        .expect("the suite thread");
+    });
 }

@@ -168,16 +168,13 @@ pub struct EngineVersion {
 /// which is the only statement of the membership there is:
 ///
 /// * the recorded report publishes NINE engine-version records;
-/// * the recorded record of the OLDEST release names the three 5.0 releases and the 8.0 line
-///   as its upgrade targets, and an upgrade target list holds every release of a line this
-///   engine upgrades in place to ([`upgrade_targets`]), so the 5.0 line publishes three
-///   releases;
-/// * the 8.0 line publishes `8.0.1` beside `8.0.0` because a published parameter record names
-///   `8.0.1` as the release it applies from
+/// * the recorded record of the OLDEST release names the three 5.0 releases and the two 8.0
+///   releases as its upgrade targets, and an upgrade target list holds every release of a line
+///   this engine upgrades in place to ([`upgrade_targets`]), so the 5.0 line publishes three
+///   releases and the 8.0 line two — the later of which a published parameter record names as
+///   the release it applies from as well
 ///   ([`crate::rds_cluster_parameters::DOCDB_CLUSTER_PARAMETERS`], whose
-///   recovery-point-objective entry applies from it): a release a published record of this
-///   engine names is a release the engine runs, whichever report names it, so it is published
-///   with a record of its own rather than left out of the one report that enumerates releases;
+///   recovery-point-objective entry applies from it);
 /// * that same target list names no later release of the oldest row's OWN line, and a later
 ///   release of a version's own line is a minor upgrade target of it, so the 3.6 line publishes
 ///   the one release;

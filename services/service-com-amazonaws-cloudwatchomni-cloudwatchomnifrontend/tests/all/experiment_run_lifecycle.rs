@@ -1457,3 +1457,397 @@ async fn a_creating_report_without_the_run_member_states_the_whole_run_required_
         );
     }
 }
+
+/// A case that RAN is reported as NOT_SCORED only where scoring failed for it — an evaluator
+/// that answered with an error, or a case criterion of the run's rule with no result to judge
+/// it against; a case the run has no criterion to judge is COMPLETED, whether or not an
+/// evaluator scored it.
+///
+/// The rows differ along what the producer reported for the case — a score meeting the rule's
+/// criterion, a score below it, no evaluator result at all, and a scorer that errored — and
+/// along whether the run holds a rule to judge it by, which is what decides whether a case with
+/// nothing to judge it is COMPLETED or could not be scored.
+#[tokio::test]
+async fn a_case_that_ran_is_not_scored_only_where_scoring_failed() {
+    let omni = Omni::new();
+    let experiment_id = omni.experiment(&log_group("not-scored")).await;
+
+    for (label, run_id, ruled, reported, expected) in [
+        (
+            "a scored case on a run with no rule",
+            "unruled-scored",
+            false,
+            case("scored", "COMPLETED", Some(0.9), None),
+            "COMPLETED",
+        ),
+        (
+            "a case no evaluator answered for, on a run with no rule",
+            "unruled-unscored",
+            false,
+            case("unscored", "COMPLETED", None, None),
+            "COMPLETED",
+        ),
+        (
+            "a case whose scorer errored, on a run with no rule",
+            "unruled-errored",
+            false,
+            case("errored", "COMPLETED", None, Some("SCORING_ERROR")),
+            "NOT_SCORED",
+        ),
+        (
+            "a score meeting the rule's criterion",
+            "ruled-met",
+            true,
+            case("met", "COMPLETED", Some(0.9), None),
+            "PASSED",
+        ),
+        (
+            "a score below the rule's criterion",
+            "ruled-below",
+            true,
+            case("below", "COMPLETED", Some(0.1), None),
+            "FAILED",
+        ),
+        (
+            "a case the rule's criterion has no result to judge",
+            "ruled-unscored",
+            true,
+            case("unscored", "COMPLETED", None, None),
+            "NOT_SCORED",
+        ),
+        (
+            "a case whose scorer errored under a rule",
+            "ruled-errored",
+            true,
+            case("errored", "COMPLETED", None, Some("SCORING_ERROR")),
+            "NOT_SCORED",
+        ),
+    ] {
+        let case_id = reported.case_id.clone();
+        let written = omni
+            .put(&put_input(
+                &experiment_id,
+                run_id,
+                Some(run_info(1, ruled)),
+                vec![reported],
+            ))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {label:?}: expected the report to be accepted, got {error:?}")
+            });
+        let write = written
+            .case_writes
+            .first()
+            .unwrap_or_else(|| panic!("case {label:?}: expected one caseWrites entry"));
+        assert_eq!(
+            (write.case_id.as_str(), write.status.as_str()),
+            (case_id.as_str(), expected),
+            "case {label:?}: expected {expected:?}, got {write:?}"
+        );
+
+        // The status the write answered is the status the run HOLDS for that case, which is
+        // what every later read of the run counts.
+        let run = omni
+            .get(&experiment_id, run_id)
+            .await
+            .unwrap_or_else(|error| panic!("case {label:?}: the run reads back, got {error:?}"));
+        let summary = run
+            .summary
+            .unwrap_or_else(|| panic!("case {label:?}: a run reports its case summary"));
+        let counted = match expected {
+            "PASSED" => summary.passed,
+            "FAILED" => summary.failed,
+            "COMPLETED" => summary.completed,
+            _ => summary.not_scored,
+        };
+        assert_eq!(
+            counted,
+            Some(1),
+            "case {label:?}: expected the case counted under {expected:?}, got {summary:?}"
+        );
+    }
+}
+
+/// A declared dataset case the producer never reported counts as NOT RUN whatever status the
+/// run carries, and `casesDone` counts only the cases that reached an outcome of their own —
+/// those counted under passed, failed and completed.
+///
+/// The rows differ along the mix of outcomes the reported cases carry, along how many of the
+/// declared cases were reported at all, and along where the run ends up: still open, stopped
+/// without finishing, or completed.
+#[tokio::test]
+async fn unreported_cases_count_as_not_run_and_only_finished_cases_are_done() {
+    let omni = Omni::new();
+    let group = log_group("accounting");
+    let (created, payload) = omni
+        .logs("CreateLogGroup", &json!({ "logGroupName": group }))
+        .await;
+    assert_eq!(
+        created, 200,
+        "expected the results log group to be created, got {created} with {payload}"
+    );
+    let experiment_id = omni.experiment(&group).await;
+
+    // Four of five declared cases reported, one case per outcome the rule and the execution
+    // status can produce.
+    omni.put(&put_input(
+        &experiment_id,
+        "accounting-open",
+        Some(run_info(5, true)),
+        vec![
+            case("met", "COMPLETED", Some(0.9), None),
+            case("below", "COMPLETED", Some(0.1), None),
+            case("errored", "TARGET_ERROR", None, None),
+            case("slow", "TIMED_OUT", None, None),
+        ],
+    ))
+    .await
+    .expect("a well-formed report is accepted");
+
+    /// The counters this rule is about, in the order they are asserted.
+    type Counters = (
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        Option<i32>,
+        Option<f64>,
+    );
+    let counters = |summary: &omni::ops::types::ExperimentCaseSummary| -> Counters {
+        (
+            summary.cases_total,
+            summary.cases_reported,
+            summary.cases_done,
+            summary.not_run,
+            summary.not_scored_rate,
+        )
+    };
+
+    let open = omni
+        .get(&experiment_id, "accounting-open")
+        .await
+        .expect("the open run reads back")
+        .summary
+        .expect("a run reports its case summary");
+    assert_eq!(
+        counters(&open),
+        (Some(5), Some(4), Some(2), Some(1), Some(0.0)),
+        "an open run counts its unreported case as not run and its two judged cases as done, \
+         got {open:?}"
+    );
+
+    // A stop ends the run without finishing it: the cases it never heard about are still cases
+    // that were never run, and the rates are read off the cases that are done.
+    let stopped = omni
+        .stop(&experiment_id, "accounting-open", Some("enough"))
+        .await
+        .expect("an open run is stopped")
+        .summary
+        .expect("a stopped run reports its case summary");
+    assert_eq!(
+        counters(&stopped),
+        (Some(5), Some(4), Some(2), Some(1), Some(0.0)),
+        "a stopped run keeps the accounting of the cases it heard about, got {stopped:?}"
+    );
+
+    // A run with NO rule, two of three declared cases reported: one scored and one whose
+    // scorer errored, so exactly one of them reached an outcome of its own.
+    omni.put(&put_input(
+        &experiment_id,
+        "accounting-completed",
+        Some(run_info(3, false)),
+        vec![
+            case("scored", "COMPLETED", Some(0.4), None),
+            case("errored", "COMPLETED", None, Some("SCORING_ERROR")),
+        ],
+    ))
+    .await
+    .expect("a well-formed report is accepted");
+    let completed = omni
+        .complete(&experiment_id, "accounting-completed")
+        .await
+        .expect("an open run is completed")
+        .summary
+        .expect("a completed run reports its case summary");
+    assert_eq!(
+        counters(&completed),
+        (Some(3), Some(2), Some(1), Some(1), Some(1.0 / 3.0)),
+        "a completed run counts its unreported case as not run and rates it against its whole \
+         dataset, got {completed:?}"
+    );
+    assert_eq!(
+        (
+            completed.completed,
+            completed.not_scored,
+            completed.pass_rate
+        ),
+        (Some(1), Some(1), None),
+        "a run with no rule reports no pass rate and counts the case nothing could score under \
+         notScored, got {completed:?}"
+    );
+}
+
+/// "The number of case records written, across every attempt and revision": every result an
+/// accepted report carries is one more record the run has written, whether it is the first
+/// report of that case or a revision of one the run already holds — and a retry answered from
+/// the producer's `clientToken` reports nothing, so it writes nothing.
+#[tokio::test]
+async fn a_run_counts_every_case_record_it_accepts() {
+    let omni = Omni::new();
+    let group = log_group("records-written");
+    let (created, _) = omni
+        .logs("CreateLogGroup", &json!({ "logGroupName": group }))
+        .await;
+    assert_eq!(created, 200, "expected the results log group to be created");
+    let experiment_id = omni.experiment(&group).await;
+
+    let written = |run: &ExperimentRunDetails| -> (Option<i32>, Option<i32>) {
+        (
+            run.case_records_written,
+            run.summary.as_ref().and_then(|summary| summary.cases_reported),
+        )
+    };
+
+    // The creating call's two results are two records.
+    omni.put(&put_input(
+        &experiment_id,
+        "records",
+        Some(run_info(4, true)),
+        vec![
+            case("met", "COMPLETED", Some(0.9), None),
+            case("below", "COMPLETED", Some(0.1), None),
+        ],
+    ))
+    .await
+    .expect("a well-formed report is accepted");
+    let after_create = omni
+        .get(&experiment_id, "records")
+        .await
+        .expect("the run reads back");
+    assert_eq!(
+        written(&after_create),
+        (Some(2), Some(2)),
+        "the creating report's records are counted, got {after_create:?}"
+    );
+
+    // A later report of a further case is one more record, and a REVISION of a case the run
+    // already holds is one more record of the same case.
+    omni.put(&put_input(
+        &experiment_id,
+        "records",
+        None,
+        vec![case("third", "COMPLETED", Some(0.7), None)],
+    ))
+    .await
+    .expect("a later report is accepted");
+    omni.put(&put_input(
+        &experiment_id,
+        "records",
+        None,
+        vec![case("met", "COMPLETED", Some(0.6), None)],
+    ))
+    .await
+    .expect("a revision of a reported case is accepted");
+    let after_revision = omni
+        .get(&experiment_id, "records")
+        .await
+        .expect("the run reads back");
+    assert_eq!(
+        written(&after_revision),
+        (Some(4), Some(3)),
+        "a revision is a further record of a case the run already holds, got {after_revision:?}"
+    );
+
+    // A retry carrying the clientToken of a report that was already applied reports nothing
+    // new, so it writes no further record.
+    let mut retried = put_input(
+        &experiment_id,
+        "records",
+        None,
+        vec![case("fourth", "COMPLETED", Some(0.8), None)],
+    );
+    retried.client_token = Some("records-token".to_string());
+    omni.put(&retried).await.expect("the report is accepted");
+    omni.put(&retried).await.expect("the retry is answered");
+    let after_retry = omni
+        .get(&experiment_id, "records")
+        .await
+        .expect("the run reads back");
+    assert_eq!(
+        written(&after_retry),
+        (Some(5), Some(4)),
+        "a retry of an applied report writes no further record, got {after_retry:?}"
+    );
+
+    // Ending the run writes the run's records to its log stream; the counter is of the case
+    // records the producer reported, so completing the run does not count them again.
+    let completed = omni
+        .complete(&experiment_id, "records")
+        .await
+        .expect("an open run is completed");
+    assert_eq!(
+        completed.case_records_written,
+        Some(5),
+        "completing the run does not count its case records a second time, got {completed:?}"
+    );
+}
+
+/// `EvaluatorMetric$average` is the mean of the scores the evaluator reported for the run, so
+/// it is the figure a client averaging the same scores arrives at rather than the error that
+/// adding them one after another leaves in the last place.
+///
+/// The rows differ along the scores the evaluator reported — how many there are, and whether
+/// their decimal sum is exact in binary — including sets whose naive accumulation reports a
+/// value one place above the mean (0.6000000000000001 for a mean of 0.6), and one whose mean
+/// is not a terminating decimal at all.
+#[tokio::test]
+async fn an_evaluators_average_is_the_mean_of_the_scores_it_reported() {
+    let omni = Omni::new();
+    let experiment_id = omni.experiment(&log_group("averages")).await;
+
+    for (label, run_id, scores, expected) in [
+        ("one score", "mean-one", vec![0.7], 0.7),
+        ("two scores whose sum is not exact in binary", "mean-two", vec![0.4, 0.8], 0.6),
+        ("two tenths", "mean-tenths", vec![0.1, 0.2], 0.15),
+        ("three tenths", "mean-three-tenths", vec![0.1, 0.2, 0.3], 0.2),
+        (
+            "three scores whose mean does not terminate",
+            "mean-thirds",
+            vec![3.0, 3.0, 4.0],
+            10.0 / 3.0,
+        ),
+    ] {
+        let results: Vec<ExperimentCaseResult> = scores
+            .iter()
+            .enumerate()
+            .map(|(index, score)| {
+                case(&format!("case-{index}"), "COMPLETED", Some(*score), None)
+            })
+            .collect();
+        let declared = i32::try_from(results.len()).expect("a small case count");
+        omni.put(&put_input(
+            &experiment_id,
+            run_id,
+            Some(run_info(declared, false)),
+            results,
+        ))
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {label:?}: expected the report to be accepted, got {error:?}")
+        });
+        let run = omni
+            .get(&experiment_id, run_id)
+            .await
+            .unwrap_or_else(|error| panic!("case {label:?}: the run reads back, got {error:?}"));
+        let metrics = run
+            .metrics
+            .unwrap_or_else(|| panic!("case {label:?}: a run reports its evaluator metrics"));
+        let average = metrics
+            .first()
+            .and_then(|metric| metric.average)
+            .unwrap_or_else(|| panic!("case {label:?}: the evaluator reports an average"));
+        assert_eq!(
+            average, expected,
+            "case {label:?}: expected the mean of {scores:?} to be {expected:?}, got {average:?}"
+        );
+    }
+}

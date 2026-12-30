@@ -16,10 +16,9 @@
 //! retrieval on its own source.**
 //!
 //! This module is also where the deployment itself and the in-process harness that drives it
-//! live ([`template`], [`driven`], [`build_router`]), so the sibling legs of the same scenario —
-//! the permission differential in [`crate::cfn_pipes_missing_role_differential`] and the started
-//! emulator's own run in [`crate::pipes_deployed_sqs_source_lambda_target_diag`] — drive the SAME
-//! declaration rather than a second spelling of it.
+//! live ([`template`], [`driven`], [`build_router`]), so the sibling leg of the same scenario —
+//! the permission differential in [`crate::cfn_pipes_missing_role_differential`] — drives the
+//! SAME declaration rather than a second spelling of it.
 //!
 //! Why here: five crates have to agree — CloudFormation provisions the declaration, EventBridge
 //! Pipes runs the pipe, IAM holds the roles every stage is authorized against, Lambda runs the
@@ -30,8 +29,7 @@
 //! ([`crate::cfn_declared_pipe_delivery_whatever_the_template_states`] spans the template's own
 //! language and the forms of the handler;
 //! [`crate::pipes_sqs_source_lambda_target_delivery`] spans how the pipe came to exist and what
-//! its role admits; [`crate::pipes_deployed_sqs_source_lambda_target`] drives one deployment on
-//! the emulator a client STARTS): every one of them SENDS the source record first and only then
+//! its role admits): every one of them SENDS the source record first and only then
 //! begins reading the destination, so none of them pins the reading a client that watches a
 //! queue actually does — a long poll standing open across the whole of the deployment's own
 //! delivery. The rows below differ along exactly that, beside the count of records the pipe

@@ -226,6 +226,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             operation_id.clone(),
             now,
         );
+        // The job this stop takes down reports its own cancellation in the log stream the
+        // application's CloudWatch logging option names, from the instant the clock makes
+        // the stop due (`crate::state::application_logs`).
+        crate::state::publish_job_events_when_due(&self.engine, ctx.callback(), &mut store, &name);
 
         Ok(StopApplicationOutput {
             operation_id: Some(operation_id),

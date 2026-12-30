@@ -53,9 +53,12 @@ pub const DELTA_MODE_RATIO: &str = "RATIO";
 /// "Rates use casesTotal as the denominator once the run is COMPLETED, and casesDone while it
 /// is RUNNING or STOPPING or when it is DID_NOT_FINISH. A rate is absent when its denominator
 /// is 0." `casesTotal` is the number of cases the run tests — the dataset's own `caseCount`,
-/// or the number reported when it declares none or fewer than were reported — and "Cases that
-/// were never reported count as not run" once `CompleteExperimentRun` has ended the run, which
-/// is what makes a completed run's `casesDone` its whole dataset.
+/// or the number reported when it declares none or fewer than were reported — and `notRun`
+/// counts "cases with status NOT_RUN, including cases that were never reported", so a declared
+/// case the producer has not reported is one of them whatever status the run itself carries.
+/// `casesDone` counts the cases that reached an outcome of their own — the ones the run
+/// reports under `passed`, `failed` and `completed` — and not those it reports under `notRun`,
+/// `notScored`, `targetError` or `timedOut`.
 pub fn case_summary(run: &StoredExperimentRun) -> ExperimentCaseSummary {
     let reported = run.detail.cases.len();
     let declared = run
@@ -67,9 +70,9 @@ pub fn case_summary(run: &StoredExperimentRun) -> ExperimentCaseSummary {
         .unwrap_or(0);
     let total = declared.max(reported);
     let completed_run = run.summary.status == RUN_STATUS_COMPLETED;
-    // A completed run counts every case it never heard about as not run; a run that is still
-    // open, or one that ended without finishing, counts only what was reported.
-    let never_reported = if completed_run { total - reported } else { 0 };
+    // A declared case the producer never reported was never run, whether the run is still open
+    // or has ended.
+    let never_reported = total - reported;
     let counted = |status: &str| {
         run.detail
             .cases
@@ -78,9 +81,11 @@ pub fn case_summary(run: &StoredExperimentRun) -> ExperimentCaseSummary {
             .count()
     };
     let not_run = counted(CASE_STATUS_NOT_RUN) + never_reported;
-    let done = reported + never_reported;
-    let denominator = if completed_run { total } else { done };
     let passed = counted(CASE_STATUS_PASSED);
+    let failed = counted(CASE_STATUS_FAILED);
+    let completed = counted(CASE_STATUS_COMPLETED);
+    let done = passed + failed + completed;
+    let denominator = if completed_run { total } else { done };
     let not_scored = counted(CASE_STATUS_NOT_SCORED);
     let rate = |part: usize| {
         (denominator > 0).then(|| {
@@ -95,8 +100,8 @@ pub fn case_summary(run: &StoredExperimentRun) -> ExperimentCaseSummary {
         cases_reported: Some(count(reported)),
         cases_done: Some(count(done)),
         passed: Some(count(passed)),
-        failed: Some(count(counted(CASE_STATUS_FAILED))),
-        completed: Some(count(counted(CASE_STATUS_COMPLETED))),
+        failed: Some(count(failed)),
+        completed: Some(count(completed)),
         target_error: Some(count(counted(CASE_STATUS_TARGET_ERROR))),
         timed_out: Some(count(counted(CASE_STATUS_TIMED_OUT))),
         not_scored: Some(count(not_scored)),
@@ -148,9 +153,7 @@ pub fn evaluator_metrics(run: &StoredExperimentRun) -> Vec<EvaluatorMetric> {
             let criterion = rule_criterion(run.detail.rule.as_ref(), &evaluator.evaluator_id);
             EvaluatorMetric {
                 evaluator_id: evaluator.evaluator_id.clone(),
-                #[allow(clippy::cast_precision_loss)]
-                average: (!scores.is_empty())
-                    .then(|| scores.iter().sum::<f64>() / scores.len() as f64),
+                average: mean_score(&scores),
                 min: scores
                     .iter()
                     .copied()
@@ -174,6 +177,27 @@ pub fn evaluator_metrics(run: &StoredExperimentRun) -> Vec<EvaluatorMetric> {
             }
         })
         .collect()
+}
+
+/// `EvaluatorMetric$average` for the scores one evaluator gave: "The average score across the
+/// scored cases".
+///
+/// The mean is taken over the DECIMAL value the service keeps for each score
+/// (`CaseEvaluatorResult$score`: "The numeric score … The service keeps up to 12 decimal
+/// places"), so the figure answered is the one nearest the mean of the scores themselves.
+/// Adding the scores one after another in binary instead reports the error that accumulation
+/// leaves in the last place — a mean of 0.6 answered as 0.6000000000000001 — which no client
+/// averaging the same scores arrives at.
+fn mean_score(scores: &[f64]) -> Option<f64> {
+    let count = u32::try_from(scores.len()).ok().filter(|count| *count > 0)?;
+    let mut total = ::bigdecimal::BigDecimal::from(0);
+    for score in scores {
+        total += score.to_string().parse::<::bigdecimal::BigDecimal>().ok()?;
+    }
+    (total / ::bigdecimal::BigDecimal::from(count))
+        .to_string()
+        .parse::<f64>()
+        .ok()
 }
 
 /// The rule's case criterion for one evaluator, or `None` when the rule names none for it.
@@ -745,10 +769,11 @@ mod tests {
         }
     }
 
-    /// The counts and the rates are a reading of the cases the run holds, and a COMPLETED run
-    /// counts every case it never heard about as not run. The rows differ along how many cases
-    /// the dataset declares against how many were reported, along the mix of statuses those
-    /// reports produce, and along whether the run has ended.
+    /// The counts and the rates are a reading of the cases the run holds: a declared case the
+    /// producer never reported counts as not run whatever status the run carries, and only the
+    /// cases that reached an outcome of their own are done. The rows differ along how many
+    /// cases the dataset declares against how many were reported, along the mix of statuses
+    /// those reports produce, and along whether the run has ended.
     #[test]
     fn the_case_summary_is_read_off_the_cases_the_run_holds() {
         for (case, run, expected_total, expected_not_run, expected_done, expected_pass_rate) in [
@@ -764,7 +789,7 @@ mod tests {
                 "a run still open, half its cases reported",
                 run(super::super::RUN_STATUS_RUNNING, 4, &[Some(0.9), Some(0.9)], Some(rule(vec![]))),
                 4,
-                0,
+                2,
                 2,
                 Some(1.0),
             ),
@@ -773,11 +798,11 @@ mod tests {
                 run(RUN_STATUS_COMPLETED, 4, &[Some(0.9), Some(0.9)], Some(rule(vec![]))),
                 4,
                 2,
-                4,
+                2,
                 Some(0.5),
             ),
             (
-                "a run that ended without finishing counts only what was reported",
+                "a run that ended without finishing counts its unreported cases too",
                 run(
                     super::super::RUN_STATUS_DID_NOT_FINISH,
                     4,
@@ -785,7 +810,7 @@ mod tests {
                     Some(rule(vec![])),
                 ),
                 4,
-                0,
+                2,
                 2,
                 Some(1.0),
             ),
@@ -802,7 +827,7 @@ mod tests {
                 run(RUN_STATUS_COMPLETED, 2, &[None, None], Some(rule(vec![]))),
                 2,
                 0,
-                2,
+                0,
                 Some(0.0),
             ),
         ] {

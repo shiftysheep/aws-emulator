@@ -886,6 +886,11 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // identified by the single read-only identifier the type publishes, which names the
         // ACCOUNT the configuration belongs to: there is one such configuration per account,
         // and the type states no name property at all.
+        // An IAM Identity Center identity-store group and a membership of one are each
+        // identified by the identifier the store minted together with the store it was minted
+        // in, which is the COMPOSITE primary identifier the catalogue above already answers for
+        // them ([`crate::state::template::composite_identity_properties`]) — so there is no
+        // single published return value to name here.
         crate::state::provisioner::ses_v2_resources::SES_VDM_ATTRIBUTES => {
             crate::state::provisioner::ses_v2_resources::VDM_ATTRIBUTES_RESOURCE_ID_ATTRIBUTE
         }

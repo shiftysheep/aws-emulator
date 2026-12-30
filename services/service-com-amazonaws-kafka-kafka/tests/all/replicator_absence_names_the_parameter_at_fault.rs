@@ -74,17 +74,19 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
 
 /// The whole message the Replicator APIs state a parameter they could not act on with: the
 /// member at fault behind their own framing, then the detail. A reference that resolves to no
-/// resource is NOT stated that way ([`absent_replicator_message`]): an absence is the
-/// service's fixed sentence alone, on every family of this service.
+/// resource is stated the same way ([`absent_replicator_message`]): the replication plane
+/// names the member in the MESSAGE as well as in `invalidParameter`, where the families the
+/// cluster plane serves state the service's absence sentence alone.
 fn parameter_fault(member: &str) -> String {
     format!("Invalid parameter {member}.")
 }
 
 /// The whole message the Replicator APIs answer a reference they resolve no replicator for
-/// with: the service's fixed sentence for an absence, whole, with the member at fault
-/// reported in `invalidParameter` alone.
+/// with: the service's fixed sentence for an absence, behind the `Invalid parameter
+/// <member>: ` framing that plane names a parameter at fault with, the same member reported
+/// in `invalidParameter` beside it.
 fn absent_replicator_message() -> String {
-    ABSENT_SENTENCE.to_string()
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}")
 }
 
 /// Assert `reply` is the refusal the rule calls for: `status` and `code`, `expected` as the

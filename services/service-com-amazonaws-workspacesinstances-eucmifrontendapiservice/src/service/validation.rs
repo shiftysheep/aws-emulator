@@ -3,59 +3,54 @@
 //! How this service words a request the framework refused before any handler ran.
 //!
 //! The framework walks the modelled constraints and hands [`Refusal`] to
-//! `service.rs` STRUCTURALLY — one [`Violation`] per offending value, carrying
-//! the path it sits at, what it failed and what it held — and leaves the wording
-//! to the service, because no model records it. This module is that wording for
-//! every modelled input constraint of this service: one formatter, reached by
-//! every operation's boundary validation, so no operation can word a refusal its
-//! own way.
+//! `service.rs` STRUCTURALLY — one [`Violation`] per offending value, carrying the
+//! path it sits at, what it failed and what it held — and leaves the wording to the
+//! service, because no model records it. This module is that wording for every
+//! modelled input constraint of this service: one formatter, reached by every
+//! operation's boundary validation, so no operation can word a refusal its own way.
 //!
-//! The rule it implements, as WorkSpaces Instances states a rejection:
+//! The envelope, the member paths, every `Member must …` requirement sentence, the
+//! grouping of a refused ELEMENT onto the collection that carried it and the set
+//! that grouped clause nests are the tree's shared ones
+//! ([`::service_common::validation_message`], the home for every rendering AWS's
+//! constraint envelope carries), so no sentence of this service can drift from the
+//! same sentence of another. What is decided HERE is only what belongs to WorkSpaces
+//! Instances:
 //!
-//! * the clause names the offending MEMBER PATH and the CONSTRAINT that member
-//!   violated, and NOTHING of the value the caller sent. An absent member is the
-//!   one exception, reported as the `null` it was — a fact of the request's
-//!   shape, not a rendering of a value. Echoing the value back is wrong here
-//!   whatever the member: this service models `NextToken` and `ClientToken`
-//!   `@sensitive`, so reproducing caller input in an error body is the wrong
-//!   default for the whole service, and the clause's job is to say what the
-//!   request must satisfy, which the value does not help with;
-//! * a violation on an ELEMENT of a collection is reported against the
-//!   COLLECTION MEMBER itself — no element index and no `member` step — with the
-//!   element's constraint nested inside `Member must satisfy constraint: [ … ]`,
-//!   which is what tells a caller the violation is on an element rather than on
-//!   the collection. A violation on the collection itself (its `@length`, its
-//!   `@uniqueItems`) is NOT nested, and neither is one on a member INSIDE a
-//!   structure element, which keeps its own full path;
-//! * a `@pattern` requirement quotes the expression WITHOUT the `^` / `$`
-//!   anchors the model spells it with: a caller that lifts the advertised
-//!   expression out of the message and re-applies it locally must get the
-//!   character class the service advertises.
+//! * no clause states the value the caller sent ([`withholds_value`]). An absent
+//!   member is the one exception, reported as the `null` it was — a fact of the
+//!   request's shape, not a rendering of a value. Echoing the value back is wrong
+//!   here whatever the member: this service models `NextToken` and `ClientToken`
+//!   `@sensitive`, so reproducing caller input in an error body is the wrong default
+//!   for the whole service, and the clause's job is to say what the request must
+//!   satisfy, which the value does not help with. For the same reason a grouped
+//!   clause quotes no collection either;
+//! * a `@pattern` requirement quotes the expression WITHOUT the `^` / `$` anchors
+//!   the model spells it with ([`unanchored`]): a caller that lifts the advertised
+//!   expression out of the message and re-applies it locally must get the character
+//!   class the service advertises;
+//! * an enumerated type's value set is listed in the order the SERVICE publishes for
+//!   that enum ([`STATED_ENUM_VALUE_SETS`], read by the shared
+//!   [`in_stated_enum_order`] for a reported member and by [`stated_requirement`]
+//!   for a set nested in a grouped clause);
+//! * WHICH shapes carry the element constraints a grouped clause nests
+//!   ([`SHAPES_DECLARING_A_CONSTRAINED_COLLECTION`]) — the set itself is read off
+//!   this model's own generated schemas, never written out here, so it cannot drift
+//!   from the model.
 //!
-//! Nothing here is keyed to an operation, a member name or a value: the rule is
-//! applied to whatever [`Violation`] the walk produces, so it holds for every
-//! constrained member of every operation in this service — the `@range` on a
-//! `MaxResults`, the `@length`/`@pattern` on an id, a tag key or a client token,
-//! and the element constraints of `ProvisionStates` or `TagKeys` alike.
-//!
-//! A violation class this module has no wording for declines the WHOLE refusal
-//! (`None`), which keeps the framework's default sentence rather than inventing
-//! one: [`ViolationKind`] is `#[non_exhaustive]`, so a class can be added
-//! upstream.
+//! Nothing here is keyed to an operation or to a value: the rule is applied to
+//! whatever [`Violation`] the walk produces, so it holds for every constrained
+//! member of every operation in this service — the `@range` on a `MaxResults`, the
+//! `@length`/`@pattern` on an id, a tag key or a client token, and the element
+//! constraints of `ProvisionStates` or `TagKeys` alike.
 
+use ::service_common::validation_message::{
+    aws_validation_refusal_over_elements_stating_quoting_withholding_violations,
+    element_constraint_set, element_set_requirement, in_stated_enum_order, requirement,
+    stated_enum_value_set, StatedEnumValueSets,
+};
+use aws_smithy_schema::Schema;
 use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
-
-/// The error code this service answers an input-constraint violation with: its
-/// own modelled `ValidationException`, which every operation declares with
-/// `@httpError 400` (`smithy_query(query="digest")` lists it among the service's
-/// common errors). It is the code the framework's default would have named too,
-/// restated because `override_refusal` replaces code and message TOGETHER.
-pub(crate) const VALIDATION_EXCEPTION: &str = "ValidationException";
-
-/// The suffix the framework's validation path carries for the step from a
-/// collection into one of its elements: `path::element` spells an element as its
-/// 1-based position followed by this segment (`provisionStates.1.member`).
-const COLLECTION_STEP: &str = ".member";
 
 /// The order the service lists an enum's value set in when it refuses a value outside
 /// it, for each enum whose published order is known.
@@ -68,76 +63,87 @@ const COLLECTION_STEP: &str = ".member";
 /// error contract — a client that logs, diffs or asserts on it reads this sentence — so the
 /// published order is recorded here.
 ///
-/// SOURCE: the refusal AWS answers for a value outside each set. A row is matched by its
-/// VALUES, not by the member or the operation the violation came from
-/// ([`published_value_order`]), so every member of an enum listed here is refused with the
-/// one order the service publishes for it, and an enum with no row keeps the order the
-/// model declares.
-const PUBLISHED_ENUM_VALUE_ORDERS: &[&[&str]] = &[&[
-    // `ProvisionStateEnum`, the enum of `ListWorkspaceInstances$ProvisionStates` and
-    // `WorkspaceInstance$ProvisionState`.
-    "DEALLOCATED",
-    "ALLOCATED",
-    "ERROR_ALLOCATING",
-    "ERROR_DEALLOCATING",
-    "ALLOCATING",
-    "DEALLOCATING",
-]];
+/// SOURCE: the refusal AWS answers for a value outside each set. The DECLARED half of each
+/// row is the generated value set, so a row cannot claim an order for values this model
+/// does not declare; a row is matched by those VALUES, not by the member or the operation
+/// the violation came from (`stated_enum_value_set`), so every member of an enum listed
+/// here is refused with the one order the service publishes for it, and an enum with no row
+/// keeps the order the model declares.
+const STATED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> = &[
+    (
+        // `ProvisionStateEnum`, the enum of `ListWorkspaceInstances$ProvisionStates` and
+        // `WorkspaceInstance$ProvisionState`.
+        crate::ops::types::PROVISION_STATE_ENUM_VALUES,
+        &[
+            "DEALLOCATED",
+            "ALLOCATED",
+            "ERROR_ALLOCATING",
+            "ERROR_DEALLOCATING",
+            "ALLOCATING",
+            "DEALLOCATING",
+        ],
+    ),
+    (
+        // `PlatformTypeEnum`, the enum of `InstanceConfigurationFilter$PlatformType` and
+        // `SupportedInstanceConfiguration$PlatformType`.
+        crate::ops::types::PLATFORM_TYPE_ENUM_VALUES,
+        &[
+            "Linux/UNIX",
+            "Windows",
+            "SUSE Linux",
+            "Ubuntu Pro Linux",
+            "Red Hat Enterprise Linux",
+            "Windows BYOL",
+            "Red Hat BYOL Linux",
+        ],
+    ),
+];
 
-/// `allowed` in the order the service publishes that value set
-/// ([`PUBLISHED_ENUM_VALUE_ORDERS`]), or in the order it came for a set no row carries.
+/// The shapes whose own members carry the element constraints a grouped clause nests.
 ///
-/// A row applies when it holds exactly the same values as the set the walk reported — the
-/// same enum, whichever member of whichever operation was refused — so no row can reorder a
-/// different enum's values or drop one the model admits.
-fn published_value_order(allowed: &[String]) -> Vec<&str> {
-    let published = PUBLISHED_ENUM_VALUE_ORDERS.iter().copied().find(|order| {
-        order.len() == allowed.len()
-            && order
-                .iter()
-                .all(|value| allowed.iter().any(|admitted| admitted == value))
-    });
-    match published {
-        Some(order) => order.to_vec(),
-        None => allowed.iter().map(String::as_str).collect(),
-    }
-}
+/// A violation path names the constrained member in the segment before its position, and a
+/// member schema carries its own traits rather than the members of the shape it targets —
+/// so what is listed here is every shape of this model DECLARING a collection of
+/// CONSTRAINED SCALARS: each operation input that declares one, and the structures an input
+/// nests that declare one of their own.
+///
+/// SOURCE, for adding a shape: an operation input (or a structure one nests) whose model
+/// declares a collection member whose ELEMENT shape carries constraints —
+/// `smithy_query(query="closure",operation="<the operation>")` reports the member's target
+/// list and that list's member constraints. The SET itself is never written here: it is
+/// read off these schemas, where codegen attached the element constraints as a trait of
+/// the collection member, so a model refresh moves the bounds and the expression with it.
+/// An operation this model grows such a member in needs its shape here, or its clause keeps
+/// the framework's own per-element one.
+const SHAPES_DECLARING_A_CONSTRAINED_COLLECTION: &[&Schema] = &[
+    // `TagKeys` (`TagKeyList`, elements `TagKey`: `@length 1..128` and a `@pattern`).
+    &crate::ops::types::UntagResourceInput::SCHEMA,
+    // `ProvisionStates` (elements the `ProvisionStateEnum` value set).
+    &crate::ops::types::ListWorkspaceInstancesInput::SCHEMA,
+    // `SecurityGroupIds` and `SecurityGroups` (elements `SecurityGroupId` /
+    // `SecurityGroupName`, a `@pattern` each), nested in the create's managed instance and
+    // again in one of its network interfaces.
+    &crate::ops::types::ManagedInstanceRequest::SCHEMA,
+    &crate::ops::types::InstanceNetworkInterfaceSpecification::SCHEMA,
+];
 
-/// The requirement a violation states, worded as a service words it. `None` for
-/// a class this service has no wording for.
-fn requirement(kind: &ViolationKind) -> Option<String> {
-    let text = match kind {
-        ViolationKind::MissingRequiredMember => "Member must not be null".to_string(),
-        ViolationKind::MinLength(min) => {
-            format!("Member must have length greater than or equal to {min}")
-        }
-        ViolationKind::MaxLength(max) => {
-            format!("Member must have length less than or equal to {max}")
-        }
-        ViolationKind::MinValue(min) => {
-            format!("Member must have value greater than or equal to {min}")
-        }
-        ViolationKind::MaxValue(max) => {
-            format!("Member must have value less than or equal to {max}")
-        }
-        ViolationKind::Pattern(pattern) => format!(
-            "Member must satisfy regular expression pattern: {}",
-            unanchored(pattern)
-        ),
-        ViolationKind::EnumValue(allowed) => format!(
-            "Member must satisfy enum value set: [{}]",
-            published_value_order(allowed).join(", ")
-        ),
-        ViolationKind::UniqueItems => "Member must have unique values".to_string(),
-        _ => return None,
-    };
-    Some(text)
+/// Whether the clause for `violation` states NO value at all.
+///
+/// Every clause but one: this service names the member and the constraint and nothing of
+/// what the caller sent. An absent member keeps the `null` the framework states it with,
+/// because that is the shape of the request rather than a value the caller sent.
+fn withholds_value(violation: &Violation) -> bool {
+    !matches!(violation.kind, ViolationKind::MissingRequiredMember)
 }
 
 /// A `@pattern` expression without the anchors the model spells it with.
 ///
-/// A `$` preceded by an odd number of backslashes is an ESCAPED dollar sign —
-/// a literal character of the expression, not the end anchor — so it stays.
+/// A `$` preceded by an odd number of backslashes is an ESCAPED dollar sign — a literal
+/// character of the expression, not the end anchor — so it stays. Each end is decided on
+/// its own, which is why the tree's pair-positional reading
+/// (`::service_common::validation::unanchored`) is not the one here: this service's
+/// advertised expressions include one the model anchors at the start only (`ARN`,
+/// `^arn:.*`), and the character class it advertises for it carries no anchor either.
 fn unanchored(pattern: &str) -> &str {
     let body = pattern.strip_prefix('^').unwrap_or(pattern);
     match body.strip_suffix('$') {
@@ -153,95 +159,79 @@ fn unanchored(pattern: &str) -> &str {
     }
 }
 
-/// The path of the collection a violation's path points INTO, when the violation
-/// is on one of that collection's elements.
-///
-/// An element path ends with the collection step preceded by the element's
-/// 1-based position (`provisionStates.1.member` -> `provisionStates`). The
-/// position is what identifies the step, so a member that happens to be NAMED
-/// `member` (`filters.1.member.member`) is not mistaken for one.
-fn enclosing_collection(path: &str) -> Option<&str> {
-    let (head, position) = path.strip_suffix(COLLECTION_STEP)?.rsplit_once('.')?;
-    if position.is_empty() || !position.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some(head)
-}
-
-/// One violation as a clause of the envelope, or `None` for a class this service
-/// has no wording for.
-fn clause(violation: &Violation) -> Option<String> {
-    let mut requirement = requirement(&violation.kind)?;
-    // Walk out of every collection step the path ends with, nesting the
-    // requirement once per step: a list of lists nests twice, for the same
-    // reason it nests once.
-    let mut path = violation.path.as_str();
-    while let Some(collection) = enclosing_collection(path) {
-        requirement = format!("Member must satisfy constraint: [{requirement}]");
-        path = collection;
-    }
-    // The value is never rendered. An absent member is reported as the `null` it
-    // was, which is the shape of the request rather than a value the caller sent.
-    let subject = match &violation.kind {
-        ViolationKind::MissingRequiredMember => "Value null",
-        _ => "Value",
+/// One requirement of a nested element set, as this service states it: the framework's own
+/// sentence for the constraint ([`requirement`]), with the two halves this service spells
+/// differently applied — a `@pattern` quoted without the anchors, and an enumerated set in
+/// the order the service publishes for that enum.
+fn stated_requirement(kind: ViolationKind) -> String {
+    let stated = match kind {
+        // The CHECK ran the model's pattern as written; only the rendering quotes the
+        // expression this service advertises.
+        ViolationKind::Pattern(pattern) => ViolationKind::Pattern(unanchored(&pattern).to_string()),
+        ViolationKind::EnumValue(declared) => ViolationKind::EnumValue(
+            match stated_enum_value_set(&declared, STATED_ENUM_VALUE_SETS) {
+                Some(stated) => stated.iter().map(|value| (*value).to_string()).collect(),
+                None => declared,
+            },
+        ),
+        other => other,
     };
-    Some(format!(
-        "{subject} at '{path}' failed to satisfy constraint: {requirement}"
-    ))
+    requirement(stated)
 }
 
-/// The `ValidationException` message for a refused request: the AWS envelope
-/// (`N validation error(s) detected: `) over one clause per violation, in the
-/// order the walk found them.
+/// The requirement a clause stated at a COLLECTION member nests — the element shape's WHOLE
+/// declared constraint set, as this service states each of those requirements — and `None`
+/// for a member this model declares no element constraints for.
 ///
-/// Two elements of one collection failing the same constraint state the SAME
-/// clause once their paths collapse onto the collection member, so an identical
-/// clause is reported once: the member is named once however many of its
-/// elements were refused. `None` declines the whole refusal — see [`clause`].
-pub(crate) fn envelope(violations: &[Violation]) -> Option<String> {
-    let mut clauses: Vec<String> = Vec::with_capacity(violations.len());
-    for violation in violations {
-        let clause = clause(violation)?;
-        if !clauses.contains(&clause) {
-            clauses.push(clause);
-        }
-    }
-    match clauses.len() {
-        0 => None,
-        1 => Some(format!("1 validation error detected: {}", clauses[0])),
-        n => Some(format!(
-            "{n} validation errors detected: {}",
-            clauses.join("; ")
-        )),
-    }
+/// The set is read off this model's own schemas
+/// ([`SHAPES_DECLARING_A_CONSTRAINED_COLLECTION`]) and not off the violations: a refusal
+/// carries only the constraints the value BROKE, while the clause states what an element has
+/// to satisfy, so a set read off the violations would be missing the ones the value met.
+/// `collection` is the member path the clause is stated at, and the constrained member is
+/// its last segment — the shape that NESTS a collection declares it under its own member
+/// name, which is how a collection inside a structure is looked up.
+fn element_set(collection: &str) -> Option<String> {
+    let member = collection.split('.').next_back()?;
+    let declared = element_constraint_set(SHAPES_DECLARING_A_CONSTRAINED_COLLECTION, member)?;
+    let requirements: Vec<String> = declared.into_iter().map(stated_requirement).collect();
+    Some(element_set_requirement(&requirements))
 }
 
 /// How this service states `refusal`, or `None` to keep the framework's wording.
 ///
-/// Only an input-constraint refusal is reworded. An authentication refusal is a
-/// different failure with a different code and status, and nothing about it is
-/// this service's to word.
+/// Only an input-constraint refusal is reworded. An authentication refusal is a different
+/// failure with a different code and status, and nothing about it is this service's to word.
+///
+/// The violations are handed through the service's enum order first, so a reported member's
+/// own clause lists that set as the service publishes it; everything after that is the shared
+/// grouped rendering over the three choices this service makes — no value in any clause, no
+/// collection quoted, and the nested element set read off this model's schemas.
 pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
-    match refusal {
-        Refusal::Invalid(violations) => Some(Refused {
-            code: VALIDATION_EXCEPTION.to_string(),
-            message: envelope(violations)?,
-        }),
-        _ => None,
-    }
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    let stated: Vec<Violation> = violations
+        .iter()
+        .map(|violation| in_stated_enum_order(violation, STATED_ENUM_VALUE_SETS))
+        .collect();
+    aws_validation_refusal_over_elements_stating_quoting_withholding_violations(
+        &Refusal::Invalid(stated),
+        SHAPES_DECLARING_A_CONSTRAINED_COLLECTION,
+        |pattern: &str| unanchored(pattern).to_string(),
+        |_| None,
+        withholds_value,
+        element_set,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The two path forms this service's own model reaches are covered
-    /// end-to-end by `tests/all/validation_messages.rs`. These pin the branches
-    /// no input shape of THIS model can produce, so the rule stays stated for a
-    /// model that grows one: a `$` that is part of the expression, a step whose
-    /// position is not an index (a map entry is spelled `<key>.member` by
-    /// `constraints::path::entry`), and a member that is itself named `member`.
+    /// The two path forms this service's own model reaches are covered end-to-end by
+    /// `tests/all/validation_messages.rs`. This pins the branches no input shape of THIS
+    /// model can produce, so the rule stays stated for a model that grows one: a `$` that
+    /// is part of the expression, and an expression anchored at one end only.
     #[test]
     fn an_escaped_dollar_is_part_of_the_expression() {
         for (pattern, expected) in [
@@ -252,6 +242,9 @@ mod tests {
             (r"^[a-z]\\$", r"[a-z]\\"),
             (r"^\$", r"\$"),
             (r"^", ""),
+            // The one form this model declares with a single anchor
+            // (`smithy_query(query="shape",shape="ARN")`).
+            (r"^arn:.*", "arn:.*"),
         ] {
             let actual = unanchored(pattern);
             assert_eq!(
@@ -261,24 +254,84 @@ mod tests {
         }
     }
 
+    /// A published order states the values the MODEL declares, in another order: it may
+    /// neither drop one the model admits nor invent one it does not.
     #[test]
-    fn only_an_indexed_step_is_a_collection_element() {
-        for (path, expected) in [
-            ("provisionStates.1.member", Some("provisionStates")),
-            ("filters.12.member", Some("filters")),
-            // A list of lists: one step out at a time.
-            ("outer.2.member.3.member", Some("outer.2.member")),
-            // Not an element: a map entry, a member named `member`, a plain
-            // member, and a member inside a structure element.
-            ("tags.someKey.member", None),
-            ("filters.1.member.member", None),
-            ("maxResults", None),
-            ("tags.1.member.key", None),
-        ] {
-            let actual = enclosing_collection(path);
+    fn a_stated_enum_order_lists_exactly_the_values_the_model_declares() {
+        for (declared, stated) in STATED_ENUM_VALUE_SETS {
+            let mut sorted_declared: Vec<&str> = declared.to_vec();
+            sorted_declared.sort_unstable();
+            let mut sorted_stated: Vec<&str> = stated.to_vec();
+            sorted_stated.sort_unstable();
             assert_eq!(
-                actual, expected,
-                "case {path:?}: expected {expected:?}, got {actual:?}"
+                sorted_stated, sorted_declared,
+                "case {declared:?}: expected the stated order to list the declared value \
+                 set, got {stated:?}"
+            );
+        }
+    }
+
+    /// The nested set comes off the model's own schemas, in the order the service states
+    /// them, for every collection of constrained scalars this model declares — including
+    /// the two nested inside a structure, which are looked up by their own member name.
+    #[test]
+    fn an_element_set_is_read_off_the_model_for_every_constrained_collection() {
+        for (case, collection, expected) in [
+            (
+                "a tag key, whose element shape declares a length and a pattern",
+                "tagKeys",
+                element_set_requirement(&[
+                    requirement(ViolationKind::MaxLength(128)),
+                    requirement(ViolationKind::MinLength(1)),
+                    requirement(ViolationKind::Pattern(
+                        r"([\p{L}\p{Z}\p{N}_.:/=+\-@]+)".to_string(),
+                    )),
+                ]),
+            ),
+            (
+                "a provision state, whose element shape declares the enum value set",
+                "provisionStates",
+                element_set_requirement(&[requirement(ViolationKind::EnumValue(
+                    STATED_ENUM_VALUE_SETS[0]
+                        .1
+                        .iter()
+                        .map(|value| (*value).to_string())
+                        .collect(),
+                ))]),
+            ),
+            (
+                "a security group id, nested in the managed instance",
+                "managedInstance.securityGroupIds",
+                element_set_requirement(&[requirement(ViolationKind::Pattern(
+                    "sg-[0-9a-zA-Z]{1,63}".to_string(),
+                ))]),
+            ),
+            (
+                "a security group id, nested in a network interface of the same create",
+                "managedInstance.networkInterfaces.1.member.groups",
+                element_set_requirement(&[requirement(ViolationKind::Pattern(
+                    "sg-[0-9a-zA-Z]{1,63}".to_string(),
+                ))]),
+            ),
+        ] {
+            let actual = element_set(collection);
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+        // A member this model declares no element constraints for keeps the framework's
+        // own per-element clause: a list of structures (whose members carry their own
+        // paths), and a member that is not a collection at all.
+        for (case, collection) in [
+            ("a list of structures", "tags"),
+            ("a scalar member", "workspaceInstanceId"),
+        ] {
+            let actual = element_set(collection);
+            assert_eq!(
+                actual, None,
+                "case {case:?}: expected no element set, got {actual:?}"
             );
         }
     }

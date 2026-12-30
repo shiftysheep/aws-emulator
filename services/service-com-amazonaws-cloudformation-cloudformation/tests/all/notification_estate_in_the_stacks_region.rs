@@ -65,17 +65,17 @@ const FILTER_RULE_VALUE: &str = ".csv";
 /// `FilterRuleName`'s own — are lowercase, so the expectation is DERIVED from that mapping
 /// (`service_com_amazonaws_s3_amazons3::state::canonical_filter_rule_name`) rather than spelled
 /// as a literal of its own.
-fn reported_rule_name(declared: &str) -> String {
+pub(crate) fn reported_rule_name(declared: &str) -> String {
     service_com_amazonaws_s3_amazons3::state::canonical_filter_rule_name(declared)
         .map_or_else(|| declared.to_string(), str::to_string)
 }
 
 /// The service principal the grant admits, which is the one Amazon S3 invokes a notification
 /// destination as.
-const S3_PRINCIPAL: &str = "s3.amazonaws.com";
+pub(crate) const S3_PRINCIPAL: &str = "s3.amazonaws.com";
 
 /// The invoke action the grant names.
-const INVOKE_ACTION: &str = "lambda:InvokeFunction";
+pub(crate) const INVOKE_ACTION: &str = "lambda:InvokeFunction";
 
 /// The header Amazon S3 reports a bucket's own Region in (the modelled binding of
 /// `HeadBucketOutput$BucketRegion`).
@@ -123,7 +123,7 @@ const ROWS: &[Row] = &[
 
 /// The ARN AWS publishes for a function: `arn:aws:lambda:<region>:<account>:function:<name>`,
 /// which is what `AWS::Lambda::Function`'s `Arn` attribute returns.
-fn function_arn(region: &str, function: &str) -> String {
+pub(crate) fn function_arn(region: &str, function: &str) -> String {
     format!("arn:aws:lambda:{region}:{ACCOUNT_ID}:function:{function}")
 }
 
@@ -193,7 +193,7 @@ fn estate_template(bucket: &str, function: &str) -> String {
 
 /// One AWS Lambda read over its restJson1 wire, addressed to `region`'s own endpoint and signed
 /// for that same Region — the way a client that deployed there reads its function back.
-async fn lambda_in(
+pub(crate) async fn lambda_in(
     router: &MultiServiceRouter,
     region: &str,
     uri: &str,
@@ -222,16 +222,16 @@ async fn lambda_in(
 /// One Lambda configuration as Amazon S3 reported it: the destination it notifies, the events it
 /// is notified about, and the key filter rules it carries.
 #[derive(Debug, PartialEq, Eq)]
-struct Installed {
-    destination: String,
-    events: Vec<String>,
-    rules: Vec<(String, String)>,
+pub(crate) struct Installed {
+    pub(crate) destination: String,
+    pub(crate) events: Vec<String>,
+    pub(crate) rules: Vec<(String, String)>,
 }
 
 /// Every Lambda configuration the notification answer carries, in document order. The element
 /// names are the `xmlName`s the model gives those members — `CloudFunctionConfiguration` holding
 /// a `CloudFunction`.
-fn installed_lambda_configurations(xml: &str) -> Vec<Installed> {
+pub(crate) fn installed_lambda_configurations(xml: &str) -> Vec<Installed> {
     xml_blocks(xml, "CloudFunctionConfiguration")
         .iter()
         .map(|entry| Installed {
@@ -251,7 +251,7 @@ fn installed_lambda_configurations(xml: &str) -> Vec<Installed> {
 }
 
 /// The `(Sid-less) principal, action` pairs AWS Lambda holds in the function's resource policy.
-fn policy_statements(answered: &Value) -> Vec<(String, String)> {
+pub(crate) fn policy_statements(answered: &Value) -> Vec<(String, String)> {
     let document: Value = answered
         .get("Policy")
         .and_then(Value::as_str)

@@ -572,9 +572,8 @@ pub async fn describe_campaign(
 /// listing succeeded and reported that campaign.
 ///
 /// Here rather than in a suite of its own so a suite that needs the derived list asks for
-/// it: `campaign_config_configuring_nothing.rs` and `campaign_channel_subtype_config_update.rs`
-/// still carry their own copies of this read, and pointing each here is that suite's own
-/// change to make.
+/// it: `campaign_channel_subtype_config_update.rs` still carries its own copy of this
+/// read, and pointing it here is that suite's own change to make.
 pub async fn listed_channel_subtypes(
     router: &MultiServiceRouter,
     region: &str,

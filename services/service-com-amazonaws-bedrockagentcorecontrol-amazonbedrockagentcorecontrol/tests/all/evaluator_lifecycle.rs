@@ -354,7 +354,7 @@ async fn a_name_this_account_already_holds_is_a_conflict() {
     );
     assert_eq!(
         text(&refused, "message"),
-        "Evaluator with name 'uniqueJudge' already exists in this account",
+        "Evaluator with same name already exist",
         "case \"a repeated name\": got {refused}"
     );
 
@@ -368,7 +368,8 @@ async fn a_name_this_account_already_holds_is_a_conflict() {
 }
 
 /// A replayed `clientToken` answers with the evaluator that token first produced rather than
-/// minting a second one — whatever else the repeated request carries.
+/// minting a second one, while the same token carrying another configuration asks for an
+/// evaluator this service never minted under it and is refused.
 #[tokio::test]
 async fn a_repeated_client_token_answers_with_the_first_evaluator() {
     let router = router();
@@ -386,9 +387,7 @@ async fn a_repeated_client_token_answers_with_the_first_evaluator() {
         "case \"the first create\": expected HTTP 202, got {status} ({first})"
     );
 
-    let mut again = body.clone();
-    again["evaluatorConfig"] = llm_as_a_judge("Rate the answer twice given {context}.");
-    let (status, replayed) = create_evaluator(&router, &again).await;
+    let (status, replayed) = create_evaluator(&router, &body).await;
     assert_eq!(
         (status, text(&replayed, "evaluatorId")),
         (202, text(&first, "evaluatorId")),
@@ -396,7 +395,17 @@ async fn a_repeated_client_token_answers_with_the_first_evaluator() {
          {status} ({replayed})"
     );
 
-    // The replay persisted nothing of its own: the stored evaluator is still the first
+    let mut again = body.clone();
+    again["evaluatorConfig"] = llm_as_a_judge("Rate the answer twice given {context}.");
+    let (status, refused) = create_evaluator(&router, &again).await;
+    assert_eq!(
+        (status, error_code(&refused).as_str()),
+        (409, "ConflictException"),
+        "case \"the same token with another configuration\": expected HTTP 409 \
+         ConflictException, got {status} ({refused})"
+    );
+
+    // Neither repeat persisted anything of its own: the stored evaluator is still the first
     // create's.
     let (_, fetched) = get_evaluator(&router, &text(&first, "evaluatorId")).await;
     assert_eq!(

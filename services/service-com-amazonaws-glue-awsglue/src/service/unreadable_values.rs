@@ -200,7 +200,7 @@ const INPUT_SHAPE_SUFFIXES: [&str; 2] = ["Request", "Input"];
 /// names written here, so every operation this service serves is reachable by the name its
 /// routing key carries — the ones whose handlers are still scaffolded included — and the only
 /// thing stated per operation is its schema.
-fn input_schema(operation: &str) -> Option<&'static Schema> {
+pub(super) fn input_schema(operation: &str) -> Option<&'static Schema> {
     INPUT_SCHEMAS.iter().copied().find(|input| {
         let shape = input.shape_id().shape_name();
         INPUT_SHAPE_SUFFIXES

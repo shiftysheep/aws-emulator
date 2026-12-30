@@ -316,8 +316,6 @@ pub fn answer<Eng: Send + Sync + 'static>(
                 // endpoint this service announces as fronting it
                 // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::domain_addressed_as`]).
                 let by_host = addressed_domains(req)
-                    .into_iter()
-                    .flatten()
                     .find_map(|named| guard.domain_addressed_as(named))
                     .map(|stored| stored.user_pool_id.clone());
                 let resolved = by_host.or_else(|| {
@@ -366,37 +364,66 @@ fn shared_with_the_stated_origin(req: &RtRequest, mut answered: RtResponse) -> R
 
 /// The DOMAIN candidates the HOST a request addressed names, in the order they are resolved:
 /// the whole host, which is what a CUSTOM domain is — "for custom domains, this is the
-/// fully-qualified domain name, such as auth.example.com" — and its first label, which is
-/// what a PREFIX domain is: "for prefix domains, this is the prefix alone, such as myprefix.
-/// A prefix value of myprefix for a user pool in the us-east-1 Region results in a domain of
+/// fully-qualified domain name, such as auth.example.com" — and then every shorter run of its
+/// LEADING labels, down to the first one, which is what a PREFIX domain is: "for prefix
+/// domains, this is the prefix alone, such as myprefix. A prefix value of myprefix for a user
+/// pool in the us-east-1 Region results in a domain of
 /// myprefix.auth.us-east-1.amazoncognito.com" (`CreateUserPoolDomain.Domain` in this
 /// service's model). That host is where a pool's hosted authorization server carries the
 /// domain, so a request addressed on it is that pool's.
 ///
+/// The leading labels are read run by run because the zone BEHIND them is whoever's serves
+/// the domain: Amazon Cognito's own in the name a prefix domain yields, and the zone this
+/// emulator answers in for the address it publishes that server at
+/// ([`crate::state::hosted_ui_served_authority`]) — so one reading resolves a request
+/// addressed at the domain's name, at the address this emulator publishes for it, and at the
+/// prefix alone.
+///
 /// Empty for a request naming no host, and a host that names no labels of its own carries no
-/// prefix candidate — an address names no domain.
+/// prefix candidate beyond itself — an address names no domain. How many candidates one request
+/// can drive is bounded by what a DNS name may hold ([`MAX_ADDRESSED_LABELS`]), because each of
+/// them is one lookup over the stored domains.
 ///
 /// `pub(super)` because the BROWSER-facing pages of the same authorization server resolve the
 /// pool they answer for the same way ([`super::hosted_ui`]), so one reading of where a
 /// request carries a domain serves both planes.
-pub(super) fn addressed_domains(req: &RtRequest) -> [Option<&str>; 2] {
+pub(super) fn addressed_domains(req: &RtRequest) -> impl Iterator<Item = &str> {
     domains_of_host(req.headers().get("host"))
 }
 
+/// The most labels a host this reading looks a domain up by may hold: a DNS name is at most 255
+/// octets and every label but the root carries at least two of them (RFC 1035), so a value
+/// naming more labels than this is no DNS name and names no domain of this emulator — and the
+/// work ONE request can drive here is bounded by it, since each candidate is one lookup over
+/// the stored domains ([`addressed_domains`]).
+const MAX_ADDRESSED_LABELS: usize = 127;
+
 /// The same reading over the `Host` ALONE, for the claiming seam, which is handed the request's
 /// parts rather than the request dispatch builds ([`super::hosted_ui::claims`]).
-pub(super) fn domains_of_host(host: Option<&str>) -> [Option<&str>; 2] {
-    let Some(host) = host
+pub(super) fn domains_of_host(host: Option<&str>) -> impl Iterator<Item = &str> {
+    let addressed = host
         .map(::service_common::data_plane_addressing::host_only)
-        .filter(|host| !host.is_empty())
-    else {
-        return [None, None];
-    };
-    let prefix = host
-        .split_once('.')
-        .and_then(|(label, rest)| (!label.is_empty() && !rest.is_empty()).then_some(label));
-    [Some(host), prefix]
+        .filter(|host| {
+            // A value longer than a DNS name may be, or carrying more labels than one may
+            // hold, names no domain at all: the candidates are bounded before the first
+            // lookup rather than after it.
+            !host.is_empty()
+                && host.len() <= MAX_ADDRESSED_HOST_LENGTH
+                && host.split('.').count() <= MAX_ADDRESSED_LABELS
+        });
+    ::std::iter::successors(addressed, |named| {
+        named
+            .rsplit_once('.')
+            .map(|(leading, _zone)| leading)
+            .filter(|leading| !leading.is_empty())
+    })
+    .take(MAX_ADDRESSED_LABELS)
 }
+
+/// The most octets such a host may hold, from the same sentence: 255 octets is the whole of a
+/// DNS name (RFC 1035), which is the bound every reading of a host in this workspace holds a
+/// value to (`::service_common::data_plane_addressing::is_host_shaped`).
+const MAX_ADDRESSED_HOST_LENGTH: usize = 255;
 
 /// The pool whose authorization server answers a request made at the ENDPOINT's own path,
 /// which names no domain: the pool of the app client the request authenticates as or names,

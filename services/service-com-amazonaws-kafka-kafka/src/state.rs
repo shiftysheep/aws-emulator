@@ -1171,10 +1171,11 @@ pub const DEFAULT_NETWORK_TYPE: &str = "IPV4";
 /// It is the sentence every refusal of this condition states, on every resource
 /// family of this service — a cluster, a topic, a channel, a VPC connection, a
 /// cluster policy, a replicator: the resource is missing, and the sentence says so
-/// and nothing else. It is the WHOLE message on every one of them
-/// ([`resource_not_found`], the replicator surface included), so a client that
-/// matches this service's not-found by text matches it whichever reference
-/// missed.
+/// and nothing else. On the families the CLUSTER plane serves it is the WHOLE
+/// message ([`resource_not_found`]); the REPLICATION plane states the same sentence
+/// behind its own `Invalid parameter <member>: ` framing
+/// ([`replicator_not_found`]), so a client that matches this service's not-found by
+/// text finds the sentence whichever reference missed.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The message Amazon MSK answers an update whose `CurrentVersion` is not the
@@ -1305,14 +1306,14 @@ pub fn assessed_cluster_not_found() -> crate::ops::types::NotFoundException {
 /// the WIRE carries it ([`REPLICATOR_ARN_MEMBER`] and its siblings), and no part
 /// of the request's own value reaches the text.
 ///
-/// It frames the refusals that surface makes about the VALUE of one of its own
-/// parameters — the stale version a replicator call quotes
-/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]) and the state a replicator is in
-/// ([`replicator_not_in_accepted_state`]). An ABSENCE is not one of them: a
-/// reference this endpoint resolves nothing for is reported in the service's one
-/// fixed sentence alone, on every resource family alike
-/// ([`resource_not_found`]), with the member that carried it named in
-/// `InvalidParameter`.
+/// It frames the refusals that surface makes about one of its own parameters — the
+/// stale version a replicator call quotes
+/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]), the state a replicator is in
+/// ([`replicator_not_in_accepted_state`]) and a reference it resolves nothing for
+/// ([`replicator_not_found`]): the replication plane names the member at fault in
+/// the MESSAGE as well as in `InvalidParameter`, where the families the cluster
+/// plane serves state the service's absence sentence alone
+/// ([`resource_not_found`]).
 pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
     format!("Invalid parameter {member}: {sentence}")
 }
@@ -1320,20 +1321,27 @@ pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
 /// The refusal the REPLICATOR-keyed operations answer for a well-formed reference
 /// this endpoint resolves no replicator for.
 ///
-/// That refusal IS [`resource_not_found`] of this surface's own member — HTTP 404
-/// `NotFoundException` naming [`REPLICATOR_ARN_MEMBER`] in `InvalidParameter`,
-/// "The parameter that caused the error", and the service's one fixed absence
-/// sentence ([`RESOURCE_NOT_FOUND_MESSAGE`]) as the WHOLE message: an absence is
-/// stated in that sentence and nothing else on every resource family of this
-/// service, so the member at fault is read out of `InvalidParameter` rather than
-/// out of the text. Both fields are read off this service's own vocabulary, so no
-/// part of the request's value reaches the text.
+/// That refusal is the `NotFoundException` of this surface's own member — HTTP 404
+/// naming [`REPLICATOR_ARN_MEMBER`] in `InvalidParameter`, "The parameter that
+/// caused the error", and the service's absence sentence
+/// ([`RESOURCE_NOT_FOUND_MESSAGE`]) stated behind this surface's own
+/// `Invalid parameter <member>: ` framing ([`parameter_fault_sentence`]): the
+/// replication plane names the parameter at fault in the message as well as in the
+/// attribution, where the families the cluster plane serves state the sentence
+/// alone ([`resource_not_found`]). Both parts are read off this service's own
+/// vocabulary, so no part of the request's value reaches the text.
 ///
 /// ONE answer for one condition across the replicator-keyed paths — the readers of
 /// a replicator and the delete — so a client matching this surface's not-found by
 /// message text matches it whichever of them refused.
 pub fn replicator_not_found() -> crate::ops::types::NotFoundException {
-    resource_not_found(REPLICATOR_ARN_MEMBER)
+    crate::ops::types::NotFoundException {
+        invalid_parameter: Some(REPLICATOR_ARN_MEMBER.to_string()),
+        message: Some(parameter_fault_sentence(
+            REPLICATOR_ARN_MEMBER,
+            RESOURCE_NOT_FOUND_MESSAGE,
+        )),
+    }
 }
 
 /// The message Amazon MSK answers a request whose value for `member` is not one
@@ -4795,9 +4803,10 @@ mod absence_refusal_wording {
     /// from, so this table cannot agree with a constant that is wrong (the
     /// apostrophe is U+2019, the TYPOGRAPHIC one, as the service writes it).
     ///
-    /// EVERY family states it as the WHOLE message, the replicator surface
-    /// included: the member that carried the reference is read out of
-    /// `InvalidParameter`, so it is never spliced into the text.
+    /// EVERY family the CLUSTER plane serves states it as the WHOLE message: the
+    /// member that carried the reference is read out of `InvalidParameter`, so it
+    /// is never spliced into the text. The REPLICATION plane states the same
+    /// sentence behind its own `Invalid parameter <member>: ` framing.
     const ABSENT_SENTENCE: &str = "The requested resource doesn\u{2019}t exist.";
 
     /// EVERY input member of this service's vocabulary a refusal of an absence
@@ -4852,33 +4861,37 @@ mod absence_refusal_wording {
         }
     }
 
-    /// The replicator surface's own entry point answers exactly what that one
-    /// constructor answers for its member, so the two cannot drift apart.
+    /// RULE: the REPLICATION plane states the same absence sentence behind its own
+    /// `Invalid parameter <member>: ` framing, where the families the CLUSTER plane
+    /// serves state the sentence alone — one surface, one framing, so the two
+    /// entry points cannot drift apart.
     #[test]
-    fn the_replicator_entry_point_answers_the_one_constructor() {
+    fn the_replicator_entry_point_frames_the_member_at_fault() {
         let surface = replicator_not_found();
-        let shared = resource_not_found(REPLICATOR_ARN_MEMBER);
-        assert_eq!(
-            (surface.message.as_deref(), surface.invalid_parameter.as_deref()),
-            (shared.message.as_deref(), shared.invalid_parameter.as_deref()),
-            "case \"a reference resolving to no replicator\": expected one refusal from \
-             both entry points, got {:?} and {:?}",
-            surface.message,
-            shared.message
-        );
+        let framed = format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}");
         assert_eq!(
             surface.message.as_deref(),
-            Some(ABSENT_SENTENCE),
-            "case \"a reference resolving to no replicator\": expected the service's one \
-             absence sentence as the whole message, got {:?}",
+            Some(framed.as_str()),
+            "case \"a reference resolving to no replicator\": expected the absence sentence \
+             behind the replication plane's own framing, got {:?}",
             surface.message
         );
         assert_eq!(
             surface.invalid_parameter.as_deref(),
             Some(REPLICATOR_ARN_MEMBER),
             "case \"a reference resolving to no replicator\": expected the member at fault \
-             in the attribution alone, got {:?}",
+             in the attribution too, got {:?}",
             surface.invalid_parameter
+        );
+        // The CLUSTER plane's families keep the bare sentence, so the framing is the
+        // replication plane's and not the service's.
+        let cluster = resource_not_found(CLUSTER_ARN_MEMBER);
+        assert_eq!(
+            cluster.message.as_deref(),
+            Some(ABSENT_SENTENCE),
+            "case \"a reference resolving to no cluster\": expected the bare absence \
+             sentence, got {:?}",
+            cluster.message
         );
     }
 }

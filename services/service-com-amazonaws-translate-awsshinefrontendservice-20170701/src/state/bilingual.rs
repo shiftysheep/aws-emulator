@@ -10,13 +10,22 @@
 //! The rendering of a text is therefore computed from the text itself, word by
 //! word, and from nothing else.
 //!
-//! Nothing here synthesises a word. A word the lexicon of the pair has no entry
-//! for — a name, a term of art, a figure — is carried through as it was written,
-//! which is what a translator does with a word it has no rendering for; and a
-//! PAIR this service holds no lexicon for has no rendering for any word of any
-//! text, which is not a translation at all, so the operation answers the
-//! modelled `UnsupportedLanguagePairException` for it rather than a success
-//! carrying the text it was given ([`Dictionary::is_absent`]).
+//! Nothing here synthesises a word: every word an answer carries is a word one
+//! of the tables states. A PAIR this service holds no lexicon for has no
+//! rendering for any word of any text, which is not a translation at all, so the
+//! operation answers the modelled `UnsupportedLanguagePairException` for it
+//! rather than a success carrying the text it was given
+//! ([`Dictionary::is_absent`]).
+//!
+//! A word of a pair this service DOES translate is answered in the target
+//! language even where the table lists no headword spelled like it, because
+//! English builds most of its words out of its headwords rather than listing
+//! them: a word written with one of the language's derivational affixes is read
+//! back to the headword it is built on ([`super::derivation`]) and answered by
+//! that headword's word, so no word the lexicons can account for is written back
+//! in the language it arrived in. What remains unaccounted for — a name, a code,
+//! a figure, which is no word of the language's vocabulary and which the service
+//! does not translate either — stands exactly as it was written.
 //!
 //! Every lexicon is indexed by its ENGLISH headword, so one table serves both
 //! directions of a pair — English into the language and the language into
@@ -42,6 +51,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use ::rust_stemmers::{Algorithm, Stemmer};
+
+use super::derivation::{self, Sense};
 
 /// The language every lexicon is indexed by, and the one a pair with English on
 /// neither side is translated through.
@@ -155,11 +166,15 @@ impl Lexicon {
 
     /// This language's word for an English one: the entry for that word, or the
     /// entry of the word it is a form of.
-    fn write(&self, english: &str, english_stem: &str) -> Option<&'static str> {
-        self.from_english
-            .get(english)
-            .or_else(|| self.from_english_stem.get(english_stem))
-            .copied()
+    ///
+    /// The stem is asked for only when the spelling itself has no entry, since a
+    /// lookup that hits costs nothing to stem and a translation asks this of
+    /// every word of its text.
+    fn write(&self, english: &str, english_stem: impl FnOnce() -> String) -> Option<&'static str> {
+        match self.from_english.get(english) {
+            Some(word) => Some(word),
+            None => self.from_english_stem.get(&english_stem()).copied(),
+        }
     }
 
     /// The English headword one of this language's words stands for, by the
@@ -321,11 +336,6 @@ impl Dictionary {
             return None;
         }
         let looked_up = word.to_lowercase();
-        let stem = |stemmer: &Option<Stemmer>, word: &str| {
-            stemmer
-                .as_ref()
-                .map_or_else(|| word.to_string(), |stemmer| stemmer.stem(word).into_owned())
-        };
         let english = match self.direction {
             Direction::Writing(_) | Direction::Absent => looked_up.clone(),
             Direction::Reading(source) | Direction::Pivoting(source, _) => source
@@ -343,13 +353,59 @@ impl Dictionary {
         }
         let rendered = match self.direction {
             Direction::Writing(target) | Direction::Pivoting(_, target) => {
-                target.write(&english, &stem(&self.english_stemmer, &english))?
+                self.write_english(target, &english)?
             }
             Direction::Reading(_) => return Some(as_written(word, &english)),
             Direction::Absent => return None,
         };
-        Some(as_written(word, rendered))
+        Some(as_written(word, &rendered))
     }
+
+    /// The target language's word for an English one: the entry the lexicon
+    /// holds for that word, and otherwise the entry of the headword English
+    /// DERIVED the word from.
+    ///
+    /// English writes most of its words by affixing one of its headwords rather
+    /// than by listing them, so a table indexed by headword answers for a
+    /// derived word too: the readings of [`super::derivation`] are attempted in
+    /// turn and the first the table holds an entry for is the word's entry. The
+    /// word written is therefore always a word the table states — the headword's
+    /// own, or, for an affix that negates the headword, the target language's
+    /// words for that negation and for the headword. A word whose readings reach
+    /// no entry at all has no rendering, which is what leaves a name, a code or a
+    /// figure standing as it was written.
+    fn write_english(&self, target: &Lexicon, english: &str) -> Option<String> {
+        if let Some(word) = target.write(english, || self.english_stem(english)) {
+            return Some(word.to_string());
+        }
+        derivation::analyses(english)
+            .into_iter()
+            .find_map(|reading| {
+                let written = target.write(&reading.base, || self.english_stem(&reading.base))?;
+                match reading.sense {
+                    Sense::Headword => Some(written.to_string()),
+                    Sense::QualifiedBy(headword) => target
+                        .write(headword, || self.english_stem(headword))
+                        .map(|qualifier| format!("{qualifier} {written}")),
+                }
+            })
+    }
+
+    /// The English stem of a word, which is how a word reaches the entry of the
+    /// word it is a form of.
+    fn english_stem(&self, word: &str) -> String {
+        stem(&self.english_stemmer, word)
+    }
+}
+
+/// The stem of a word under the stemmer of the language it is written in.
+///
+/// A language the crate implements no stemmer for is matched by spelling alone,
+/// so a word of one stands for its own stem.
+fn stem(stemmer: &Option<Stemmer>, word: &str) -> String {
+    stemmer
+        .as_ref()
+        .map_or_else(|| word.to_string(), |stemmer| stemmer.stem(word).into_owned())
 }
 
 /// `rendered`, in the case `word` was written in.
@@ -494,6 +550,52 @@ mod tests {
                 rendered.as_deref(),
                 Some(*expected),
                 "case {case:?}: expected {expected:?}, got {rendered:?}"
+            );
+        }
+    }
+
+    /// RULE: a word English DERIVES from one of the lexicons' headwords is
+    /// rendered in the target language — by the headword's own word, and, for an
+    /// affix that negates the headword, by the target language's words for that
+    /// negation and for the headword — so a word no table lists is still
+    /// answered in the target language rather than in the one it arrived in.
+    ///
+    /// The rows span what the rule generalises over: each kind of affix English
+    /// derives with, each spelling change a suffix makes to its base, the target
+    /// languages of both tables, and the case the text wrote the word in. None of
+    /// these words is a row of any table: each is reached through the headword it
+    /// is built on.
+    #[test]
+    fn a_derived_english_word_is_rendered_through_its_headword() {
+        let rows: &[(&str, &str, &str, &str)] = &[
+            ("a material adjective", "de", "wooden", "Holz"),
+            ("the same word into Spanish", "es", "wooden", "madera"),
+            ("the same word into French", "fr", "wooden", "bois"),
+            ("the same word into Hindi", "hi", "wooden", "लकड़ी"),
+            ("the same word into Japanese", "ja", "wooden", "木材"),
+            ("the same word capitalised", "es", "Wooden", "Madera"),
+            ("a superlative", "de", "oldest", "alt"),
+            ("an adverb", "de", "slowly", "langsam"),
+            ("a state noun", "de", "childhood", "Kind"),
+            ("a relation noun", "de", "friendship", "Freund"),
+            ("a domain noun", "de", "kingdom", "König"),
+            ("a resemblance adjective", "it", "childlike", "bambino"),
+            ("a capability adjective", "pt", "drinkable", "beber"),
+            ("a suffix that doubled the consonant", "de", "sunny", "Sonne"),
+            ("a suffix that dropped the silent e", "de", "stony", "Stein"),
+            ("a privative suffix", "de", "waterless", "ohne Wasser"),
+            ("the same suffix into Spanish", "es", "waterless", "sin agua"),
+            ("a negating prefix", "de", "unhappy", "nicht glücklich"),
+            ("the same prefix into French", "fr", "unclean", "ne pas propre"),
+        ];
+
+        for (case, target, word, expected) in rows {
+            let dictionary = Dictionary::for_pair(PIVOT_LANGUAGE, target, false);
+            let rendered = dictionary.word(word);
+            assert_eq!(
+                rendered.as_deref(),
+                Some(*expected),
+                "case {case:?}: expected {expected:?} for {word:?}, got {rendered:?}"
             );
         }
     }

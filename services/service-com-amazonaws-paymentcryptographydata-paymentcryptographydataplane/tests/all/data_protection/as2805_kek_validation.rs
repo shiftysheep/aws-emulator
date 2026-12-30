@@ -360,11 +360,11 @@ async fn a_kek_validation_states_every_request_it_cannot_serve() {
         encrypt_decrypt(),
     )
     .await;
-    let hmac_kek = create_key(
+    let hmac_key = create_key(
         &router,
         "HMAC_SHA256",
-        USAGE_KEY_ENCRYPTION,
-        wrap_unwrap(),
+        USAGE_HMAC,
+        generate_verify(),
     )
     .await;
     let aes_kek = create_key(&router, "AES_128", USAGE_KEY_ENCRYPTION, wrap_unwrap()).await;
@@ -399,11 +399,18 @@ async fn a_kek_validation_states_every_request_it_cannot_serve() {
             String::new(),
         ),
         (
-            "a KEK whose algorithm keys no block cipher",
-            kek_validation_request_body(&hmac_kek.arn, "TDES_2KEY", None, "VARIANT_MASK_82"),
+            // An HMAC key cannot be a key encryption key at all — a key's usage names the
+            // function it performs and only a block cipher keys key encryption — so what
+            // a request naming one earns is the usage refusal, raised before any cipher
+            // is formed from it.
+            "a key whose algorithm keys no block cipher",
+            kek_validation_request_body(&hmac_key.arn, "TDES_2KEY", None, "VARIANT_MASK_82"),
             400,
             "ValidationException",
-            "KeyAlgorithm HMAC_SHA256 is not valid for AS2805 KEK validation.".to_string(),
+            format!(
+                "KeyUsage of the input key {} is invalid for the operation.",
+                hmac_key.arn
+            ),
         ),
         (
             "a random key shorter than the KEK's own cipher block",

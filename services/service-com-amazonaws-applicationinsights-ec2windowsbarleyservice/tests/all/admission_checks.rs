@@ -19,10 +19,11 @@
 //! `Message` — because a client branches on all three, and every row names itself in
 //! the failure message.
 //!
-//! No Resource Groups service is mounted here, which is the other half of
+//! The four tables above mount no Resource Groups service, which is one half of
 //! `CreateApplication`'s group resolution: with nobody to ask, a create is admitted
-//! rather than refused on an assumption. The refusal half is
-//! `core/router/tests/all/applicationinsights_resource_group_admission.rs`.
+//! rather than refused on an assumption. The other half — with Resource Groups mounted
+//! beside this service on one engine, where a group the account does not hold is refused
+//! — is the fifth rule, at the end of this file.
 
 use std::sync::Arc;
 
@@ -59,41 +60,13 @@ fn router() -> MultiServiceRouter {
     router
 }
 
-/// Call one operation and return its HTTP status plus its parsed JSON body.
+/// Call one operation of this service and return its HTTP status plus its parsed JSON
+/// body, in the region the four tables above are signed for.
+///
+/// The request itself is built by the ONE builder this suite has ([`send`]), so a row of
+/// any table here reaches the router the same way a row of the group-gate rule does.
 async fn call(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("content-type", "application/x-amz-json-1.1")
-        .header(
-            "x-amz-target",
-            format!("EC2WindowsBarleyService.{operation}"),
-        )
-        .header(
-            "authorization",
-            "AWS4-HMAC-SHA256 \
-             Credential=AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/applicationinsights/aws4_request, \
-             SignedHeaders=host;x-amz-date, Signature=not-verified",
-        )
-        .body(bytes::Bytes::from(
-            serde_json::to_vec(&body).expect("the request body serializes"),
-        ))
-        .expect("a valid request");
-
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload = response.into_body();
-    let parsed = if payload.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&payload).unwrap_or_else(|e| {
-            panic!(
-                "{operation} answered a body that is not JSON ({e}): {}",
-                String::from_utf8_lossy(&payload)
-            )
-        })
-    };
-    (status, parsed)
+    call_in(router, "us-east-1", operation, body).await
 }
 
 /// The `__type` an awsJson error body names, without its namespace.
@@ -696,4 +669,341 @@ async fn an_account_that_is_not_the_callers_is_refused() {
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// The OTHER half of `CreateApplication`'s group resolution: with Resource Groups mounted,
+// the group a create names is resolved against the service that OWNS resource groups.
+//
+// It needs that one service beside this one on a shared engine, which this crate's own test
+// target links, so it lives here rather than in `core/router/tests/all/`: that target links
+// every service crate of the workspace and its compiled code has to stay inside the link
+// budget the merge gate measures.
+// ---------------------------------------------------------------------------------------
+
+/// The region every request of the group-gate rule is signed for, unless a row says
+/// otherwise.
+const GATE_REGION: &str = "eu-west-2";
+
+/// Another region, for the row whose group is created through a different endpoint: a
+/// resource group is regional, so a group of another region answers no lookup here.
+const GATE_OTHER_REGION: &str = "ap-south-1";
+
+/// This service beside Resource Groups over ONE engine, the way the assembled emulator
+/// mounts them: this service reaches Resource Groups through the in-process callback, so a
+/// single-service router has nobody to ask and the group a row names has to be creatable.
+fn router_with_resource_groups() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(
+        service_com_amazonaws_applicationinsights_ec2windowsbarleyservice::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_resourcegroups_ardi::EmulatedService::new(engine),
+    );
+    router
+}
+
+/// Dispatch one request addressed to `signing_name` in `region`, the way a signed SDK call
+/// is: the credential scope is what names the service and the region the handler resolves a
+/// resource group in.
+async fn send(
+    router: &MultiServiceRouter,
+    signing_name: &str,
+    region: &str,
+    path: &str,
+    target: Option<&str>,
+    body: Value,
+) -> (u16, Value) {
+    let host = format!("{signing_name}.{region}.amazonaws.com");
+    let content_type = if target.is_some() {
+        "application/x-amz-json-1.1"
+    } else {
+        "application/json"
+    };
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://{host}{path}"))
+        .header("host", host)
+        .header("content-type", content_type)
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{region}/{signing_name}/\
+                 aws4_request, SignedHeaders=host, Signature=not-verified"
+            ),
+        );
+    if let Some(target) = target {
+        request = request.header("x-amz-target", format!("EC2WindowsBarleyService.{target}"));
+    }
+    let request = request
+        .body(bytes::Bytes::from(
+            serde_json::to_vec(&body).expect("the request body serializes"),
+        ))
+        .expect("a valid request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let payload = response.into_body();
+    let parsed = if payload.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&payload).unwrap_or(Value::Null)
+    };
+    (status, parsed)
+}
+
+/// One operation of this service, in `region`.
+async fn call_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    operation: &str,
+    body: Value,
+) -> (u16, Value) {
+    send(
+        router,
+        "applicationinsights",
+        region,
+        "/",
+        Some(operation),
+        body,
+    )
+    .await
+}
+
+/// `POST /groups` — Resource Groups' own `CreateGroup` in `region`. A create DEFINES the
+/// group's membership, so a group that carries no service configuration carries a resource
+/// query.
+async fn create_group(router: &MultiServiceRouter, region: &str, name: &str) {
+    let (status, body) = send(
+        router,
+        "resource-groups",
+        region,
+        "/groups",
+        None,
+        json!({
+            "Name": name,
+            "ResourceQuery": {
+                "Type": "TAG_FILTERS_1_0",
+                "Query": "{\"ResourceTypeFilters\":[\"AWS::AllSupported\"],\"TagFilters\":[]}",
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: CreateGroup({name:?}) in {region} must succeed, got {body:?}"
+    );
+}
+
+/// What this service answers a create over a group the account does not hold.
+fn group_missing_message(name: &str) -> String {
+    format!("Resource Group with name {name} does not exist in {}", account_id())
+}
+
+/// Whether `DescribeApplication` reports an application for `name` — what decides whether
+/// the create persisted anything.
+async fn application_exists(router: &MultiServiceRouter, name: &str) -> bool {
+    let (status, _) = call_in(
+        router,
+        GATE_REGION,
+        "DescribeApplication",
+        json!({ "ResourceGroupName": name }),
+    )
+    .await;
+    status == 200
+}
+
+/// The longest `ResourceGroupName` the model admits (length 1..256).
+fn longest_group_name() -> String {
+    let name = format!("ai-gate-{}", "a".repeat(248));
+    assert_eq!(
+        name.chars().count(),
+        256,
+        "the longest-name row must be 256 characters"
+    );
+    name
+}
+
+/// RULE: a create whose input names a resource of ANOTHER service resolves that resource
+/// against the owning service before it persists anything, and answers its own modelled
+/// `ResourceNotFoundException` when the owner reports it absent, leaving no application
+/// behind — `CreateApplication` "Adds an application that is created from a resource
+/// group", and a resource group is Resource Groups' resource, so its existence is Resource
+/// Groups' to answer.
+///
+/// The rows span what the rule generalises over: whether the group was ever created, the
+/// group name's length (the modelled `ResourceGroupName` is 1..256 characters) and form
+/// (dots, hyphens, underscores, digits), the region the group was created in, and a name
+/// that merely HAS an existing group's name as a prefix — so the resolution is exact-name,
+/// not prefix, matching.
+#[tokio::test]
+async fn an_application_is_created_only_for_a_group_resource_groups_holds() {
+    let router = router_with_resource_groups();
+
+    /// One row: the group to create through Resource Groups before the call and the region
+    /// to create it in, the `ResourceGroupName` the create carries, and whether the create
+    /// must be admitted.
+    struct Row {
+        case: &'static str,
+        create: Option<(String, &'static str)>,
+        resource_group_name: String,
+        admitted: bool,
+    }
+
+    let existing = "ai-gate-plain";
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "a group that exists",
+            create: Some((existing.to_string(), GATE_REGION)),
+            resource_group_name: existing.to_string(),
+            admitted: true,
+        },
+        Row {
+            case: "a group that was never created",
+            create: None,
+            resource_group_name: "ai-gate-ghost".to_string(),
+            admitted: false,
+        },
+        Row {
+            // The shortest name the modelled length admits.
+            case: "the shortest group name, created",
+            create: Some(("a".to_string(), GATE_REGION)),
+            resource_group_name: "a".to_string(),
+            admitted: true,
+        },
+        Row {
+            case: "the shortest group name, never created",
+            create: None,
+            resource_group_name: "b".to_string(),
+            admitted: false,
+        },
+        Row {
+            case: "the longest group name, created",
+            create: Some((longest_group_name(), GATE_REGION)),
+            resource_group_name: longest_group_name(),
+            admitted: true,
+        },
+        Row {
+            case: "a dotted, underscored, digit-bearing name, created",
+            create: Some(("ai.gate_7-group".to_string(), GATE_REGION)),
+            resource_group_name: "ai.gate_7-group".to_string(),
+            admitted: true,
+        },
+        Row {
+            case: "a dotted, underscored name that was never created",
+            create: None,
+            resource_group_name: "ai.gate_9-group".to_string(),
+            admitted: false,
+        },
+        Row {
+            // Resolution is exact-name: a name that merely STARTS WITH an existing group's
+            // name is a different group.
+            case: "a name that only has an existing group's name as its prefix",
+            create: None,
+            resource_group_name: format!("{existing}-extra"),
+            admitted: false,
+        },
+        Row {
+            // A resource group lives in the region whose endpoint created it, so the same
+            // name in another region names no group here.
+            case: "a group created in another region",
+            create: Some(("ai-gate-elsewhere".to_string(), GATE_OTHER_REGION)),
+            resource_group_name: "ai-gate-elsewhere".to_string(),
+            admitted: false,
+        },
+    ];
+
+    for row in rows {
+        let Row {
+            case,
+            create,
+            resource_group_name,
+            admitted,
+        } = row;
+        if let Some((name, region)) = &create {
+            create_group(&router, region, name).await;
+        }
+
+        let (status, body) = call_in(
+            &router,
+            GATE_REGION,
+            "CreateApplication",
+            json!({ "ResourceGroupName": resource_group_name }),
+        )
+        .await;
+
+        if admitted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a group Resource Groups holds must be accepted, got {body:?}"
+            );
+            assert_eq!(
+                body["ApplicationInfo"]["ResourceGroupName"],
+                json!(resource_group_name),
+                "case {case:?}: the create must report the group it stored, got {body:?}"
+            );
+            // Round trip: the create is readable back through DescribeApplication, which
+            // answers from the same stored record.
+            assert!(
+                application_exists(&router, &resource_group_name).await,
+                "case {case:?}: the application must be persisted"
+            );
+        } else {
+            assert_refused(
+                case,
+                status,
+                &body,
+                "ResourceNotFoundException",
+                &group_missing_message(&resource_group_name),
+            );
+            assert!(
+                !application_exists(&router, &resource_group_name).await,
+                "case {case:?}: a refused create must persist nothing"
+            );
+        }
+    }
+
+    // The identical request, sent twice around one group's creation: refused first,
+    // accepted after — so what decides is the group's existence and nothing about the
+    // request itself.
+    let name = "ai-gate-created-later";
+    let (status, body) = call_in(
+        &router,
+        GATE_REGION,
+        "CreateApplication",
+        json!({ "ResourceGroupName": name }),
+    )
+    .await;
+    assert_refused(
+        "before the group exists",
+        status,
+        &body,
+        "ResourceNotFoundException",
+        &group_missing_message(name),
+    );
+    assert!(
+        !application_exists(&router, name).await,
+        "a refused create must leave the group with no application"
+    );
+
+    create_group(&router, GATE_REGION, name).await;
+
+    let (status, body) = call_in(
+        &router,
+        GATE_REGION,
+        "CreateApplication",
+        json!({ "ResourceGroupName": name }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "once the group exists the identical create must succeed, got {body:?}"
+    );
+    assert!(
+        application_exists(&router, name).await,
+        "the accepted create must be readable back"
+    );
 }

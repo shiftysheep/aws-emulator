@@ -198,6 +198,57 @@ pub const FLEX_COST_ALLOCATION_POLICY_EFFECTIVE_DELAY: Duration = TRANSITION_DEL
 /// `smithy_query(query="shape",shape="FlexCostAllocationPolicyAssociationId")`).
 pub const FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_PREFIX: &str = "fcapassoc";
 
+/// The code EC2 answers for something that is not a flex cost allocation policy ASSOCIATION id
+/// at all.
+///
+/// EC2 separates "not an id of this kind" from "no such resource" with a `.Malformed` code, and
+/// this surface's associations carry the ASSOCIATION id family's own spelling rather than one
+/// naming the resource kind — the same code family as the `InvalidAssociationID.NotFound` its
+/// siblings answer ([`super::INVALID_ASSOCIATION_ID_NOT_FOUND`]), which is what EC2 clients key
+/// their retry and skip logic on.
+pub const INVALID_FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_MALFORMED: &str =
+    "InvalidAssociationID.Malformed";
+
+/// The resource kind a flex cost allocation policy association id names, as EC2 words it in the
+/// sentence that quotes one.
+pub const FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_KIND: &str =
+    "flex-cost-allocation-policy-association";
+
+/// The sentence EC2 refuses a value that is no flex cost allocation policy association id at all
+/// with, under [`INVALID_FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_MALFORMED`] — the ONE
+/// definition of it, so the refusal the request boundary gives for the MODELLED form of that id
+/// (`crate::service::parameter_refusals`) and any later refusal of an id this service could never
+/// have issued cannot be worded two ways.
+///
+/// The fixed text is AWS's, and the one variable part is the id the request sent, echoed the way
+/// every refusal of this crate that quotes a caller-chosen value echoes one.
+pub fn flex_cost_allocation_policy_association_id_malformed_message(
+    fca_policy_association_id: &str,
+) -> String {
+    format!(
+        "Invalid {FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_KIND} id: {}",
+        echoed_resource_id(fca_policy_association_id)
+    )
+}
+
+/// Refuse a request that named an association id the account holds no policy association for:
+/// HTTP 400 [`super::INVALID_ASSOCIATION_ID_NOT_FOUND`], the code every association of this
+/// service answers for an id that resolves to nothing, in the sentence EC2 words every
+/// unresolvable resource id with ([`id_not_found_message`], naming this resource's own kind).
+///
+/// The `.NotFound` half of the pair whose `.Malformed` half is
+/// [`INVALID_FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_MALFORMED`]: the two together are what let
+/// a caller tell an id of the wrong FORM from one naming nothing.
+pub fn flex_cost_allocation_policy_association_id_not_found<E>(
+    fca_policy_association_id: &str,
+) -> Scaffolded<E> {
+    id_not_found(
+        INVALID_ASSOCIATION_ID_NOT_FOUND,
+        FLEX_COST_ALLOCATION_POLICY_ASSOCIATION_ID_KIND,
+        fca_policy_association_id,
+    )
+}
+
 /// The `FailureCode` a batch item of this feature carries for a resource the call cannot act on:
 /// "`InvalidResource` - ... (`DisassociateNetworkingFlexCostAllocationPolicy`) The association
 /// doesn't exist or was already removed"

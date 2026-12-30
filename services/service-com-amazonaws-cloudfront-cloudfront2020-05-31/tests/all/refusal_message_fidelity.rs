@@ -28,8 +28,8 @@
 //! configuration has to name something in; for the public key identifier, the kind's own
 //! namespace at a body too short and too long for it, each other namespace this service mints
 //! ids in (a distribution's, both field-level encryption namespaces), the UUID the other mint
-//! keys its records by (a key group's this account really holds the group under, which the key
-//! store answers for), and
+//! keys its records by (a key group's this account really holds the group under, which NAMES that
+//! group), and
 //! identifiers CloudFront could have issued (one never minted, one character off the stored
 //! one, the stored id in lower case, the caller reference, a bare digit, a word of no id shape
 //! at all) — the
@@ -511,13 +511,13 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decid
         IdRow {
             // A UUID is the form the kinds of this service's OTHER mint are issued in — its key
             // groups and its policy kinds — and it claims no namespace of the letter mint a public
-            // key's own identifier is issued under, so the route reads nothing in it against a key:
-            // it names the record of the kind it was issued for and no public key, which is a
-            // lookup that MISSES, and the key is reported absent whichever record of that mint this
-            // account happens to hold under the value.
+            // key's own identifier is issued under, so nothing in the way it is WRITTEN rules a key
+            // out: what does is the RECORD. This value NAMES the key group this account holds under
+            // it — an identifier this service issued names exactly one resource — so no public key
+            // was ever issued it, and the route reports the identifier it cannot read.
             case: "a key group id, which this service draws as a UUID",
             id: group_id,
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             // The prefix is the one this service mints profile ids under

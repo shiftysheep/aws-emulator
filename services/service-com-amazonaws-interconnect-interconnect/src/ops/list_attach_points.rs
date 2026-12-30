@@ -182,8 +182,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The secret this listing's page cursors are authenticated under, which is what
         // tells a `nextToken` this endpoint issued from one a caller built. It is the
         // only thing taken off the store before the request's own members are judged,
-        // and `PageTokenKey` is `Copy`, so nothing of the guard outlives this line.
-        let token_key = state.lock().page_token_key;
+        // and `PageTokenKey` is `Copy`, so nothing of the guard outlives this line. The
+        // lock is taken through the one accessor that settles the clock first, like
+        // every other lock-hold of this service.
+        let token_key =
+            crate::state::settled_store(&state, ::std::time::Instant::now()).page_token_key;
 
         // What the request itself carries is judged BEFORE anything it names is
         // resolved, so no verdict about a resource can mask a fault in the input.
@@ -234,8 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service's records changes, and a connection's own provisioning is not started,
         // consumed or advanced by having been listed.
         let arn_descriptors = {
-            let mut store = state.lock();
-            store.materialise_due_transitions(::std::time::Instant::now());
+            let store = crate::state::settled_store(&state, ::std::time::Instant::now());
             crate::state::arn_attach_point_descriptors(&store, &region, Some(&environment))
         };
 

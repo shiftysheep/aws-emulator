@@ -205,22 +205,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state;
 
         // Members that name state this slice does not hold. Each one CONTRADICTS what the
-        // interface would otherwise report — a connection tracking configuration and an
-        // operator are resources of their own — so a request that carries one is refused as
-        // unwritten rather than answered with an interface that silently lacks what was asked
-        // for. Neither the IPv6 nor the IPv4 PREFIX members are among them: an IPv6 address
-        // or prefix comes out of the subnet's own associated IPv6 CIDR block, and a delegated
-        // IPv4 prefix is a range of the subnet's IPv4 block, both of which this store holds.
-        if input.connection_tracking_specification.is_some() {
-            return Err(Scaffolded::not_implemented(
-                "CreateNetworkInterface with a connection tracking specification",
-            ));
-        }
+        // interface would otherwise report — an operator is a resource of its own — so a
+        // request that carries one is refused as unwritten rather than answered with an
+        // interface that silently lacks what was asked for. Neither the IPv6 nor the IPv4
+        // PREFIX members are among them: an IPv6 address or prefix comes out of the subnet's
+        // own associated IPv6 CIDR block, and a delegated IPv4 prefix is a range of the
+        // subnet's IPv4 block, both of which this store holds. Neither is the CONNECTION
+        // TRACKING specification: its three idle timeouts are members of the interface itself
+        // (`NetworkInterface$ConnectionTrackingConfiguration`), which this store holds and
+        // `ModifyNetworkInterfaceAttribute` already writes.
         if input.operator.is_some() {
             return Err(Scaffolded::not_implemented(
                 "CreateNetworkInterface with an operator",
             ));
         }
+
+        // "A connection tracking specification for the network interface"
+        // (`ConnectionTrackingSpecification`): three idle timeouts, each held to the inclusive
+        // range its own member documents, through the ONE reading of that specification this
+        // crate has — so a timeout this create stores and one a later modify writes are held
+        // to the same range. Asked before anything is resolved, so a value outside a range is
+        // refused with nothing taken.
+        let connection_tracking = match input.connection_tracking_specification.as_ref() {
+            Some(asked) => Some(state::requested_connection_tracking(asked)?),
+            None => None,
+        };
 
         // "The type of network interface. The default is interface" (`InterfaceType`). The
         // member targets `NetworkInterfaceCreationType`, so the boundary validator has
@@ -483,6 +492,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                 })
                 && stored_ipv4_prefixes.len() == requested_ipv4_prefixes.wanted
+                && same_connection_tracking(
+                    stored.connection_tracking_configuration.as_ref(),
+                    connection_tracking.as_ref(),
+                )
                 && requested_ipv4_prefixes.named.iter().all(|prefix| {
                     state::canonical_ipv4_cidr(prefix).is_ok_and(|canonical| {
                         stored_ipv4_prefixes.contains(&canonical.as_str())
@@ -639,6 +652,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // them.
             ipv4_prefixes: assigned_ipv4_prefixes,
             primary_ipv6: requested_ipv6.primary,
+            // The connection tracking timeouts the request asked for, read above; `None` for a
+            // request that named no specification, which is what leaves the interface reporting
+            // none.
+            connection_tracking: connection_tracking.clone(),
             tags,
         };
         let payload_bytes = state::network_interface_spec_bytes(&spec)
@@ -720,3 +737,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 // `crate::state` (`same_group_ids` / `same_tags`), beside the other comparisons every
 // create of this crate shares, so one rule about what "the same request" means serves all
 // of them.
+
+/// Whether a stored interface's connection tracking configuration is the one this request asks
+/// for — the comparison a replayed `ClientToken` makes on that member.
+///
+/// The three idle timeouts are what a request ASKED for
+/// (`ConnectionTrackingSpecificationRequest`), so a replay that names other timeouts, or names
+/// a specification where the first call named none, is not the same request. The modelled
+/// configuration derives no `PartialEq`, so the members are compared one by one here, the way
+/// the addresses and the groups above are.
+fn same_connection_tracking(
+    stored: Option<&ConnectionTrackingConfiguration>,
+    asked: Option<&ConnectionTrackingConfiguration>,
+) -> bool {
+    match (stored, asked) {
+        (None, None) => true,
+        (Some(stored), Some(asked)) => {
+            stored.tcp_established_timeout == asked.tcp_established_timeout
+                && stored.udp_stream_timeout == asked.udp_stream_timeout
+                && stored.udp_timeout == asked.udp_timeout
+        }
+        _ => false,
+    }
+}

@@ -284,8 +284,10 @@ fn families() -> Vec<Family> {
             minted: "/bundleId",
             code: "ConflictException",
             refusal_status: 409,
+            // This family states its own recorded sentence, which interpolates nothing, so
+            // the subject below is never put in a message.
             subject: "Configuration bundle",
-            fixed_message: None,
+            fixed_message: Some("A configuration bundle with this name already exists"),
         },
         Family {
             case: "workload identity",

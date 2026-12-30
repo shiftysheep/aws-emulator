@@ -91,9 +91,23 @@ use super::submitted_collections::{quoting_the_collection, MAX_ECHO_POSITIONS};
 /// clause as the elements that member held.
 pub(super) struct QuotingSubmittedValues<Op> {
     operation: Op,
+    /// What this wrapper needs of the operation behind it, as plain data ([`Quoting`]).
+    quoting: Quoting,
+}
+
+/// What serving one request through this wrapper needs of the operation behind it, with
+/// no operation TYPE in it.
+///
+/// Carried as data so the body that uses it ([`run_quoting`]) is compiled ONCE for this
+/// service rather than once per operation: every operation of this service is served
+/// through this wrapper, and a body held inside the generic `run` below would put one copy
+/// of the whole deserialize-screen-refuse sequence into the binary for each of them.
+#[derive(Clone, Copy)]
+struct Quoting {
     /// Restates the violations of one request against the input schema of the operation
     /// BEHIND this wrapper — `Op`'s own, or (for an operation already wrapped in another
-    /// layer, which is no longer an [`Operation`]) the one named to [`Self::over`].
+    /// layer, which is no longer an [`Operation`]) the one named to
+    /// [`QuotingSubmittedValues::over`].
     restate: Restate,
     /// The modelled operation behind this wrapper, by name: which member a request of it
     /// names its resource ARN in is read off it ([`super::arn_syntax`]).
@@ -136,10 +150,12 @@ impl<Op: Operation> QuotingSubmittedValues<Op> {
     pub(super) fn new(operation: Op) -> Self {
         Self {
             operation,
-            restate: quoting_submitted_values::<Op>,
-            operation_name: Op::NAME,
-            input_schema: Op::INPUT_SCHEMA,
-            read: super::unreadable_values::reading_the_input_of::<Op>,
+            quoting: Quoting {
+                restate: quoting_submitted_values::<Op>,
+                operation_name: Op::NAME,
+                input_schema: Op::INPUT_SCHEMA,
+                read: super::unreadable_values::reading_the_input_of::<Op>,
+            },
         }
     }
 }
@@ -155,10 +171,12 @@ impl<Op> QuotingSubmittedValues<Op> {
     pub(super) fn over<S: Operation>(operation: Op) -> Self {
         Self {
             operation,
-            restate: quoting_submitted_values::<S>,
-            operation_name: S::NAME,
-            input_schema: S::INPUT_SCHEMA,
-            read: super::unreadable_values::reading_the_input_of::<S>,
+            quoting: Quoting {
+                restate: quoting_submitted_values::<S>,
+                operation_name: S::NAME,
+                input_schema: S::INPUT_SCHEMA,
+                read: super::unreadable_values::reading_the_input_of::<S>,
+            },
         }
     }
 }
@@ -167,81 +185,25 @@ impl<Op> ErasedOperation for QuotingSubmittedValues<Op>
 where
     Op: ErasedOperation,
 {
+    /// Serve one request through this wrapper.
+    ///
+    /// The sequence itself names no operation TYPE ([`run_quoting`]): every operation of
+    /// this service is served through this wrapper, so a body held inside this generic
+    /// method would be compiled once per operation — and the operation behind the wrapper
+    /// is reached through its own trait object, exactly as the service reaches this one.
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The protocol is read, used and dropped inside this one statement:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
-            // await below would make this future non-`Send`. It is the protocol this
-            // service SERVES with (`override_protocol`), so the re-read sees the same
-            // body the operation's own sequence does.
-            // The DESERIALIZATION layer first: a value the modelled member it is bound to
-            // cannot be READ from never became a value, so no rule the model declares was
-            // reached and the refusal is the protocol's own rather than a constraint
-            // clause ([`super::unreadable_values`]).
-            let unreadable = match svc.override_protocol() {
-                Some(protocol) => {
-                    super::unreadable_values::unreadable_value(
-                        self.read,
-                        protocol,
-                        self.input_schema,
-                        req,
-                    )
-                }
-                None => super::unreadable_values::unreadable_value(
-                    self.read,
-                    svc.definition().protocol(),
-                    self.input_schema,
-                    req,
-                ),
-            };
-            if let Some(sentence) = unreadable {
-                return super::unreadable_values::refusal_response(
-                    svc.definition(),
-                    req,
-                    &sentence,
-                );
-            }
-            let restated = match svc.override_protocol() {
-                Some(protocol) => (self.restate)(protocol, req),
-                None => (self.restate)(svc.definition().protocol(), req),
-            };
-            if let Some(Refusing { violations, restated, stated_here, lists }) = restated {
-                // The ARN screen first: the member this operation names an EXECUTION in,
-                // carrying a value that is not a well-formed ARN of this service, is the
-                // modelled `InvalidArn`, whatever modelled bound the same value also falls
-                // outside of; every other ARN member is reported by that bound
-                // ([`super::arn_syntax`]). It is asked of EVERY refusal this layer
-                // collected, not only of one whose clause it restates, because the
-                // order the two are screened in is not a property of how a clause
-                // renders.
-                let stated =
-                    super::arn_syntax::invalid_arn_refusal(self.operation_name, &violations)
-                        .or_else(|| {
-                            (restated || !stated_here.is_empty() || !lists.is_empty())
-                                .then(|| {
-                                    super::validation::refused_including(
-                                        &violations,
-                                        &stated_here,
-                                        &lists,
-                                    )
-                                })
-                                .flatten()
-                        });
-                if let Some(stated) = stated {
-                    return svc.definition().refusal_response(
-                        ::aws_smithy_schema_server::ProtocolError::Invalid(violations),
-                        Some(stated),
-                        req,
-                    );
-                }
-            }
-            self.operation.run(svc, req, ctx).await
-        })
+        run_quoting(
+            self.quoting,
+            &self.operation as &dyn ErasedOperation,
+            svc,
+            req,
+            ctx,
+        )
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not
@@ -249,6 +211,80 @@ where
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
     }
+}
+
+/// What [`QuotingSubmittedValues`] does with one request, with `quoting` standing for the
+/// operation behind it and `operation` reached through its own trait object.
+fn run_quoting<'r>(
+    quoting: Quoting,
+    operation: &'r dyn ErasedOperation,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+) -> BoxFuture<'r, RtResponse> {
+    Box::pin(async move {
+        // The protocol is read, used and dropped inside this one statement:
+        // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
+        // await below would make this future non-`Send`. It is the protocol this
+        // service SERVES with (`override_protocol`), so the re-read sees the same
+        // body the operation's own sequence does.
+        // The DESERIALIZATION layer first: a value the modelled member it is bound to
+        // cannot be READ from never became a value, so no rule the model declares was
+        // reached and the refusal is the protocol's own rather than a constraint
+        // clause ([`super::unreadable_values`]).
+        let unreadable = match svc.override_protocol() {
+            Some(protocol) => super::unreadable_values::unreadable_value(
+                quoting.read,
+                protocol,
+                quoting.input_schema,
+                req,
+            ),
+            None => super::unreadable_values::unreadable_value(
+                quoting.read,
+                svc.definition().protocol(),
+                quoting.input_schema,
+                req,
+            ),
+        };
+        if let Some(sentence) = unreadable {
+            return super::unreadable_values::refusal_response(svc.definition(), req, &sentence);
+        }
+        let restated = match svc.override_protocol() {
+            Some(protocol) => (quoting.restate)(protocol, req),
+            None => (quoting.restate)(svc.definition().protocol(), req),
+        };
+        if let Some(Refusing { violations, restated, stated_here, lists }) = restated {
+            // The ARN screen first: the member this operation names an EXECUTION in,
+            // carrying a value that is not a well-formed ARN of this service, is the
+            // modelled `InvalidArn`, whatever modelled bound the same value also falls
+            // outside of; every other ARN member is reported by that bound
+            // ([`super::arn_syntax`]). It is asked of EVERY refusal this layer
+            // collected, not only of one whose clause it restates, because the
+            // order the two are screened in is not a property of how a clause
+            // renders.
+            let stated =
+                super::arn_syntax::invalid_arn_refusal(quoting.operation_name, &violations)
+                    .or_else(|| {
+                        (restated || !stated_here.is_empty() || !lists.is_empty())
+                            .then(|| {
+                                super::validation::refused_including(
+                                    &violations,
+                                    &stated_here,
+                                    &lists,
+                                )
+                            })
+                            .flatten()
+                    });
+            if let Some(stated) = stated {
+                return svc.definition().refusal_response(
+                    ::aws_smithy_schema_server::ProtocolError::Invalid(violations),
+                    Some(stated),
+                    req,
+                );
+            }
+        }
+        operation.run(svc, req, ctx).await
+    })
 }
 
 /// The violations `req` earns from `Op`'s own modelled constraints, with the value half of
@@ -264,11 +300,42 @@ fn quoting_submitted_values<Op: Operation>(
     protocol: &dyn ::smithy_server_runtime::ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<Refusing> {
-    let found = ::service_common::validation::refusing_violations_with_declared_echoes_over::<Op>(
+    restated_violations(
+        ::service_common::validation::refusing_violations_with_declared_echoes_over::<Op>(
+            protocol,
+            req,
+            MAX_ECHO_POSITIONS,
+        ),
+        super::unenforced_patterns::violations_of::<Op>,
+        ::service_common::validation::submitted_request_lists::<Op>,
         protocol,
         req,
-        MAX_ECHO_POSITIONS,
-    );
+    )
+}
+
+/// The clauses this service's own readers state for a constraint the framework's walk
+/// cannot enforce, for one operation ([`super::unenforced_patterns`]).
+type StatedHere =
+    fn(&dyn ::smithy_server_runtime::ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
+
+/// The lists one request carried, read against one operation's input schema
+/// ([`::service_common::validation::submitted_request_lists`]).
+type ReadLists = fn(
+    &dyn ::smithy_server_runtime::ServerHttpProtocol,
+    &RtRequest,
+) -> super::validation::SubmittedLists;
+
+/// [`quoting_submitted_values`]' own work: the violations `found` with the value half of
+/// each clause put back, and the two further reads of the request a refusal may need —
+/// each taken as a function of the operation rather than as its type, so one copy of this
+/// body serves every operation of this service.
+fn restated_violations(
+    found: Vec<(Violation, ::service_common::validation::SubmittedEcho)>,
+    stated_here: StatedHere,
+    read_lists: ReadLists,
+    protocol: &dyn ::smithy_server_runtime::ServerHttpProtocol,
+    req: &RtRequest,
+) -> Option<Refusing> {
     if found.is_empty() {
         return None;
     }
@@ -299,12 +366,12 @@ fn quoting_submitted_values<Op: Operation>(
         // this is the layer that can judge it: the clause is stated here so a member
         // outside both its bound and such a pattern is refused with both clauses
         // ([`super::unenforced_patterns`]).
-        stated_here: super::unenforced_patterns::violations_of::<Op>(protocol, req),
+        stated_here: stated_here(protocol, req),
         // A clause about a collection's ELEMENTS is stated at the collection member and
         // quotes the list the request carried, which no violation holds: it is read from
         // the request here, and only where such a clause is in the refusal at all.
         lists: match collection_elements_reported {
-            true => ::service_common::validation::submitted_request_lists::<Op>(protocol, req),
+            true => read_lists(protocol, req),
             false => super::validation::SubmittedLists::new(),
         },
     })

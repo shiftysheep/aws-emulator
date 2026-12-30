@@ -261,6 +261,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller sized is bounded before any of it is kept.
         crate::state::check_tag_list(input.tags.as_ref())
             .map_err(CopyDBSnapshotError::validation)?;
+        // The reserved namespaces bind the caller that named these tags: the copy's own
+        // `Tags`, not the keys it inherits from the source snapshot.
+        crate::state::check_reserved_tag_namespace(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(CopyDBSnapshotError::invalid_parameter_value)?;
         // "The Amazon Web Services KMS key identifier is the key ARN, key ID, alias ARN, or
         // alias name for the KMS key": a value of none of those forms names no key, which is
         // what the modelled `KMSKeyNotAccessibleFault` reports.

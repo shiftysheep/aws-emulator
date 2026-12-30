@@ -27,6 +27,12 @@
 //! structure that carried it; a structure every member of which is write-only is therefore
 //! reported as the empty document rather than as the values the template stated.
 //!
+//! A schema may name the CARRIER's own pointer beside its members' (`/properties/Code` as well
+//! as `/properties/Code/S3Bucket`), and that says both things at once: no read answers the
+//! property, so the type has no attribute of that name, and no read answers its members either.
+//! The first is [`WRITE_ONLY_CARRIER_PROPERTIES`], read by the attribute question alone; the
+//! second is the member pointers, read by the drift projection alone.
+//!
 //! That is what this module holds: one row per resource type whose schema's write-only
 //! classification this emulator knows. A type with no row has none known, the same way every
 //! other catalogue of a type's schema facts here is deliberately partial
@@ -93,8 +99,10 @@ pub const WRITE_ONLY_PROPERTIES: &[WriteOnlyProperties] = &[
     // members back: `GetFunctionConfiguration` reports the function's configuration and no code
     // location at all, and the `Code` of `GetFunction` is a pre-signed location AWS Lambda
     // minted for the package it holds rather than the bucket, key, version or text the
-    // declaration stated. The property `Code` ITSELF is not among them — the type has it, and a
-    // drift report of a function reports it as the document none of whose members can be read,
+    // declaration stated. The property `Code` ITSELF is a row of the CARRIER catalogue beside
+    // this one ([`WRITE_ONLY_CARRIER_PROPERTIES`]), whose pointer that schema names as well: the
+    // type has it and no read answers it, so no attribute of that name exists, while a drift
+    // report of a function still reports it as the document none of whose members can be read,
     // which is the empty one.
     WriteOnlyProperties {
         resource_type: LAMBDA_FUNCTION,
@@ -220,11 +228,82 @@ pub fn write_only_properties(resource_type: &str) -> &'static [&'static str] {
 /// The question is about a PROPERTY of the type, so a row naming a nested member
 /// (`Code/S3Bucket`) answers it for no attribute: what such a row says is that the member
 /// inside that property is not readable, which is [`readable_properties`]'s question and not
-/// this one — the property carrying it is still a property the type has.
+/// this one — the property carrying it is still a property the type has. Where the schema marks
+/// the CARRIER write-only in its own right as well ([`WRITE_ONLY_CARRIER_PROPERTIES`]), that IS
+/// a fact about the property, and this question answers for it.
 pub fn is_write_only_property(resource_type: &str, property: &str) -> bool {
     write_only_properties(resource_type).contains(&property)
+        || reads_inside_a_write_only_carrier(resource_type, property)
         || is_unreadable_schema_property(resource_type, property)
 }
+
+/// The STRUCTURED properties a type's schema marks write-only in their OWN right, beside the
+/// pointers it lists for the members inside them.
+///
+/// A schema that names both the carrier (`/properties/Code`) and its members
+/// (`/properties/Code/S3Bucket`) says two things, and they answer the two different questions
+/// this module holds. That the CARRIER travels one way only is a fact about the PROPERTY: no
+/// read of the resource answers it, so the type has no ATTRIBUTE of that name and an
+/// `Fn::GetAtt` naming it can never resolve — which is what [`is_write_only_property`] reads
+/// this catalogue for. The MEMBER pointers decide something else: which members a drift report's
+/// two property documents are made of ([`readable_properties`]), where the carrier STAYS and is
+/// reported as the document of its readable members — for a structure every member of which
+/// travels one way only, the empty one. The rows are held apart from [`WRITE_ONLY_PROPERTIES`]
+/// for exactly that reason: a row there is a pointer the projection follows, and a carrier taken
+/// out of a document outright would report the resource as not having a property its type has.
+///
+/// Source for each row: the resource type's `writeOnlyProperties` names the property's own
+/// pointer, with the `/properties/` prefix dropped.
+pub const WRITE_ONLY_CARRIER_PROPERTIES: &[WriteOnlyProperties] = &[
+    // `AWS::Lambda::Function`: `Code`, the deployment package the function is created and
+    // updated FROM, whose own pointer that schema names beside each of its members. No read of a
+    // function answers it: `GetFunctionConfiguration` reports the configuration and no code
+    // location at all, and the `Code` of `GetFunction` is a pre-signed location AWS Lambda
+    // minted for the package it holds rather than the bucket, key, version or text the
+    // declaration stated. So an output whose `Fn::GetAtt` names it can never resolve, whatever
+    // the resources do, and the deployment carrying it fails where the outputs would be
+    // installed ([`super::unknown_output_attribute`]).
+    WriteOnlyProperties {
+        resource_type: LAMBDA_FUNCTION,
+        write_only: &["Code"],
+    },
+];
+
+/// The properties of `resource_type` its schema marks write-only in their own right
+/// ([`WRITE_ONLY_CARRIER_PROPERTIES`]), and the empty set for a type with no row.
+pub fn write_only_carrier_properties(resource_type: &str) -> &'static [&'static str] {
+    WRITE_ONLY_CARRIER_PROPERTIES
+        .iter()
+        .find(|row| row.resource_type == resource_type)
+        .map_or(&[], |row| row.write_only)
+}
+
+/// Whether `attribute` names a property `resource_type`'s schema marks write-only in its own
+/// right, or a path INSIDE one ([`WRITE_ONLY_CARRIER_PROPERTIES`]).
+///
+/// Both are reads no state of the resource could answer: a structure the schema marks write-only
+/// travels to the create and is answered by no read, so neither the structure nor any member
+/// under it is a value `Fn::GetAtt` could resolve — and `Fn::GetAtt` names a member under a
+/// composite attribute by the DOTTED path to it (`Code.S3Bucket`), which is the only way such a
+/// read can be spelled.
+///
+/// The separator is the one `Fn::GetAtt` joins a composite attribute's path with, so a property
+/// whose own NAME merely starts with a carrier's is no read of the carrier: only a dot under it
+/// is.
+pub fn reads_inside_a_write_only_carrier(resource_type: &str, attribute: &str) -> bool {
+    write_only_carrier_properties(resource_type)
+        .iter()
+        .any(|carrier| {
+            attribute == *carrier
+                || attribute
+                    .strip_prefix(carrier)
+                    .is_some_and(|under| under.starts_with(COMPOSITE_ATTRIBUTE_SEPARATOR))
+        })
+}
+
+/// How `Fn::GetAtt` joins the path to a member INSIDE an attribute, which is also how a read of a
+/// member inside a write-only carrier is spelled.
+const COMPOSITE_ATTRIBUTE_SEPARATOR: char = '.';
 
 /// `properties` as a READ of the resource can report it: every member `resource_type`'s schema
 /// carries that no read answers taken out, at whatever depth the row names it
@@ -322,7 +401,7 @@ mod tests {
     /// cannot say opposite things about the same read.
     #[test]
     fn a_write_only_property_is_not_a_published_attribute() {
-        for row in WRITE_ONLY_PROPERTIES {
+        for row in WRITE_ONLY_PROPERTIES.iter().chain(WRITE_ONLY_CARRIER_PROPERTIES) {
             let published = super::super::published_attribute_names(row.resource_type);
             for property in row.write_only {
                 assert!(
@@ -409,6 +488,77 @@ mod tests {
                  answers exactly when a catalogue carries it"
             );
         }
+    }
+
+    /// RULE: a property the schema marks write-only in its OWN right is one no read of the
+    /// resource answers, so an attribute of that name does not exist — while the MEMBER pointers
+    /// of the same property still decide only what a readable property document is made of, so
+    /// the carrier stays in that document as the one none of whose members can be read.
+    ///
+    /// The rows span what the rule generalises over: the carrier itself, a member inside it, a
+    /// readable property of the same type, and a property of a type the catalogue holds no row
+    /// for.
+    #[test]
+    fn a_write_only_carrier_is_no_attribute_and_still_a_readable_document() {
+        // (case, resource type, property, whether a read of it can ever resolve).
+        let rows: &[(&str, &str, &str, bool)] = &[
+            (
+                "the deployment package itself",
+                LAMBDA_FUNCTION,
+                "Code",
+                false,
+            ),
+            (
+                "one member inside it, which is no attribute either",
+                LAMBDA_FUNCTION,
+                "Code/S3Bucket",
+                false,
+            ),
+            (
+                "the dotted path `Fn::GetAtt` names that member by",
+                LAMBDA_FUNCTION,
+                "Code.S3Bucket",
+                false,
+            ),
+            (
+                "a property whose name merely starts with the carrier's",
+                LAMBDA_FUNCTION,
+                "CodeSigningConfigArn",
+                true,
+            ),
+            (
+                "the ARN a read of the function answers",
+                LAMBDA_FUNCTION,
+                "Arn",
+                true,
+            ),
+            (
+                "a property of a type the catalogue holds no row for",
+                super::super::SQS_QUEUE,
+                "Code",
+                true,
+            ),
+        ];
+        for (case, resource_type, property, resolves) in rows {
+            let answered = is_write_only_property(resource_type, property);
+            assert_eq!(
+                answered, !*resolves,
+                "case {case:?}: expected a read of {property:?} to {} resolve, got \
+                 write-only={answered}",
+                if *resolves { "" } else { "never" }
+            );
+        }
+        // ...and the carrier is still what a readable property document reports, as the
+        // document of its readable members: the empty one.
+        let document =
+            ::serde_json::json!({"FunctionName": "worker", "Code": {"S3Bucket": "assets"}});
+        let projected = readable_properties(LAMBDA_FUNCTION, &document);
+        assert_eq!(
+            projected.as_ref(),
+            &::serde_json::json!({"FunctionName": "worker", "Code": {}}),
+            "case \"a function whose code is an object location\": expected the carrier to stay \
+             as the document of its readable members, got {projected:?}"
+        );
     }
 
     /// RULE: the two classes are DISJOINT — a property is in the schema's own write-only set or

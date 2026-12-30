@@ -924,3 +924,87 @@ async fn a_change_on_a_running_application_settles_through_updating() {
         "case settled: expected the attached option to survive the settle"
     );
 }
+
+/// `UpdateApplication` resolves the option an entry addresses by its
+/// `CloudWatchLoggingOptionId` against the ids the application HOLDS: an entry naming any
+/// other id resolves no option, so the update is refused as a bad argument naming the member
+/// the id travelled in and the id the request carried — and nothing else, the application's
+/// own name included. Nothing is written by a refused update.
+#[tokio::test]
+async fn an_update_naming_an_option_id_the_application_does_not_hold_is_refused_on_that_id() {
+    let router = router();
+    let name = "logs-unknown-option-id";
+    create(&router, name, "FLINK-1_20").await;
+    add_stream(
+        &router,
+        "attach",
+        name,
+        Address::VersionId,
+        &stream(name, "errors"),
+    )
+    .await;
+    let (version, _, attached) = stored(&router, "attached", name).await;
+    let held = id_of(
+        attached
+            .first()
+            .unwrap_or_else(|| panic!("case attached: expected the attached option")),
+        "attached",
+    );
+
+    // The rows span the `Id` space the model admits (len 1..50, `^[a-zA-Z0-9_.-]+$`): ids of
+    // the form this service mints one in naming another index, another version and the top of
+    // the `ApplicationVersionId` range; an id of another form altogether; the shortest and the
+    // longest id the model admits; and an id this application's own option once had the shape
+    // of but does not carry.
+    let longest = "7".repeat(50);
+    let rows = [
+        "1.99",
+        "3.1",
+        "999999999.1",
+        "not-an-element-id",
+        "a",
+        longest.as_str(),
+    ];
+    for option_id in rows {
+        assert!(
+            option_id != held,
+            "case {option_id:?}: the ids a row names are not this application's own"
+        );
+        let (status, refused) = call(
+            &router,
+            "UpdateApplication",
+            &json!({
+                "ApplicationName": name,
+                "CurrentApplicationVersionId": version,
+                "CloudWatchLoggingOptionUpdates": [{
+                    "CloudWatchLoggingOptionId": option_id,
+                    "LogStreamARNUpdate": stream(name, "operator-metrics"),
+                }],
+            }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "InvalidArgumentException"),
+            "case {option_id:?}: expected 400 InvalidArgumentException, got {status} {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            format!(
+                "The CloudWatchLoggingOptionId '{option_id}' that you would like to update \
+                 doesn't exist, please choose correct CloudWatchLoggingOptionId to update."
+            ),
+            "case {option_id:?}: expected the refusal to name the member and the id it \
+             resolved nothing for, got {refused}"
+        );
+    }
+
+    // Nothing above was written: the option is still on the stream it was attached to, on the
+    // version it was attached at.
+    let (settled_version, _, reported) = stored(&router, "after the refusals", name).await;
+    assert_eq!(
+        (settled_version, reported),
+        (version, attached),
+        "case after the refusals: a refused update leaves the stored options untouched"
+    );
+}

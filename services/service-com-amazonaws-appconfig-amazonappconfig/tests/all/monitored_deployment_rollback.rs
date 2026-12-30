@@ -487,13 +487,13 @@ pub(crate) async fn start(
         .unwrap_or_else(|| panic!("case {case:?}: StartDeployment answered no DeploymentNumber"))
 }
 
-/// Bring the end of the declared bake window forward for every deployment the environment
-/// holds, by moving the instant each one started back by that window.
+/// Bring the end of the bake window forward for every deployment the environment holds, by
+/// moving the instant each one started back by that window.
 ///
-/// The bake keeps the minutes the caller declared — it is the window they asked AppConfig to
-/// monitor the deployment for — so a row about a deployment that must COMPLETE drives the
-/// clock that transition is owed by instead of waiting the declared minute out. The
-/// transition itself is still the service's: nothing here moves a state or writes an event.
+/// The window ends at an instant of its own (`state::bake_duration`), so a row about a
+/// deployment that must COMPLETE drives the clock that transition is owed by rather than
+/// racing it. The transition itself is still the service's: nothing here moves a state or
+/// writes an event.
 ///
 /// `pub(crate)` with the fixtures above: the sibling suite that monitors the same alarms
 /// through roles of its own ([`super::monitor_role_permissions`]) drives the same window.
@@ -781,8 +781,8 @@ async fn a_monitored_deployment_settles_on_what_its_monitors_show() {
         )
         .await;
 
-        // A row that must COMPLETE has to get past the bake window the caller declared, and
-        // that window keeps its declared minutes: the row drives the clock it is owed by.
+        // A row that must COMPLETE has to get past the bake window AppConfig monitors it over,
+        // and that window ends at an instant of its own: the row drives the clock it is owed by.
         // A row that must roll back is owed its rollback INSIDE that window, so it waits for
         // the condition instead.
         if row.outcome == Outcome::Completes {

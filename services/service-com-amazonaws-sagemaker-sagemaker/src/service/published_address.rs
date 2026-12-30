@@ -34,7 +34,12 @@ pub const FETCH_METHOD: &str = "GET";
 /// caller of this passes is this crate's own, so neither can fail; a header that somehow
 /// did is dropped rather than taken the process down with.
 pub fn answer(status: u16, media_type: &str, body: &str) -> RtResponse {
-    let bytes = body.as_bytes().to_vec();
+    answer_bytes(status, media_type, body.as_bytes().to_vec())
+}
+
+/// [`answer`] for an answer whose body is not text: the bytes of an object one of these
+/// addresses serves, which are the object's own and may be of any media type.
+pub fn answer_bytes(status: u16, media_type: &str, bytes: Vec<u8>) -> RtResponse {
     let length = bytes.len();
     let mut response = RtResponse::new(answered_status(status), SdkBody::from(bytes));
     let _ = response

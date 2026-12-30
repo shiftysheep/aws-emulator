@@ -65,7 +65,7 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateCluster
 
 - **Route:** `POST /cluster/{identifier} -> 200`
-- **Input:** `identifier` (string, pattern ^[a-z0-9]{26}$, @httpLabel, required), `deletionProtectionEnabled` (boolean), `kmsEncryptionKey` (string, len 1..2048, pattern ^[a-zA-Z0-9:/_-]+$), `clientToken` (string, len 1..128, pattern ^[!-~]+$, @idempotencyToken), `multiRegionProperties` (MultiRegionProperties), `recoveryPeriodInDays` (integer, range 0..35), `metricGroups` (list<MetricGroupRequest>, len ..20)
+- **Input:** `identifier` (string, pattern ^[a-z0-9]{26}$, @httpLabel, required), `deletionProtectionEnabled` (boolean), `kmsEncryptionKey` (string, len 1..2048, pattern ^[a-zA-Z0-9:/_-]+$), `clientToken` (string, len 1..128, pattern ^[!-~]+$, @idempotencyToken), `multiRegionProperties` (MultiRegionProperties), `recoveryPeriodInDays` (integer, range 0..35), `metricGroups` (list<MetricGroupRequest>, len ..20), `versions` (list<VersionEntryRequest>)
 - **Output:** `identifier` (string, pattern ^[a-z0-9]{26}$, required), `arn` (string, pattern ^arn:aws(-[^:]+)?:dsql:[a-z0-9-]{1,20}:[0-9]{12}:cluster/[a-z0-9]{26}$, required), `status` (ClusterStatus, one of: ACTIVE | CREATING | DELETED | DELETING | FAILED | IDLE | INACTIVE | PENDING_DELETE | PENDING_SETUP | UPDATING, required), `creationTime` (timestamp, required)
 - **Errors:** `ConflictException (HTTP 409)`, `ResourceNotFoundException (HTTP 404)`, `ValidationException (HTTP 400)`
 

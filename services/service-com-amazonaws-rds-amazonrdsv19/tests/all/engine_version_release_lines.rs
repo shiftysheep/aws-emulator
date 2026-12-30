@@ -74,6 +74,30 @@ const EVERY_TARGET_MEMBER: [&str; 8] = [
     "SupportsParallelQuery",
 ];
 
+/// The members of [`EVERY_ENTRY_MEMBER`] a record of a SIBLING control plane's engine does
+/// NOT carry: that plane's own report declares none of them, and the one door publishes one
+/// record per release of such an engine whichever of its views answers
+/// (`describe_db_engine_versions::record_is_the_document_control_planes`).
+const NO_SIBLING_ENTRY_MEMBER: [&str; 3] = [
+    "DBEngineDescription",
+    "SupportedEngineModes",
+    "SupportedFeatureNames",
+];
+
+/// The members of [`EVERY_TARGET_MEMBER`] a target of such a record does not carry; see
+/// [`NO_SIBLING_ENTRY_MEMBER`].
+const NO_SIBLING_TARGET_MEMBER: [&str; 3] = [
+    "SupportedEngineModes",
+    "SupportsGlobalDatabases",
+    "SupportsParallelQuery",
+];
+
+/// Whether a record of `engine` is this view's own rather than a sibling control plane's; see
+/// [`NO_SIBLING_ENTRY_MEMBER`].
+fn record_is_this_views_own(engine: &str) -> bool {
+    engine != ::service_common::docdb_engine_catalog::ENGINE
+}
+
 /// One build of one engine, with the members a client reads off it.
 ///
 /// The rows below are what the report has to publish for that engine's line; each is
@@ -378,10 +402,13 @@ async fn an_entrys_upgrade_targets_are_the_engines_later_builds_each_classified(
                 let target_version = text(target, "EngineVersion");
                 let target_case = format!("{case} -> {target_version}");
                 for member in EVERY_TARGET_MEMBER {
-                    assert!(
+                    let carried = record_is_this_views_own(engine)
+                        || !NO_SIBLING_TARGET_MEMBER.contains(&member);
+                    assert_eq!(
                         optional_text(target, member).is_some(),
-                        "case {target_case:?}: an upgrade target must report {member}, \
-                         got {target}"
+                        carried,
+                        "case {target_case:?}: an upgrade target must report {member} exactly \
+                         when its record is this view's own ({carried}), got {target}"
                     );
                 }
                 assert_eq!(
@@ -412,6 +439,9 @@ async fn an_entrys_upgrade_targets_are_the_engines_later_builds_each_classified(
                     version.major_engine_version
                 );
                 for member in ["SupportsGlobalDatabases", "SupportsParallelQuery"] {
+                    if !record_is_this_views_own(engine) {
+                        continue;
+                    }
                     assert_eq!(
                         flag(&target_case, target, member),
                         flag(&target_case, &as_an_entry.scalars, member),
@@ -451,9 +481,13 @@ async fn every_entry_carries_the_whole_published_member_set() {
         for version in all_versions_of(&router, engine).await {
             let case = format!("{engine} {}", version.engine_version);
             for member in EVERY_ENTRY_MEMBER {
-                assert!(
+                let carried =
+                    record_is_this_views_own(engine) || !NO_SIBLING_ENTRY_MEMBER.contains(&member);
+                assert_eq!(
                     optional_text(&version.scalars, member).is_some(),
-                    "case {case:?}: an entry must report {member}, got {}",
+                    carried,
+                    "case {case:?}: an entry must report {member} exactly when its record is \
+                     this view's own ({carried}), got {}",
                     version.scalars
                 );
             }

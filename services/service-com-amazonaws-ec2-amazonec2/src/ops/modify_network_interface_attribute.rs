@@ -178,21 +178,14 @@ pub const MODIFIABLE_ATTRIBUTES: [&str; 9] = [
 // (`ModifyNetworkInterfaceAttributeRequest$Description` is `description` and
 // `$SourceDestCheck` is `sourceDestCheck`).
 
-/// "Timeout (in seconds) for idle TCP connections in an established state. Min: 60 seconds.
-/// Max: 432000 seconds (5 days)"
-/// (`ConnectionTrackingSpecificationRequest$TcpEstablishedTimeout`), as the inclusive bounds
-/// [`timeout_in_range`] holds that member to.
-pub const TCP_ESTABLISHED_TIMEOUT_SECONDS: (i32, i32) = (60, 432_000);
-
-/// "Timeout (in seconds) for idle UDP flows classified as streams which have seen more than
-/// one request-response transaction. Min: 60 seconds. Max: 180 seconds (3 minutes)"
-/// (`ConnectionTrackingSpecificationRequest$UdpStreamTimeout`).
-pub const UDP_STREAM_TIMEOUT_SECONDS: (i32, i32) = (60, 180);
-
-/// "Timeout (in seconds) for idle UDP flows that have seen traffic only in a single
-/// direction or a single request-response transaction. Min: 30 seconds. Max: 60 seconds"
-/// (`ConnectionTrackingSpecificationRequest$UdpTimeout`).
-pub const UDP_TIMEOUT_SECONDS: (i32, i32) = (30, 60);
+// The inclusive range each connection tracking timeout is documented with, and the reading of
+// a requested specification, live in `crate::state` beside the configuration an interface
+// REPORTS: the same three members reach this operation and the create that stores one on a new
+// interface, so neither can admit a value the other refuses. Re-exported here, so a caller that
+// reads this operation's bounds still reads them off the operation.
+pub use crate::state::{
+    TCP_ESTABLISHED_TIMEOUT_SECONDS, UDP_STREAM_TIMEOUT_SECONDS, UDP_TIMEOUT_SECONDS,
+};
 
 /// The ONE change a request asks for, resolved from the request and the store before
 /// anything is written.
@@ -230,30 +223,13 @@ enum Change {
     ConnectionTracking(ConnectionTrackingConfiguration),
     /// The new set of associated subnets.
     AssociatedSubnets(Vec<String>),
-    /// The new ENA Express configuration of the attachment that holds the interface.
-    EnaSrd(AttachmentEnaSrdSpecification),
-}
-
-/// One connection tracking timeout, held to the inclusive range its own member documents
-/// ([`TCP_ESTABLISHED_TIMEOUT_SECONDS`] and the two beside it).
-///
-/// A member the request left out asks for no timeout at all and is answered `None`; one
-/// outside its range is refused with `InvalidParameterValue` naming the member, the value
-/// and the range, the way this crate refuses every member value outside a documented bound.
-fn timeout_in_range(
-    member: &str,
-    value: Option<i32>,
-    (minimum, maximum): (i32, i32),
-) -> Result<Option<i32>, ModifyNetworkInterfaceAttributeError> {
-    match value {
-        Some(seconds) if !(minimum..=maximum).contains(&seconds) => {
-            Err(state::invalid_parameter_value(format!(
-                "Value ({seconds}) for parameter {member} is invalid. \
-                 It must be between {minimum} and {maximum} seconds"
-            )))
-        }
-        other => Ok(other),
-    }
+    /// The ENA Express settings of the attachment that holds the interface the request names:
+    /// per setting either a new value or `None` for "left as it stands", the way the connection
+    /// tracking timeouts beside it are read.
+    EnaSrd {
+        ena_srd_enabled: Option<bool>,
+        ena_srd_udp_enabled: Option<bool>,
+    },
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -719,27 +695,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                          not be read back",
                     ));
                 };
-                let tracking = ConnectionTrackingConfiguration {
-                    tcp_established_timeout: timeout_in_range(
-                        "tcpEstablishedTimeout",
-                        asked.tcp_established_timeout,
-                        TCP_ESTABLISHED_TIMEOUT_SECONDS,
-                    )?,
-                    udp_stream_timeout: timeout_in_range(
-                        "udpStreamTimeout",
-                        asked.udp_stream_timeout,
-                        UDP_STREAM_TIMEOUT_SECONDS,
-                    )?,
-                    udp_timeout: timeout_in_range(
-                        "udpTimeout",
-                        asked.udp_timeout,
-                        UDP_TIMEOUT_SECONDS,
-                    )?,
-                };
-                if tracking.tcp_established_timeout.is_none()
-                    && tracking.udp_stream_timeout.is_none()
-                    && tracking.udp_timeout.is_none()
-                {
+                let tracking = state::requested_connection_tracking(asked)?;
+                if state::connection_tracking_is_empty(&tracking) {
                     return Err(state::missing_parameter(format!(
                         "The parameter {ATTRIBUTE_CONNECTION_TRACKING_SPECIFICATION} must \
                          name a timeout to set: tcpEstablishedTimeout, udpStreamTimeout or \
@@ -785,12 +742,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // attached to the instance" (`EnaSrdSpecification`): ENA Express is a
                 // setting of the ATTACHMENT — the shape the attachment reports it under is
                 // `AttachmentEnaSrdSpecification` — so an interface that nothing holds has
-                // none to update.
+                // none to update. Recorded behaviour: EC2 answers that with
+                // `OperationNotPermitted` and its own fixed sentence, which names no
+                // interface, so nothing of the request is echoed into it.
                 if !holding_attachment {
-                    return Err(state::invalid_parameter_combination(format!(
-                        "The network interface '{network_interface_id}' is not attached to \
-                         an instance, so its ENA Express configuration cannot be updated"
-                    )));
+                    return Err(state::interface_is_not_attached());
                 }
                 let Some(asked) = input.ena_srd_specification.as_ref() else {
                     return Err(state::internal_error(
@@ -798,14 +754,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                          read back",
                     ));
                 };
-                Change::EnaSrd(AttachmentEnaSrdSpecification {
+                // Each of the two settings is a setting of its own, so a request naming one
+                // sets that one and leaves the other as the attachment holds it — the same
+                // reading the connection tracking specification above takes of ITS members.
+                // What a request that names a setting for the FIRST time gets is the OFF the
+                // attach gives an unnamed one ([`state::requested_ena_srd_specification`]).
+                Change::EnaSrd {
                     ena_srd_enabled: asked.ena_srd_enabled,
-                    ena_srd_udp_specification: asked.ena_srd_udp_specification.as_ref().map(
-                        |udp| AttachmentEnaSrdUdpSpecification {
-                            ena_srd_udp_enabled: udp.ena_srd_udp_enabled,
-                        },
-                    ),
-                })
+                    ena_srd_udp_enabled: asked
+                        .ena_srd_udp_specification
+                        .as_ref()
+                        .and_then(|udp| udp.ena_srd_udp_enabled),
+                }
             }
             // The arms above are every member of [`MODIFIABLE_ATTRIBUTES`], and the one
             // attribute was selected from that list, so nothing else reaches here.
@@ -910,16 +870,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             Change::ConnectionTracking(tracking) => {
-                interface.connection_tracking_configuration = Some(tracking);
+                // "A connection tracking specification"
+                // (`ModifyNetworkInterfaceAttributeRequest$ConnectionTrackingSpecification`)
+                // names the timeouts to SET: each of its three members is a timeout of its own,
+                // so a request naming one sets that one and leaves the others as the interface
+                // holds them, rather than taking them away. Recorded behaviour: an interface
+                // whose timeouts were set one call at a time reports all of them.
+                let held = interface
+                    .connection_tracking_configuration
+                    .get_or_insert_with(ConnectionTrackingConfiguration::default);
+                for (asked, held) in [
+                    (
+                        tracking.tcp_established_timeout,
+                        &mut held.tcp_established_timeout,
+                    ),
+                    (tracking.udp_stream_timeout, &mut held.udp_stream_timeout),
+                    (tracking.udp_timeout, &mut held.udp_timeout),
+                ] {
+                    if asked.is_some() {
+                        *held = asked;
+                    }
+                }
             }
             Change::AssociatedSubnets(subnets) => interface.associated_subnets = Some(subnets),
-            Change::EnaSrd(specification) => {
+            Change::EnaSrd {
+                ena_srd_enabled,
+                ena_srd_udp_enabled,
+            } => {
                 let Some(attachment) = interface.attachment.as_mut() else {
                     return Err(state::internal_error(
                         "the attachment checked a moment ago could not be read back",
                     ));
                 };
-                attachment.ena_srd_specification = Some(specification);
+                // The settings the request NAMED, over the ones the attachment holds: an
+                // attachment given its first ENA Express configuration here gets the same
+                // shape an attach gives one, with the setting nobody asked for OFF.
+                let held = attachment
+                    .ena_srd_specification
+                    .get_or_insert_with(|| state::requested_ena_srd_specification(None, None));
+                if let Some(enabled) = ena_srd_enabled {
+                    held.ena_srd_enabled = Some(enabled);
+                }
+                if let Some(enabled) = ena_srd_udp_enabled {
+                    held.ena_srd_udp_specification = Some(AttachmentEnaSrdUdpSpecification {
+                        ena_srd_udp_enabled: Some(enabled),
+                    });
+                }
             }
         }
 

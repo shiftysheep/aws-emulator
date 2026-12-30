@@ -107,7 +107,7 @@ pub const PLUS_RECOVERY_PERIOD: Duration = Duration::from_secs(14 * 24 * 60 * 60
 /// (`InitiatePointInTimeRecovery`), reported through
 /// [`feature_unavailable_in_tier_message`] the way every other tier refusal of
 /// this service is.
-pub const POINT_IN_TIME_RECOVERY_FEATURE: &str = "Point In Time Recovery";
+pub const POINT_IN_TIME_RECOVERY_FEATURE: &str = "Point-In-Time Recovery";
 
 /// How many recovery previews of ONE pool may be created in
 /// [`RECOVERY_PREVIEW_EXPIRY_SPAN`]: "You can create up to three recovery
@@ -194,11 +194,15 @@ pub const RECOVERY_DURING_IMPORT_MESSAGE: &str =
     "You can't initiate a recovery while a user import job is in progress in your user pool.";
 
 /// The message a `ResourceNotFoundException` carries for a `RestoreId` the
-/// addressed pool holds no recovery under, stated the way this service states
-/// every absent resource ([`user_pool_not_found_message`]).
+/// addressed pool holds no recovery under.
+///
+/// A recovery is a RESTORE ORDER of the pool, which is the noun Amazon Cognito
+/// states it by: the fixed text is `Restore order ` and ` does not exist.`,
+/// wrapping the `RestoreId` the request carried. One function, so the describe,
+/// the cancel and the start cannot word one lookup three ways.
 #[must_use]
 pub fn restoration_not_found_message(restore_id: &str) -> String {
-    format!("Restoration {restore_id} does not exist.")
+    format!("Restore order {restore_id} does not exist.")
 }
 
 /// The message an `InvalidParameterException` carries for a recovery whose
@@ -206,12 +210,78 @@ pub fn restoration_not_found_message(restore_id: &str) -> String {
 /// apply the recovery with a `StartPointInTimeRecovery` request"
 /// (`InitiatePointInTimeRecovery`), so a recovery in any other status is not one
 /// to apply, and the refusal reports the status it is in.
+///
+/// The fixed text names the status a recovery is applied from and ends in the
+/// clause that carries the recovery's CURRENT status, read from the stored
+/// record.
 #[must_use]
 pub fn recovery_not_startable_message(status: &str) -> String {
     format!(
-        "A recovery is applied only in the {RESTORE_STATUS_PREVIEW_GENERATED} status; this \
-         recovery is in the {status} status."
+        "Restore order must be in {RESTORE_STATUS_PREVIEW_GENERATED} status to start recovery. \
+         Current: {status}"
     )
+}
+
+/// The message a request that WRITES a pool is refused with while a recovery of
+/// that pool is outstanding: "Amazon Cognito pauses write operations in the user
+/// pool" while the preview is being generated or stands and "write operations in
+/// the user pool remain paused until the recovery is complete"
+/// (`InitiatePointInTimeRecovery`, `StartPointInTimeRecovery`). Entirely fixed
+/// text: nothing of the request or of the recovery appears in it.
+pub const RECOVERY_PAUSES_WRITES_MESSAGE: &str =
+    "Cannot modify user pool resources while point-in-time recovery is in progress.";
+
+/// The message a `FeatureUnavailableInTierException` carries for a recovery
+/// point further back than the pool's feature plan recovers, when a DEARER plan
+/// recovers that far: the obstacle is the plan rather than the value, so the
+/// refusal names the window the pool's own plan serves and the plan the request
+/// would need.
+///
+/// `window` is the recovery period of the plan the pool is on
+/// ([`recovery_period`]), stated in hours the way the published windows are
+/// quoted, and `tier` the `UserPoolTierType` value of the plan that does recover
+/// that far.
+#[must_use]
+pub fn recovery_point_needs_tier_message(window: Duration, tier: &str) -> String {
+    let hours = window.as_secs() / 3600;
+    format!(
+        "Point-in-time recovery to a restore point older than {hours} hours requires the {tier} \
+         pricing tier."
+    )
+}
+
+/// The cheapest feature plan whose recovery window is WIDER than `period`, or
+/// `None` when no plan recovers further back than that.
+///
+/// What a refusal of a recovery point past the pool's own window names: the plan
+/// a caller would have to be on for that point, which is why such a point is a
+/// plan limitation rather than a bad value — and on the plan with the widest
+/// window there is no such plan, so the point is outside every published window.
+#[must_use]
+fn plan_recovering_further_back(period: Duration) -> Option<&'static str> {
+    RECOVERY_PERIODS
+        .iter()
+        .find(|(_, window)| *window > period)
+        .map(|(tier, _)| *tier)
+}
+
+/// Why a recovery point is not one a pool may be recovered to: the refusal it
+/// earns, as the error class that refusal belongs to.
+///
+/// Two classes, because two different things can be wrong: a value outside every
+/// published window is a bad parameter, while a value only a DEARER feature plan
+/// recovers to is a limitation of the plan the pool is on —
+/// `FeatureUnavailableInTierException` is thrown "when a feature that you
+/// attempted to use or configure isn't included in your user pool's current
+/// feature plan" (this service's model), which is exactly that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoveryPointRefusal {
+    /// The point is outside every published window, or earlier than the pool
+    /// itself: a bad parameter, carrying this sentence.
+    InvalidParameter(String),
+    /// The point lies inside a dearer plan's window and outside the pool's own:
+    /// a plan limitation, carrying this sentence.
+    FeatureUnavailableInTier(String),
 }
 
 /// The message an `InvalidParameterException` carries for a recovery whose
@@ -228,6 +298,20 @@ pub fn recovery_not_cancellable_message(status: &str) -> String {
     )
 }
 
+/// The feature plans that serve point-in-time recovery, CHEAPEST FIRST, each
+/// with the window it recovers over: "your user pool must be on the Essentials or
+/// Plus feature plan. With the Essentials feature plan, you can recover your user
+/// pool to a point in time up to 1 day in the past. With the Plus feature plan,
+/// you can recover up to 14 days in the past" (`InitiatePointInTimeRecovery`).
+///
+/// One table, so the window a pool recovers over ([`recovery_period`]) and the
+/// plan a point past that window would need ([`plan_recovering_further_back`])
+/// cannot disagree about which plan serves what.
+const RECOVERY_PERIODS: [(&str, Duration); 2] = [
+    (ESSENTIALS_USER_POOL_TIER, ESSENTIALS_RECOVERY_PERIOD),
+    (PLUS_USER_POOL_TIER, PLUS_RECOVERY_PERIOD),
+];
+
 /// How far back a pool on `tier` may recover, or `None` when that feature plan
 /// does not serve point-in-time recovery at all: "Your user pool must be on the
 /// Essentials or Plus feature plan. With the Essentials feature plan, you can
@@ -239,13 +323,10 @@ pub fn recovery_not_cancellable_message(status: &str) -> String {
 /// ([`user_pool_tier_includes`]), so it recovers nothing.
 #[must_use]
 pub fn recovery_period(tier: &str) -> Option<Duration> {
-    if tier == PLUS_USER_POOL_TIER {
-        Some(PLUS_RECOVERY_PERIOD)
-    } else if tier == ESSENTIALS_USER_POOL_TIER {
-        Some(ESSENTIALS_RECOVERY_PERIOD)
-    } else {
-        None
-    }
+    RECOVERY_PERIODS
+        .iter()
+        .find(|(plan, _)| *plan == tier)
+        .map(|(_, window)| *window)
 }
 
 /// `at` as the instant it names, or `None` when it names none this host can
@@ -436,13 +517,24 @@ impl Restoration {
     /// The SUMMARY view a listing renders of this recovery as of `now`: "A
     /// summary of a point-in-time recovery of a user pool"
     /// (`RestorationDescriptionType`), which carries the recovery's id, its
-    /// status and its recovery point and no preview.
+    /// status, its recovery point and the end of the period of changes the
+    /// recovery reverts, and no preview.
+    ///
+    /// `TriggerTimestamp` is reported on every listed recovery for the reason
+    /// the member states: "the recovery reverts changes to user data that
+    /// occurred between `RestoreTimestamp` and `TriggerTimestamp`"
+    /// (`RestorationType.TriggerTimestamp`), so a summary without it names one
+    /// end of that period and not the other. The published model snapshot
+    /// declares the summary without the member and AWS answers it, so the shape
+    /// is declared from this crate's overlay model
+    /// (`smithy-model/LOCAL-ADDITIONS.md`).
     #[must_use]
     pub fn to_restoration_description_type(&self, now: SystemTime) -> RestorationDescriptionType {
         RestorationDescriptionType {
             restore_id: Some(self.restore_id.clone()),
             restore_status: Some(self.status(now).to_string()),
             restore_timestamp: Some(to_date_time(self.restore_timestamp)),
+            trigger_timestamp: Some(to_date_time(self.trigger_timestamp)),
         }
     }
 }
@@ -507,23 +599,85 @@ impl UserPool {
     /// A feature plan that serves no recovery at all admits no recovery point,
     /// which the tier gate of the initiating operation answers ahead of this
     /// question with its own modelled refusal.
+    ///
+    /// A point further back than the pool's OWN plan recovers is refused as the
+    /// PLAN limitation it is where a dearer plan recovers further back
+    /// ([`plan_recovering_further_back`]), and as a bad parameter where none
+    /// does: "with the Essentials feature plan, you can recover your user pool to
+    /// a point in time up to 1 day in the past. With the Plus feature plan, you
+    /// can recover up to 14 days in the past" (`InitiatePointInTimeRecovery`), so
+    /// a point past the window of any plan but the widest is served by a feature
+    /// plan this pool is not on rather than by no plan at all.
     #[must_use]
-    pub fn recovery_point_refusal(&self, point: SystemTime, now: SystemTime) -> Option<String> {
-        let outside = Some(RECOVERY_POINT_OUTSIDE_PERIOD_MESSAGE.to_string());
-        let Some(period) = recovery_period(&self.user_pool_tier) else {
-            return outside;
-        };
+    pub fn recovery_point_refusal(
+        &self,
+        point: SystemTime,
+        now: SystemTime,
+    ) -> Option<RecoveryPointRefusal> {
+        let outside = Some(RecoveryPointRefusal::InvalidParameter(
+            RECOVERY_POINT_OUTSIDE_PERIOD_MESSAGE.to_string(),
+        ));
         let latest = now
             .checked_sub(MINIMUM_RECOVERY_POINT_AGE)
             .unwrap_or(UNIX_EPOCH);
-        let earliest = now.checked_sub(period).unwrap_or(UNIX_EPOCH);
-        if point > latest || point < earliest {
+        if point > latest {
             return outside;
         }
+        let Some(period) = recovery_period(&self.user_pool_tier) else {
+            return outside;
+        };
+        let earliest = now.checked_sub(period).unwrap_or(UNIX_EPOCH);
+        if point < earliest {
+            return match plan_recovering_further_back(period) {
+                Some(tier) => Some(RecoveryPointRefusal::FeatureUnavailableInTier(
+                    recovery_point_needs_tier_message(period, tier),
+                )),
+                None => outside,
+            };
+        }
         if point < self.creation_date {
-            return Some(RECOVERY_POINT_BEFORE_POOL_MESSAGE.to_string());
+            return Some(RecoveryPointRefusal::InvalidParameter(
+                RECOVERY_POINT_BEFORE_POOL_MESSAGE.to_string(),
+            ));
         }
         None
+    }
+
+    /// Whether this pool's WRITES are paused as of `now`, which they are while a
+    /// recovery of it is outstanding.
+    ///
+    /// "Amazon Cognito pauses write operations in the user pool and generates a
+    /// recovery preview" (`InitiatePointInTimeRecovery`) and "write operations in
+    /// the user pool remain paused until the recovery is complete"
+    /// (`StartPointInTimeRecovery`), which is the span a recovery is ACTIVE over
+    /// ([`Restoration::is_active`]): the three statuses the model documents the
+    /// pause for, and no other. A cancel "resumed write operations"
+    /// (`RestorationType.RestoreStatus`), and so does an expiry or a completed
+    /// restore, so the pause lifts with the recovery and needs nothing cleared.
+    /// A pure read.
+    #[must_use]
+    pub fn writes_paused_for_recovery(&self, now: SystemTime) -> bool {
+        self.active_restoration(now).is_some()
+    }
+
+    /// This pool's recoveries MOST RECENT FIRST, which is the order a listing
+    /// reports them in: "the response lists the most recent recoveries first"
+    /// (`ListPointInTimeRecoveries`).
+    ///
+    /// A recovery's `TriggerTimestamp` is when it was initiated, so that instant
+    /// is what "most recent" orders by; two initiated at the very same instant
+    /// are ordered by their `RestoreId`, so the order is total and the page a
+    /// pagination token indexes into is stable. A pure read.
+    #[must_use]
+    pub fn restorations_most_recent_first(&self) -> Vec<&Restoration> {
+        let mut ordered: Vec<&Restoration> = self.restorations.values().collect();
+        ordered.sort_by(|left, right| {
+            right
+                .trigger_timestamp
+                .cmp(&left.trigger_timestamp)
+                .then_with(|| left.restore_id.cmp(&right.restore_id))
+        });
+        ordered
     }
 
     /// The recovery PREVIEW of recovering this pool to `point`: for each type of

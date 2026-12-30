@@ -1223,6 +1223,17 @@ pub fn tabled_order_by_key<'s>(declared: &[&'s str], key: impl Fn(&str) -> Strin
 /// `cassandra` and `ec2` another, and each bucket is read in VALUE order, which the
 /// declaration-first chain of [`in_tabled_enum_order`] does not produce.
 ///
+/// The values do not come from nowhere: they are HANDED to the listing in a table of their own,
+/// one SIZED for the count rather than grown to it ([`handed_enum_table_buckets`]), and the
+/// listed table is filled by walking that one. So the order a chain carries two colliding values
+/// in is the HANDED table's order of them, which is their value order only while the two widths
+/// agree — as they do for every count away from a doubling boundary, the fifteen-value set above
+/// included. A set at such a boundary is listed in ascending listed bucket, then ascending
+/// handed bucket, then by value: a twenty-four-value set still fits in thirty-two buckets, so
+/// the listed table keeps that width while the handed one takes sixty-four, and two values
+/// sharing a listed bucket but not a handed one are read in handed-bucket order rather than in
+/// value order.
+///
 /// The order is computed from the declared values and their count alone, so it belongs to the
 /// enumerated TYPE and not to a member, an operation or a depth, and a type a model gains needs
 /// no row anywhere. The CLAUSE stays the framework's: this only re-orders what goes into it.
@@ -1249,12 +1260,53 @@ pub fn in_tabled_enum_order_by_value(violation: &Violation) -> Violation {
 /// [`Violation`].
 ///
 /// The values are put into the table in their own order, so the order they arrived in does not
-/// reach the result: this is [`tabled_enum_order`] over the same values sorted.
+/// reach the result.
+///
+/// They reach the listed table by way of the one they are HANDED IN
+/// ([`handed_enum_table_buckets`]), so a value set wide enough for the two widths to part is
+/// listed in ascending listed bucket, then in ascending handed bucket, then by the value's own
+/// text — the first two agreeing for every count whose widths agree, which is why a set at no
+/// doubling boundary is listed exactly as one table alone would list it.
 #[must_use]
 pub fn tabled_enum_order_by_value<S: AsRef<str>>(declared: &[S]) -> Vec<&str> {
     let mut filled: Vec<&str> = declared.iter().map(AsRef::as_ref).collect();
+    // The table the values are HANDED IN, filled from the values themselves and walked to
+    // fill the one the clause is listed from: sorted by value, then STABLY by handed bucket,
+    // so two values sharing a handed bucket keep their own order inside its chain.
     filled.sort_unstable();
+    let handed = handed_enum_table_buckets(filled.len());
+    filled.sort_by_cached_key(|value| {
+        crate::submitted_collections::map_entry_bucket(value, handed)
+    });
     tabled_order_by_key(&filled, |value| value.to_owned())
+}
+
+/// How wide the table a front door is HANDED an enumerated type's admissible values in is:
+/// sized ONCE for the count it is given rather than grown to it.
+///
+/// The second of the two widths behind [`in_tabled_enum_order_by_value`]. A table GROWN to a
+/// count starts at [`crate::submitted_collections::MAP_ENTRY_TABLE_MIN_BUCKETS`] and doubles
+/// once the values put into it pass three quarters of its width
+/// ([`crate::submitted_collections::map_entry_table_buckets`]); a table sized for a count up
+/// front takes the power of two at or above one more than four thirds of it, so that the count
+/// fits under three quarters of the width with nothing to grow. The two agree for most counts
+/// and part at a doubling boundary: twenty-four values still FIT in thirty-two buckets, which a
+/// grown table therefore keeps, while a table sized for twenty-four up front takes sixty-four.
+///
+/// The width is a function of the COUNT alone, so it belongs to the enumerated type exactly as
+/// the listed table's width does.
+#[must_use]
+pub fn handed_enum_table_buckets(values: usize) -> usize {
+    let min = crate::submitted_collections::MAP_ENTRY_TABLE_MIN_BUCKETS;
+    // Three quarters of the width must exceed the count, so the width wanted is one more than
+    // four thirds of it, rounded up to a power of two and never below the minimum.
+    let wanted = (values / 3 * 4 + values % 3 + 1).max(min);
+    let mut buckets = min;
+    // The guard keeps the doubling inside `usize` for a count no model could carry anyway.
+    while buckets < wanted && buckets <= usize::MAX / 2 {
+        buckets *= 2;
+    }
+    buckets
 }
 
 /// The clause a front door states a violation with by NAMING the member, where the
@@ -2127,7 +2179,7 @@ pub fn aws_validation_refusal_withholding(
     refusal: &Refusal,
     withholds_value: impl Fn(&str) -> bool,
 ) -> Option<Refused> {
-    stated_refusal(refusal, unanchored, |violation| {
+    stated_refusal(refusal, &unanchored, &|violation: &Violation| {
         withholds_value(&violation.path)
     })
 }
@@ -2148,7 +2200,7 @@ pub fn aws_validation_refusal_withholding_violations(
     refusal: &Refusal,
     withholds_value: impl Fn(&Violation) -> bool,
 ) -> Option<Refused> {
-    stated_refusal(refusal, unanchored, withholds_value)
+    stated_refusal(refusal, &unanchored, &withholds_value)
 }
 
 /// [`aws_validation_refusal_withholding_violations`], with the `@pattern` rendering chosen by
@@ -2168,7 +2220,7 @@ pub fn aws_validation_refusal_withholding_violations_with(
     quote_pattern: impl Fn(&str) -> String,
     withholds_value: impl Fn(&Violation) -> bool,
 ) -> Option<Refused> {
-    stated_refusal(refusal, quote_pattern, withholds_value)
+    stated_refusal(refusal, &quote_pattern, &withholds_value)
 }
 
 /// [`aws_validation_refusal_withholding`], with the `@pattern` rendering chosen by the
@@ -2184,7 +2236,7 @@ pub fn aws_validation_refusal_withholding_with(
     quote_pattern: impl Fn(&str) -> String,
     withholds_value: impl Fn(&str) -> bool,
 ) -> Option<Refused> {
-    stated_refusal(refusal, quote_pattern, |violation| {
+    stated_refusal(refusal, &quote_pattern, &|violation: &Violation| {
         withholds_value(&violation.path)
     })
 }
@@ -2205,7 +2257,7 @@ pub fn aws_validation_refusal_with(
     // Nothing is withheld unless a service says so: the model trait that decides it is not
     // in the runtime schemas, so a caller that does not pass the decision gets the
     // framework's value half on every clause, exactly as before.
-    stated_refusal(refusal, quote_pattern, |_| false)
+    stated_refusal(refusal, &quote_pattern, &|_: &Violation| false)
 }
 
 /// [`aws_validation_refusal_with`], with ONE constraint class's clause restated by the
@@ -2227,7 +2279,12 @@ pub fn aws_validation_refusal_restating_with(
     quote_pattern: impl Fn(&str) -> String,
     restate_clause: impl Fn(&Violation) -> Option<String>,
 ) -> Option<Refused> {
-    restating_stated_refusal(refusal, quote_pattern, |_| false, restate_clause)
+    restating_stated_refusal(
+        refusal,
+        &quote_pattern,
+        &|_: &Violation| false,
+        &restate_clause,
+    )
 }
 
 /// The refusal a service states for a value one of its own `@pattern`s does not admit,
@@ -2571,12 +2628,17 @@ pub fn api_parameter_path(path: &str) -> String {
 /// rendered, so no clause is rewritten inside an already-rendered message (which would
 /// rescan and reallocate the whole message once per violation), and the count the envelope
 /// states is bounded by [`restated_violations`].
+///
+/// The choices arrive as `&dyn Fn`, the way [`grouped_refusal`]'s do: the entry points above
+/// are generic so a caller passes a closure, and this body is compiled ONCE for all of them
+/// rather than once per call site — every service in the workspace reaches it, and each copy
+/// is code in every binary that links them.
 fn stated_refusal(
     refusal: &Refusal,
-    quote_pattern: impl Fn(&str) -> String,
-    withholds_value: impl Fn(&Violation) -> bool,
+    quote_pattern: &dyn Fn(&str) -> String,
+    withholds_value: &dyn Fn(&Violation) -> bool,
 ) -> Option<Refused> {
-    restating_stated_refusal(refusal, quote_pattern, withholds_value, |_| None)
+    restating_stated_refusal(refusal, quote_pattern, withholds_value, &|_| None)
 }
 
 /// [`stated_refusal`] with one more choice: `restate_clause`, asked about each violation as
@@ -2588,9 +2650,9 @@ fn stated_refusal(
 /// [`stated_refusal`] renders, so a restated class cannot drift into a second envelope.
 fn restating_stated_refusal(
     refusal: &Refusal,
-    quote_pattern: impl Fn(&str) -> String,
-    withholds_value: impl Fn(&Violation) -> bool,
-    restate_clause: impl Fn(&Violation) -> Option<String>,
+    quote_pattern: &dyn Fn(&str) -> String,
+    withholds_value: &dyn Fn(&Violation) -> bool,
+    restate_clause: &dyn Fn(&Violation) -> Option<String>,
 ) -> Option<Refused> {
     let clauses = restating_stated_clauses(refusal, quote_pattern, withholds_value, restate_clause);
     if clauses.is_empty() {
@@ -2619,7 +2681,7 @@ pub fn stated_clauses(
     quote_pattern: impl Fn(&str) -> String,
     withholds_value: impl Fn(&Violation) -> bool,
 ) -> Vec<String> {
-    restating_stated_clauses(refusal, quote_pattern, withholds_value, |_| None)
+    restating_stated_clauses(refusal, &quote_pattern, &withholds_value, &|_| None)
 }
 
 /// [`stated_clauses`] with the one more choice [`restating_stated_refusal`] takes:
@@ -2627,9 +2689,9 @@ pub fn stated_clauses(
 /// whole clause.
 fn restating_stated_clauses(
     refusal: &Refusal,
-    quote_pattern: impl Fn(&str) -> String,
-    withholds_value: impl Fn(&Violation) -> bool,
-    restate_clause: impl Fn(&Violation) -> Option<String>,
+    quote_pattern: &dyn Fn(&str) -> String,
+    withholds_value: &dyn Fn(&Violation) -> bool,
+    restate_clause: &dyn Fn(&Violation) -> Option<String>,
 ) -> Vec<String> {
     let Refusal::Invalid(violations) = refusal else {
         return Vec::new();
@@ -2637,7 +2699,7 @@ fn restating_stated_clauses(
     // Every clause is the framework's, bar a class the caller restates; a COLLECTION's length
     // clause then drops its value half, which the framework has no way to leave out (a clause
     // carrying no value reads `Value null at …`, which is how an ABSENT member is stated).
-    restated_violations(violations, &quote_pattern)
+    restated_violations(violations, quote_pattern)
         .iter()
         .map(|violation| {
             let stated = restate_clause(violation).or_else(|| {

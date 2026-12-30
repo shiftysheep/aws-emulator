@@ -424,6 +424,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let gateway_arn = gateway.gateway_arn.clone();
+        // "The name must be unique within the gateway": a rename onto a name
+        // another target of this gateway already holds is the same conflict a
+        // create under that name gets, worded by the one helper both share
+        // (`crate::state::gateway_target_name_conflict`). A request restating the
+        // name this target already carries renames nothing and collides with
+        // nothing.
+        if let Some(name) = &input.name {
+            if gateway
+                .targets
+                .values()
+                .any(|target| target.name == *name && target.target_id != input.target_id)
+            {
+                return Err(UpdateGatewayTargetErrorModeled::ConflictException(
+                    crate::state::gateway_target_name_conflict(name),
+                )
+                .into());
+            }
+        }
         // A target whose deletion was accepted in between is on its way out and
         // is no longer there to reconfigure, so it is the same modelled 404 a
         // target id naming nothing gets.

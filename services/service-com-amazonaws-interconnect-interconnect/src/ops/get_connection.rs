@@ -151,8 +151,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // through another Region's endpoint is not a connection this endpoint
         // holds.
         let found = {
-            let mut store = state.lock();
-            store.materialise_due_transitions(::std::time::Instant::now());
+            let store = crate::state::settled_store(&state, ::std::time::Instant::now());
             store
                 .connection_in(&region, &input.identifier)
                 .map(|stored| stored.connection.clone())

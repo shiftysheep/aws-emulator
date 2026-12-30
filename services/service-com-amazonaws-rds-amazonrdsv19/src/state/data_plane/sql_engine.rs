@@ -332,6 +332,9 @@ pub struct EngineError {
     /// The error number and SQLSTATE the MySQL wire reports this refusal under, where the
     /// CONDITION names one of its own ([`EngineError::with_mysql_error`]).
     pub mysql_error: Option<(u16, &'static str)>,
+    /// The error number and severity class the SQL SERVER wire reports this refusal under,
+    /// where the CONDITION names one of its own ([`EngineError::with_tds_error`]).
+    pub tds_error: Option<(u32, u8)>,
     /// What this refusal is ABOUT beside its sentence: the constraint the row violated and
     /// where the server was when it failed, which PostgreSQL carries in FIELDS of its own
     /// rather than inside the message ([`RefusalFields`]).
@@ -385,6 +388,7 @@ impl EngineError {
             offset: None,
             sqlstate: None,
             mysql_error: None,
+            tds_error: None,
             about: None,
             said: None,
         }
@@ -471,6 +475,16 @@ impl EngineError {
     #[must_use]
     pub fn with_mysql_error(mut self, number: u16, state: &'static str) -> Self {
         self.mysql_error = Some((number, state));
+        self
+    }
+
+    /// The same failure, reported on the SQL Server wire under `number` and severity `class`:
+    /// the error number that engine defines for this statement class, where it is not the one
+    /// the kind alone carries — a database that already exists is error 1801 and not the 2714
+    /// an object of any other kind takes.
+    #[must_use]
+    pub fn with_tds_error(mut self, number: u32, class: u8) -> Self {
+        self.tds_error = Some((number, class));
         self
     }
 

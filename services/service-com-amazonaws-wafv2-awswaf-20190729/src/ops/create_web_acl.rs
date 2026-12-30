@@ -404,6 +404,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
+        // A data protection names the request component it protects, and the three field
+        // types that address ONE key of a component name WHICH key in `FieldKeys`: a
+        // protection of one of those types that names no key protects nothing at all, so
+        // the create is refused rather than storing a configuration that redacts nothing
+        // (`crate::state::data_protection_refusal`).
+        if let Some(refusal) =
+            crate::state::data_protection_refusal(input.data_protection_config.as_ref())
+        {
+            crate::state::audit(
+                "CreateWebACL",
+                &input.scope,
+                &input.name,
+                "",
+                &format!(
+                    "WAFInvalidParameterException: {}",
+                    refusal.message.clone().unwrap_or_default()
+                ),
+            );
+            return Err(CreateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
+        }
+
         // A setting the namespace being created in does not OFFER is answered before the
         // entries of the settings it does offer are judged: the challenge SDK injection map
         // belongs to the global namespace alone — "the setting is not available for regional

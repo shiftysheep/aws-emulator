@@ -12,8 +12,11 @@
 //! Each table row names itself and carries the whole expected sentence, because the
 //! sentence is what a client parses and asserts on. Every other clause the boundary
 //! validator produces — one about a scalar member, one about the collection's own
-//! `@length` — keeps its own path and its own value half, which the last two tests pin
-//! so the rewording cannot leak past the elements it is about.
+//! `@length` — keeps its own member path, which the last two tests pin so the rewording
+//! cannot leak past the elements it is about. NO clause reads the submitted value back,
+//! and a clause about a scalar member quotes the expression the endpoint publishes (the
+//! model's `@pattern` without the pair of anchors written around it), while the nested
+//! set a grouped clause states quotes each requirement as the element shape declares it.
 
 use std::sync::Arc;
 
@@ -248,13 +251,14 @@ async fn an_element_constraint_is_reported_at_its_collection_member() {
     }
 }
 
-/// A clause about a SCALAR member is the framework's own: it quotes the value the
-/// request sent and names that member's path, and only the constraint the value broke.
+/// A clause about a SCALAR member names that member's own path and only the constraint
+/// the value broke — and, like every other clause this endpoint states, none of the value
+/// the request sent.
 ///
-/// The rows are the two scalar members of the operation the elements rule is reported
+/// The rows are the scalar members of the operation the elements rule is reported
 /// on, so one request cannot be rewritten by the other rule by accident.
 #[tokio::test]
-async fn a_scalar_members_clause_keeps_its_value_and_its_own_path() {
+async fn a_scalar_members_clause_keeps_its_own_path_and_states_no_value() {
     let router = router();
 
     // (case, the request, the clause the refusal states)
@@ -266,8 +270,8 @@ async fn a_scalar_members_clause_keeps_its_value_and_its_own_path() {
                 "ComponentName": "web tier!",
                 "ResourceList": [INSTANCE_ARN],
             }),
-            "Value 'web tier!' at 'componentName' failed to satisfy constraint: \
-             Member must satisfy regular expression pattern: ^[\\d\\w\\-_\\.+]*$",
+            "Value at 'componentName' failed to satisfy constraint: \
+             Member must satisfy regular expression pattern: [\\d\\w\\-_\\.+]*",
         ),
         (
             "a resource group name the pattern rejects",
@@ -276,8 +280,8 @@ async fn a_scalar_members_clause_keeps_its_value_and_its_own_path() {
                 "ComponentName": "web-tier",
                 "ResourceList": [INSTANCE_ARN],
             }),
-            "Value 'rg/slash' at 'resourceGroupName' failed to satisfy constraint: \
-             Member must satisfy regular expression pattern: ^[a-zA-Z0-9\\.\\-_]*$",
+            "Value at 'resourceGroupName' failed to satisfy constraint: \
+             Member must satisfy regular expression pattern: [a-zA-Z0-9\\.\\-_]*",
         ),
         (
             "a component name below the length minimum",
@@ -286,7 +290,7 @@ async fn a_scalar_members_clause_keeps_its_value_and_its_own_path() {
                 "ComponentName": "",
                 "ResourceList": [INSTANCE_ARN],
             }),
-            "Value '' at 'componentName' failed to satisfy constraint: \
+            "Value at 'componentName' failed to satisfy constraint: \
              Member must have length greater than or equal to 1",
         ),
     ];
@@ -300,7 +304,7 @@ async fn a_scalar_members_clause_keeps_its_value_and_its_own_path() {
 
 /// One request breaking a scalar member's constraint AND a collection element's earns
 /// both clauses in one envelope: the elements clause once however many elements
-/// offended, the scalar clause with its own value, and the count the envelope states is
+/// offended, the scalar clause at its own member, and the count the envelope states is
 /// the number of clauses.
 #[tokio::test]
 async fn a_scalar_clause_and_an_element_clause_share_one_envelope() {
@@ -331,8 +335,8 @@ async fn a_scalar_clause_and_an_element_clause_share_one_envelope() {
     let mut stated: Vec<&str> = clauses.split("; ").collect();
     stated.sort_unstable();
     let mut expected = vec![
-        "Value 'web tier!' at 'componentName' failed to satisfy constraint: \
-         Member must satisfy regular expression pattern: ^[\\d\\w\\-_\\.+]*$",
+        "Value at 'componentName' failed to satisfy constraint: \
+         Member must satisfy regular expression pattern: [\\d\\w\\-_\\.+]*",
         element_clause.as_str(),
     ];
     expected.sort_unstable();
@@ -389,4 +393,75 @@ async fn a_collections_own_constraint_and_a_valid_list_are_left_alone() {
         "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: \
          Member must have length less than or equal to 200",
     );
+}
+
+/// RULE: a clause names the member and the requirement it broke and reads NONE of the
+/// submitted value back, and it quotes a `@pattern` as the endpoint publishes it — the
+/// model's expression without the pair of anchors written around a whole-value pattern.
+///
+/// The rows span what the rule generalises over: the kind of the member (a string, an
+/// integer), which constraint it broke (a `@range` ceiling, a `@length` floor, a
+/// `@length` ceiling, a `@pattern`), the shape of what it submitted (empty, long,
+/// numeric) and how many clauses one request earns — the paginated listings' own two
+/// members, which every `List*` operation of this service takes.
+#[tokio::test]
+async fn a_clause_names_the_member_and_reads_no_value_back() {
+    let router = router();
+
+    // One past `PaginationToken`'s declared maximum of 1024
+    // (`smithy_query(query="shape",shape="PaginationToken")`), and otherwise a value its
+    // `@pattern` accepts, so what this row breaks is the length bound.
+    let too_long = "q".repeat(1025);
+
+    // (case, operation, the request, the clauses the refusal states, in order)
+    let cases: &[(&str, &str, Value, &[&str])] = &[
+        (
+            "a page size above the modelled range",
+            "ListComponents",
+            json!({ "ResourceGroupName": "rg", "MaxResults": 41 }),
+            &["Value at 'maxResults' failed to satisfy constraint: \
+               Member must have value less than or equal to 40"],
+        ),
+        (
+            "a page size below the modelled range",
+            "ListApplications",
+            json!({ "MaxResults": 0 }),
+            &["Value at 'maxResults' failed to satisfy constraint: \
+               Member must have value greater than or equal to 1"],
+        ),
+        (
+            "a pagination token with no text at all",
+            "ListComponents",
+            json!({ "ResourceGroupName": "rg", "NextToken": "" }),
+            &[
+                "Value at 'nextToken' failed to satisfy constraint: \
+                 Member must have length greater than or equal to 1",
+                "Value at 'nextToken' failed to satisfy constraint: \
+                 Member must satisfy regular expression pattern: .+",
+            ],
+        ),
+        (
+            "a pagination token one character past the length maximum",
+            "ListComponents",
+            json!({ "ResourceGroupName": "rg", "NextToken": too_long }),
+            &["Value at 'nextToken' failed to satisfy constraint: \
+               Member must have length less than or equal to 1024"],
+        ),
+    ];
+
+    for (case, operation, request, clauses) in cases {
+        let (status, body) = call(&router, operation, request.clone()).await;
+        let count = clauses.len();
+        let plural = if count == 1 { "error" } else { "errors" };
+        let expected = format!(
+            "{count} validation {plural} detected: {}",
+            clauses.join("; ")
+        );
+        assert_refused(case, status, &body, &expected);
+        assert!(
+            !error_message(&body).contains(&format!("'{}'", "q".repeat(8))),
+            "case {case:?}: no clause reads the submitted value back, got {:?}",
+            error_message(&body)
+        );
+    }
 }

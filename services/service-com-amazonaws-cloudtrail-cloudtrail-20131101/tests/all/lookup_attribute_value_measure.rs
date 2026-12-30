@@ -2,14 +2,14 @@
 
 //! `LookupEvents`: what an `AttributeValue`'s LENGTH decides about a lookup.
 //!
-//! The rule under test: a lookup attribute's value is read as the filter it names only while it
-//! measures inside the length its member publishes (`@length` 1..2000, which the member's doc
-//! repeats and qualifies with four characters it says count two each), and the measure is that
-//! weighing — every character counts one, except `'_'`, `' '`, `','` and `'\n'`, which count two.
-//! A value outside that bound names no filter and is refused with
-//! `InvalidLookupAttributesException` (HTTP 400): at the floor, a value of no characters, in the
-//! absent-value words; past the ceiling, in the published-limit words, extended by the weighing
-//! rule when the weighing is what carried the value past it.
+//! The rule under test: a lookup attribute's value is read as the filter it names WHATEVER its
+//! length, and only the FLOOR of the length its member publishes (`@length` 1..2000) refuses a
+//! lookup — a value of no characters names nothing to filter on and is refused with
+//! `InvalidLookupAttributesException` (HTTP 400) in the absent-value words. A value at, past or
+//! far past the published maximum — including one the member's own doc would weigh past it, the
+//! four characters it says count two each (`'_'`, `' '`, `','`, `'\n'`) — is a filter like any
+//! other: the lookup is SERVED and answers the events that carry the value, which for a value no
+//! recorded event carries is the empty page.
 //!
 //! Every case goes over the wire through the shared [`super::emulator`] harness, so what is
 //! asserted is what a client sees: the HTTP status, the error code and the body.
@@ -31,19 +31,6 @@ const REFUSED_CODE: &str = "InvalidLookupAttributesException";
 /// CloudTrail's fixed sentence for a lookup attribute whose VALUE it cannot read.
 const UNREADABLE_VALUE: &str = "Lookup attribute value cannot be null or empty.";
 
-/// CloudTrail's fixed sentence for a value whose plain characters already pass the published
-/// maximum, written out here as the suite's own text.
-const VALUE_TOO_LONG: &str = "The maximum attribute value length is 2000 characters.";
-
-/// CloudTrail's fixed sentence for a value that passes the published maximum only once the four
-/// characters are weighed twice: the sentence above, extended by the rule the member's doc
-/// states. Written out here as the suite's own text, as the one above is.
-const VALUE_TOO_LONG_WEIGHED: &str = concat!(
-    "The maximum attribute value length is 2000 characters. ",
-    "The following characters ('_', ' ', ',', '\\n') count as two characters ",
-    "towards this limit.",
-);
-
 /// The maximum the member publishes:
 /// `smithy_query(query="shape",shape="LookupAttribute")` -> `AttributeValue` `@length` 1..2000,
 /// and the member's own doc repeats it ("the maximum length for the `AttributeValue` is 2000
@@ -53,7 +40,8 @@ const PUBLISHED_MAXIMUM: usize = 2_000;
 
 /// The characters the same doc qualifies that maximum with ("The following characters ('_',
 /// ' ', ',', '\n') count as two characters towards the 2000 character limit"), written here as
-/// the suite's own list: each of them is weighed twice, so the rows carry every one.
+/// the suite's own list: a value built from them is the one a weighing of that maximum would
+/// have refused first, so the rows carry every one.
 const DOUBLE_WEIGHED: [char; 4] = ['_', ' ', ',', '\n'];
 
 /// One value a lookup filters on: how it is built, under which key, and the sentence the
@@ -71,10 +59,9 @@ fn repeated(character: char, count: usize) -> String {
     std::iter::repeat_n(character, count).collect()
 }
 
-/// RULE: a lookup is served for an attribute value that measures inside the published maximum —
+/// RULE: a lookup is SERVED for an attribute value of any length the member's own floor admits —
 /// and a value no event carries selects nothing, so the page it answers is empty — while a value
-/// that measures past it is refused with the published-limit sentence, which states the weighing
-/// rule as well when the weighing is what carried it past.
+/// of no characters is refused in the absent-value words.
 ///
 /// The rows differ along what the rule generalises over: whether the value's length is under the
 /// published maximum, at it, one past it or far past it, whether a plain count or the documented
@@ -82,7 +69,7 @@ fn repeated(character: char, count: usize) -> String {
 /// stands in the value, how wide the characters are in bytes, and which lookup key carries the
 /// value.
 #[tokio::test]
-async fn an_attribute_value_is_read_as_a_filter_only_inside_the_published_measure() {
+async fn an_attribute_value_of_any_length_above_the_floor_is_read_as_a_filter() {
     let mut rows: Vec<Case> = vec![
         Case {
             case: "a value of exactly the published maximum in plain characters".to_string(),
@@ -94,22 +81,21 @@ async fn an_attribute_value_is_read_as_a_filter_only_inside_the_published_measur
             case: "a value one plain character past the published maximum".to_string(),
             key: "EventName",
             value: repeated('q', PUBLISHED_MAXIMUM + 1),
-            refused_with: Some(VALUE_TOO_LONG),
+            refused_with: None,
         },
         Case {
             case: "a value far past the published maximum in plain characters".to_string(),
             key: "EventName",
             value: repeated('q', PUBLISHED_MAXIMUM * 2),
-            refused_with: Some(VALUE_TOO_LONG),
+            refused_with: None,
         },
         Case {
             // Plain characters AT the published count, plus two of the characters the doc says
-            // count twice: past the maximum by the raw count already, so the weighing is not
-            // what carried it past.
+            // count twice: past the maximum by the raw count already.
             case: "a value mixing plain and weighed characters past the maximum".to_string(),
             key: "ResourceName",
             value: format!("{} ,", repeated('q', PUBLISHED_MAXIMUM)),
-            refused_with: Some(VALUE_TOO_LONG),
+            refused_with: None,
         },
         Case {
             // 1996 plain characters and two weighed ones: exactly the published measure.
@@ -125,7 +111,7 @@ async fn an_attribute_value_is_read_as_a_filter_only_inside_the_published_measur
             case: "a value one multi-byte character past the published maximum".to_string(),
             key: "Username",
             value: repeated('\u{4e2d}', PUBLISHED_MAXIMUM + 1),
-            refused_with: Some(VALUE_TOO_LONG),
+            refused_with: None,
         },
         Case {
             case: "a value of the published maximum in multi-byte characters".to_string(),
@@ -141,8 +127,8 @@ async fn an_attribute_value_is_read_as_a_filter_only_inside_the_published_measur
         },
     ];
     // Each of the four characters the doc qualifies the maximum with alike: at half the published
-    // maximum such a value measures exactly the maximum, and one character more carries it past —
-    // through the weighing alone, which is what the refusal then states.
+    // maximum such a value would measure exactly the maximum under that weighing, and one
+    // character more would carry it past — and a lookup is served for every one of them.
     for weighed in DOUBLE_WEIGHED {
         rows.push(Case {
             case: format!("a value of {weighed:?}, at half the published maximum"),
@@ -154,7 +140,7 @@ async fn an_attribute_value_is_read_as_a_filter_only_inside_the_published_measur
             case: format!("a value of {weighed:?}, one past half the published maximum"),
             key: "EventSource",
             value: repeated(weighed, PUBLISHED_MAXIMUM / 2 + 1),
-            refused_with: Some(VALUE_TOO_LONG_WEIGHED),
+            refused_with: None,
         });
         rows.push(Case {
             case: format!("two short of the published count, ending in {weighed:?}"),
@@ -166,13 +152,13 @@ async fn an_attribute_value_is_read_as_a_filter_only_inside_the_published_measur
             case: format!("the published count in plain characters led by {weighed:?}"),
             key: "AccessKeyId",
             value: format!("{weighed}{}", repeated('q', PUBLISHED_MAXIMUM)),
-            refused_with: Some(VALUE_TOO_LONG),
+            refused_with: None,
         });
         rows.push(Case {
             case: format!("one short of the published count, ending in {weighed:?}"),
             key: "EventId",
             value: format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM - 1)),
-            refused_with: Some(VALUE_TOO_LONG_WEIGHED),
+            refused_with: None,
         });
     }
 
@@ -237,15 +223,24 @@ async fn an_empty_attribute_value_is_refused_whatever_key_carries_it() {
     }
 }
 
-/// RULE: the ceiling is refused whichever key carries the value — how long a value measures is a
-/// property of the value alone, so it is judged before the domain of its key, and a value past
-/// the ceiling under a key whose domain it is also outside carries the length sentence.
+/// RULE: a value past the published maximum is judged only by the DOMAIN of its key — the one
+/// thing a value's characters decide — so a long value under a key that reads free text serves a
+/// lookup, while the same value under the boolean key is refused as an attribute that is not
+/// valid.
 #[tokio::test]
-async fn the_ceiling_is_refused_before_the_domain_of_the_key() {
+async fn a_long_value_is_judged_only_by_the_domain_of_its_key() {
+    /// CloudTrail's fixed sentence for a value outside the domain its key filters on.
+    const NOT_VALID: &str = "Lookup attribute key is invalid.";
+
     let emulator = Emulator::new();
-    // "ReadOnly" filters on a boolean, so a long value is outside its domain as well; every other
-    // key reads free text.
-    for key in ["ReadOnly", "EventName", "ResourceType", "EventId"] {
+    // "ReadOnly" filters on a boolean, so a long value is outside its domain; every other key
+    // reads free text and the lookup is served.
+    for (key, refused_with) in [
+        ("ReadOnly", Some(NOT_VALID)),
+        ("EventName", None),
+        ("ResourceType", None),
+        ("EventId", None),
+    ] {
         let case = format!("one character past the published maximum under {key:?}");
         let value = repeated('q', PUBLISHED_MAXIMUM + 1);
         let reply = emulator
@@ -254,12 +249,24 @@ async fn the_ceiling_is_refused_before_the_domain_of_the_key() {
                 &json!({"LookupAttributes": [{"AttributeKey": key, "AttributeValue": value}]}),
             )
             .await;
-        reply.expect_error(&case, REFUSED_STATUS, REFUSED_CODE);
-        assert_eq!(
-            reply.message(),
-            VALUE_TOO_LONG,
-            "case {case:?}: expected the published-limit sentence, got {:?}",
-            reply.message()
-        );
+        match refused_with {
+            Some(sentence) => {
+                reply.expect_error(&case, REFUSED_STATUS, REFUSED_CODE);
+                assert_eq!(
+                    reply.message(),
+                    sentence,
+                    "case {case:?}: expected the not-valid sentence, got {:?}",
+                    reply.message()
+                );
+            }
+            None => {
+                let answered = reply.expect_ok(&case).clone();
+                let events = answered.get("Events").and_then(Value::as_array);
+                assert!(
+                    events.is_some_and(Vec::is_empty),
+                    "case {case:?}: expected a served, empty page, got {answered:?}"
+                );
+            }
+        }
     }
 }

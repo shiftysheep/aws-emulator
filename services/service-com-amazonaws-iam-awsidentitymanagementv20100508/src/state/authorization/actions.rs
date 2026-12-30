@@ -579,5 +579,9 @@ pub const CREATE_WORKLOAD_IDENTITY_TEMPLATE: &str = "iam:CreateWorkloadIdentityT
 /// `iam:GetWorkloadIdentityTemplate`.
 pub const GET_WORKLOAD_IDENTITY_TEMPLATE: &str = "iam:GetWorkloadIdentityTemplate";
 
+/// `iam:GetWorkloadIdentityTemplateAttestationPolicy`.
+pub const GET_WORKLOAD_IDENTITY_TEMPLATE_ATTESTATION_POLICY: &str =
+    "iam:GetWorkloadIdentityTemplateAttestationPolicy";
+
 /// `iam:DeleteWorkloadIdentityTemplate`.
 pub const DELETE_WORKLOAD_IDENTITY_TEMPLATE: &str = "iam:DeleteWorkloadIdentityTemplate";

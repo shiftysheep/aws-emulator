@@ -513,7 +513,16 @@ impl Emulator {
         .await
     }
 
-    async fn delete_message(&self, bearer: &str, channel: &str, message_id: &str) -> Reply {
+    /// `DeleteChannelMessage`: `DELETE /channels/{ChannelArn}/messages/{MessageId}`.
+    ///
+    /// `pub(crate)` because the sibling suite that spans WHICH callers hold a message
+    /// deletion drives this ONE binding rather than carrying another copy.
+    pub(crate) async fn delete_message(
+        &self,
+        bearer: &str,
+        channel: &str,
+        message_id: &str,
+    ) -> Reply {
         self.call(
             bearer,
             "DELETE",
@@ -540,7 +549,9 @@ impl Emulator {
     }
 
     /// Send one message as the creator and return its id.
-    async fn seeded_message(&self, channel: &str, token: &str) -> String {
+    ///
+    /// `pub(crate)` for the reason [`Self::delete_message`] is.
+    pub(crate) async fn seeded_message(&self, channel: &str, token: &str) -> String {
         let sent = self.send(CREATOR, channel, "hello", token).await;
         assert_eq!(
             sent.status, 201,

@@ -27,6 +27,11 @@ hex = { workspace = true }
 # Digests a create request's parameters into the idempotency fingerprint a reused
 # `ClientToken` is checked against (`state::request_fingerprint`).
 sha2 = { workspace = true }
+# The tree's shared wording of AWS's `ValidationException` envelope: the clauses, the
+# grouping of a refused collection ELEMENT onto its collection member, the element
+# constraint set read off this crate's own generated schemas, and the published order an
+# enum's value set is listed in (`service::validation`).
+service-common = { path = "../common" }
 # Launches and terminates the managed EC2 instance a WorkSpace Instance IS, over the
 # in-process callback into this emulator's own Amazon EC2 (`state::managed_ec2_instance`).
 aws-sdk-ec2 = { version = "1", default-features = false }

@@ -39,7 +39,10 @@ const INSTANCE_CLASS: &str = "db.m5.large";
 const AWS_ENDPOINT_DOMAIN: &str = ".rds.amazonaws.com";
 
 /// One engine this emulator runs no engine for, with the port its family is configured on when
-/// a create names none (`CreateDBInstance$Port`: Oracle 1521, SQL Server 1433, Db2 50000).
+/// a create names none (`CreateDBInstance$Port`: Oracle 1521, Db2 50000). The SQL Server
+/// engines are not among them: their endpoint is a listener this emulator answers the engine's
+/// own protocol on ([`crate::sqlserver_instance_tds_session`]), so such an instance publishes
+/// that socket's address rather than the address its create was reached at.
 struct UnservedEngine {
     engine: &'static str,
     default_port: u16,
@@ -50,7 +53,7 @@ const ENGINES: &[UnservedEngine] = &[
     UnservedEngine { engine: "oracle-ee-cdb", default_port: 1521 },
     UnservedEngine { engine: "oracle-se2-cdb", default_port: 1521 },
     UnservedEngine { engine: "oracle-se2", default_port: 1521 },
-    UnservedEngine { engine: "sqlserver-ex", default_port: 1433 },
+    UnservedEngine { engine: "oracle-ee", default_port: 1521 },
     UnservedEngine { engine: "db2-se", default_port: 50_000 },
 ];
 

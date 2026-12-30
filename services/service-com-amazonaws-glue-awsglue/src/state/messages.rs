@@ -1594,15 +1594,35 @@ pub fn auto_scaling_unsupported_for_worker_type(worker_type: &str) -> String {
     format!("Worker type {worker_type} not supported for autoScaling feature.")
 }
 
-/// A call on a job's upgrade ANALYSIS (`GetJobUpgradeAnalysis`, `StopJobUpgradeAnalysis`,
-/// `StartJobUpgradeAnalysis` giving consent) for an `AnalysisId` the job it names holds no
-/// analysis under — including an analysis another job holds, which is no analysis of this one.
+/// A READ of a job's upgrade analysis (`GetJobUpgradeAnalysis`) for an `AnalysisId` the job it
+/// names holds no analysis under — including an analysis another job holds, which is no analysis
+/// of this one.
 ///
-/// RECORDED constant, and the WHOLE message: the service states that the pairing of an analysis
-/// id and a job name resolves to nothing, and names NEITHER of them — so the refusal a client
-/// matches does not depend on what was asked, and the service discloses nothing about which job
-/// holds the analysis the caller named. There is no terminal period.
-pub const JOB_UPGRADE_ANALYSIS_NOT_FOUND: &str = "AnalysisId for job name is not found";
+/// RECORDED constant, and the WHOLE message: the read states that the ANALYSIS is what was not
+/// found rather than the job, which exists — a client that read the wrong subject would re-create
+/// the job instead of the analysis — and names neither the id nor the job, so the refusal a
+/// client matches does not depend on what was asked.
+pub const GET_JOB_UPGRADE_ANALYSIS_NOT_FOUND: &str = "Analysis Id for Job name is not found.";
+
+/// A STOP of a job's upgrade analysis (`StopJobUpgradeAnalysis`) for a pairing of an
+/// `AnalysisId` and a job name that resolves to no analysis.
+///
+/// RECORDED constant, and the WHOLE message: the stop states the same miss as the read above in
+/// its own words, naming neither value and ending in no period — each operation on an analysis
+/// states this miss as that operation states it, so none of the three borrows another's
+/// sentence.
+pub const STOP_JOB_UPGRADE_ANALYSIS_NOT_FOUND: &str = "AnalysisId for job name is not found";
+
+/// A `StartJobUpgradeAnalysis` recording a consent against a pairing of an `AnalysisId` and a job
+/// name that resolves to no analysis.
+///
+/// RECORDED template: fixed text around TWO variable parts — the analysis the request named and
+/// the job it was looked for under, both read off the request, which is all there is to name
+/// when nothing was found. Unlike the two sentences above, the resume states WHICH pairing it
+/// could not resolve.
+pub fn upgrade_analysis_not_found_for_job(analysis_id: &str, job_name: &str) -> String {
+    format!("Analysis {analysis_id} not found for job {job_name}.")
+}
 
 /// A `StartJobUpgradeAnalysis` that states an `UpgradeConsent` and no `AnalysisId`.
 ///

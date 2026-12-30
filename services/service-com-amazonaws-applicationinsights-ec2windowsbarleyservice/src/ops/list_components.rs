@@ -3,7 +3,9 @@
 //! @op ListComponents
 //! IMPLEMENTED: pages the parent application's stored components in
 //! `ComponentName` order, under the same `MaxResults` / `NextToken` rules as
-//! `ListApplications`.
+//! `ListApplications`. Each element is the one projection every operation that
+//! reports a component shares (`crate::state::Component::describe`), so a
+//! component reads the same here as it does through `DescribeComponent`.
 //!
 //! ## Shape of an operation
 //!

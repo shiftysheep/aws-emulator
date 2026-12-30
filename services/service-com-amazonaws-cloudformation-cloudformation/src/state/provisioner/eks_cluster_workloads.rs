@@ -696,7 +696,7 @@ pub(crate) fn eks_child_identity(
 /// answer, or `None` when it holds none (`ResourceNotFoundException`, judged on the CODE
 /// and never on a message — which is also the answer for a cluster that service no longer
 /// holds, since a deleted cluster takes its add-ons and node groups with it).
-async fn read_eks_child(
+pub(crate) async fn read_eks_child(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     identity: &EksChildIdentity,
@@ -713,7 +713,7 @@ async fn read_eks_child(
 
 /// Delete one child of a cluster at the URI that addresses it: a resource Amazon EKS no
 /// longer holds is already in the state the delete asks for.
-async fn delete_eks_child(
+pub(crate) async fn delete_eks_child(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     uri: &str,

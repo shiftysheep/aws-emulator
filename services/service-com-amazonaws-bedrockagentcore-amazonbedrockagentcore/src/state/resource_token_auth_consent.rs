@@ -22,7 +22,12 @@
 //!   published resolves to the session behind it;
 //! * the four documents below are what is served there: the session's own consent page, the
 //!   answer to a decision, a page naming no session at all for an address no live session of
-//!   this account stands behind, and one for a request recording no decision of this plane.
+//!   this account stands behind, and one for a request recording no decision of this plane;
+//! * [`resource_token_auth_completion_redirect`] composes the REDIRECT an authorization sends a
+//!   user back to for a flow that named an address to return to, which is where that session's
+//!   single-use completion code is published and nowhere else — the answer to the authorization
+//!   states it, so the application endpoint receiving the redirect is what can complete the
+//!   session.
 //!
 //! The address carries no credential of its own — the handed-out address is addressed by the
 //! pushed authorization request and by nothing else, which is how AWS words it — so the request
@@ -53,6 +58,12 @@ pub const RESOURCE_TOKEN_AUTH_REQUEST_URI_FIELD: &str = "request_uri";
 /// The query field the user's own decision travels in, on the address
 /// [`resource_token_auth_decision_url`] mints for each of the two decisions.
 pub const RESOURCE_TOKEN_AUTH_DECISION_FIELD: &str = "decision";
+
+/// The query field a session's single-use COMPLETION CODE travels back to the application in:
+/// the code is "append[ed] to the authorization redirect as the `completion_code` query
+/// parameter" (`smithy_query(query="doc", shape="CompleteResourceTokenAuthRequest",
+/// member="completionCode")`), and the application reads it off the redirect it received.
+pub const RESOURCE_TOKEN_AUTH_COMPLETION_CODE_FIELD: &str = "completion_code";
 
 /// The decision of a user who AUTHORIZES the flow, which is what makes its session
 /// confirmable.
@@ -156,6 +167,23 @@ fn consent_address(
     address
 }
 
+/// The REDIRECT a user who authorized the flow is sent back to: the address the flow named to
+/// return to, carrying the session's own completion code as the `completion_code` query field
+/// — which is the one place that code is published, so whatever received the redirect is what
+/// can complete the session.
+///
+/// The field is appended to whatever query the address already carries, and a minted code is
+/// unpadded base64url ([`super::mint_resource_token_completion_code`]), every character of
+/// which a query field carries as it stands (RFC 3986 §3.4), so the code needs no escaping to
+/// survive the round trip.
+#[must_use]
+pub fn resource_token_auth_completion_redirect(return_url: &str, completion_code: &str) -> String {
+    let separator = if return_url.contains('?') { '&' } else { '?' };
+    format!(
+        "{return_url}{separator}{RESOURCE_TOKEN_AUTH_COMPLETION_CODE_FIELD}={completion_code}"
+    )
+}
+
 /// Whether `uri` addresses this plane's consent page, whatever it carries in its query.
 ///
 /// Read off the request TARGET alone, in either the origin form (`/a/b?q`) or the absolute form
@@ -253,6 +281,23 @@ fn quoted(value: &str) -> String {
     format!("{value:?}")
 }
 
+/// The line an authorization states the redirect on: the address the flow named to return to,
+/// carrying the session's own completion code, for a session that has both — and no line at all
+/// for a flow that named no address, which has no redirect for a code to travel on and so is
+/// issued none.
+fn authorization_redirect_line(session: &ResourceTokenAuthSession) -> String {
+    match (
+        &session.resource_oauth2_return_url,
+        &session.completion_code,
+    ) {
+        (Some(return_url), Some(completion_code)) => format!(
+            "Return to: {}\n",
+            resource_token_auth_completion_redirect(return_url, completion_code)
+        ),
+        _ => String::new(),
+    }
+}
+
 /// The answer to a decision the user took: what was recorded, out of the session as it stands
 /// after it.
 ///
@@ -260,6 +305,13 @@ fn quoted(value: &str) -> String {
 /// states the instant of the FIRST authorization — a user cannot authorize one session twice.
 /// A stored name is written into the document QUOTED, for the reason
 /// [`resource_token_auth_consent_page`] states.
+///
+/// For a session whose flow named an address to return to, an authorization also states the
+/// REDIRECT that address receives ([`resource_token_auth_completion_redirect`]) — the one place
+/// the session's completion code is published, which is what the application reads it off. The
+/// address is stated unquoted, because it is one to be followed; it can forge no line of its
+/// own, since `ResourceOauth2ReturnUrlType`'s `^\w+:(\/?\/?)[^\s]+$` admits no whitespace at all
+/// (source: smithy_query query="operation" operation="GetResourceOauth2Token").
 #[must_use]
 pub fn resource_token_auth_decision_page(
     session: &ResourceTokenAuthSession,
@@ -271,12 +323,14 @@ pub fn resource_token_auth_decision_page(
              \n\
              Resource credential provider: {provider}\n\
              User: {user}\n\
-             User authorization recorded at: {at} (epoch seconds)\n",
+             User authorization recorded at: {at} (epoch seconds)\n\
+             {redirect}",
             provider = quoted(&session.resource_credential_provider_name),
             user = quoted(&session.user_id),
             at = session
                 .authorized_at
                 .map_or_else(String::new, |at| super::unix_seconds(at).to_string()),
+            redirect = authorization_redirect_line(session),
         ),
         ResourceTokenAuthDecision::Deny => format!(
             "The user authorized nothing. No user authorization was recorded, so this \
@@ -334,15 +388,18 @@ mod tests {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
     }
 
-    /// One session of this plane, as the initiation records one.
+    /// One session of this plane, as the initiation records one for a flow that named no
+    /// address to return to — so its authorization issues no completion code.
     fn session(authorized: Option<SystemTime>) -> ResourceTokenAuthSession {
         ResourceTokenAuthSession {
             workload_name: "demo.agent".to_string(),
             resource_credential_provider_name: "partner-api".to_string(),
             user_id: "user-1".to_string(),
+            resource_oauth2_return_url: None,
             issued_at: now(),
             expires_at: now() + super::super::RESOURCE_TOKEN_AUTH_SESSION_TTL,
             authorized_at: authorized,
+            completion_code: None,
             confirmed_at: None,
             seq: 1,
         }
@@ -585,5 +642,94 @@ mod tests {
             "case \"a user id carrying a line break\": expected only this plane's own address to \
              be stated, got {page:?}"
         );
+    }
+
+    /// RULE: a session's completion code is published on the REDIRECT the flow's own return
+    /// address receives, as the `completion_code` query field, and nowhere else — not on the
+    /// consent page a user opens, and not on the answer to a session that was issued no code.
+    ///
+    /// The rows span the address the redirect is composed on: one carrying no query of its own,
+    /// one that already carries a query field, and one carrying a path alone.
+    #[test]
+    fn the_completion_code_is_published_on_the_redirect_alone() {
+        let code = "Ab-cD_0123456789";
+        let cases: Vec<(&str, &str, String)> = vec![
+            (
+                "an address carrying no query",
+                "https://app.example/return",
+                format!("https://app.example/return?completion_code={code}"),
+            ),
+            (
+                "an address that already carries a query field",
+                "https://app.example/return?state=opaque",
+                format!("https://app.example/return?state=opaque&completion_code={code}"),
+            ),
+            (
+                "an address that is a path alone",
+                "myapp://return",
+                format!("myapp://return?completion_code={code}"),
+            ),
+        ];
+        for (case, return_url, expected) in cases {
+            let redirect = resource_token_auth_completion_redirect(return_url, code);
+            assert_eq!(
+                redirect, expected,
+                "case {case:?}: expected {expected:?}, got {redirect:?}"
+            );
+        }
+
+        // The answer to the authorization of a session with a redirect states it, so whatever
+        // received the redirect is what holds the code.
+        let mut with_redirect = session(Some(now()));
+        with_redirect.resource_oauth2_return_url = Some("https://app.example/return".to_string());
+        with_redirect.completion_code = Some(code.to_string());
+        let answered =
+            resource_token_auth_decision_page(&with_redirect, ResourceTokenAuthDecision::Allow);
+        assert!(
+            answered.contains(&format!(
+                "Return to: https://app.example/return?completion_code={code}\n"
+            )),
+            "case \"the answer to an authorization with a redirect\": expected the redirect to be \
+             stated, got {answered:?}"
+        );
+
+        // Nothing else publishes it: not the page a user opens, not the answer to a declined
+        // authorization, and not the answer for a session that was issued no code.
+        let allow = resource_token_auth_decision_address(
+            "https://127.0.0.1:9297",
+            "urn:ietf:params:oauth:request_uri:0123456789abcdef",
+            ResourceTokenAuthDecision::Allow,
+        );
+        let deny = resource_token_auth_decision_address(
+            "https://127.0.0.1:9297",
+            "urn:ietf:params:oauth:request_uri:0123456789abcdef",
+            ResourceTokenAuthDecision::Deny,
+        );
+        for (case, document) in [
+            (
+                "the consent page of a session that holds a code",
+                resource_token_auth_consent_page(&with_redirect, &allow, &deny),
+            ),
+            (
+                "the answer to a declined authorization",
+                resource_token_auth_decision_page(
+                    &with_redirect,
+                    ResourceTokenAuthDecision::Deny,
+                ),
+            ),
+            (
+                "the answer for a session that was issued no code",
+                resource_token_auth_decision_page(
+                    &session(Some(now())),
+                    ResourceTokenAuthDecision::Allow,
+                ),
+            ),
+        ] {
+            assert!(
+                !document.contains(code)
+                    && !document.contains(RESOURCE_TOKEN_AUTH_COMPLETION_CODE_FIELD),
+                "case {case:?}: expected no completion code to be published, got {document:?}"
+            );
+        }
     }
 }

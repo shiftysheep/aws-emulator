@@ -180,9 +180,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             EXPORT_IMAGE_TASK_TAGGABLE_RESOURCE, ExportImageTaskRecord, MAX_CLIENT_TOKEN_CHARS,
             MAX_STORED_BYTES, MAX_STORED_EXPORT_IMAGE_TASKS, TRANSITION_DELAY,
             export_image_task_payload_bytes, exportable_image_id_is_well_formed,
-            invalid_image_id_parameter, invalid_s3_bucket_name, missing_parameter, request_region,
-            require_service_state, require_visible_image, resource_count_exceeded,
-            s3_bucket_name_is_well_formed, tags_from_specifications,
+            invalid_export_disk_image_format, invalid_image_id_parameter, invalid_s3_bucket_name,
+            missing_parameter, request_region, require_service_state, require_visible_image,
+            resource_count_exceeded, s3_bucket_name_is_well_formed, tags_from_specifications,
             unusable_vm_import_service_role,
         };
 
@@ -215,13 +215,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The disk image format" (`ExportImageRequest$DiskImageFormat`): the formats EC2
         // exports an AMI in are the members of the modelled `DiskImageFormat` enum, so a value
         // outside it names no format at all. The boundary validator refuses a spelling outside
-        // the enum; this is the backstop that keeps one the store would then report from
-        // reaching the task.
+        // the enum in VM Import/Export's own words for a parameter it cannot read
+        // ([`crate::state::invalid_vm_import_parameter_message`]); this is the backstop that
+        // keeps one the store would then report from reaching the task, and answers the same
+        // sentence so the two sides of dispatch cannot drift apart.
         if !DISK_IMAGE_FORMAT_VALUES.contains(&input.disk_image_format.as_str()) {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{format}' for diskImageFormat",
-                format = input.disk_image_format,
-            )));
+            return Err(invalid_export_disk_image_format(&input.disk_image_format));
         }
 
         // "A description of the image being exported. The maximum length is 255 characters"
@@ -256,6 +255,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_s3_bucket_name());
         }
 
+        // "The name of the role that grants VM Import/Export permission to export images to
+        // your Amazon S3 bucket. If this parameter is not specified, the default role is named
+        // 'vmimport'" (`ExportImageRequest$RoleName`): the export WRITES the image into that
+        // bucket under that role, so a role the account cannot hand VM Import/Export is one no
+        // export could ever run under and the call is refused before a task exists. The same
+        // resolution the two imports take, which refuses only on what IAM ANSWERED and stays
+        // silent when there is no IAM to ask. Asked BEFORE the `ImageId` is read at all —
+        // recorded behaviour: a request whose role cannot be handed to VM Import/Export is
+        // answered that refusal whatever image it names, rather than being told about the id.
+        if let Some(refusal) =
+            unusable_vm_import_service_role(ctx, &region, input.role_name.as_deref()).await
+        {
+            return Err(refusal);
+        }
+
         // "The ID of the image" (`ExportImageRequest$ImageId`): the FORM of that id is a fact
         // of the request, so it is read here, before anything is looked up under it — and this
         // operation's validator answers a value outside the AMI ids EC2 issues with the
@@ -279,19 +293,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             EXPORT_IMAGE_TASK_TAGGABLE_RESOURCE,
             Self::NAME,
         )?;
-
-        // "The name of the role that grants VM Import/Export permission to export images to
-        // your Amazon S3 bucket. If this parameter is not specified, the default role is named
-        // 'vmimport'" (`ExportImageRequest$RoleName`): the export WRITES the image into that
-        // bucket under that role, so a role the account cannot hand VM Import/Export is one no
-        // export could ever run under and the call is refused before a task exists. The same
-        // resolution the two imports take, which refuses only on what IAM ANSWERED and stays
-        // silent when there is no IAM to ask.
-        if let Some(refusal) =
-            unusable_vm_import_service_role(ctx, &region, input.role_name.as_deref()).await
-        {
-            return Err(refusal);
-        }
 
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();

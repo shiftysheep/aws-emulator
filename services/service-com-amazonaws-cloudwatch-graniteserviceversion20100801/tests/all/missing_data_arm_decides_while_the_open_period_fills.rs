@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHAT a metric alarm reports while the only period its series has been published into is the
-//! one the clock is still IN, end to end over the wire.
+//! WHAT a metric alarm reports while its series holds no datapoint at all, and what happens once
+//! one is published into the period the clock is still IN, end to end over the wire.
 //!
-//! ONE rule, asserted over a table: **an evaluation grades the periods of its range that have
-//! CLOSED, so the closed periods of a series first published into a moment ago hold no datapoint
-//! at all, and what they leave the alarm in is its `TreatMissingData` arm's to say — the two arms
-//! that SUBSTITUTE a datapoint for a period that held none decide the alarm at the first
+//! ONE rule, asserted over a table: **what the periods of an evaluation's range that hold no
+//! datapoint leave the alarm in is its `TreatMissingData` arm's to say — the two arms that
+//! SUBSTITUTE a datapoint for a period that held none decide the alarm at the first
 //! evaluation it is owed (`breaching` "treated as breaching the threshold", `notBreaching`
 //! "treated as being within the threshold"), while the two that substitute nothing leave it where
 //! it stands (`ignore`, under which "the current alarm state is maintained", and the default
-//! `missing`). Either way the first evaluation whose range REACHES the published datapoint decides
+//! `missing`). Either way the first evaluation whose range REACHES a published datapoint decides
 //! over that datapoint, and the explanation the alarm then reports names it — even where that
 //! evaluation computes the state the arm had already put the alarm in.**
 //!
@@ -26,9 +25,10 @@
 //! datapoint, and the record of one real datapoints decided names them.
 //!
 //! Why it matters beyond one request: a series ANOTHER service publishes starts the same way — a
-//! cluster whose Container Insights setting was just turned on publishes its first counts into the
-//! period the clock is in — so an alarm a client configures over such a series reports the state
-//! its arm implies straight away rather than only once the first period of that series has closed.
+//! cluster whose Container Insights setting was just turned on has published nothing yet — so an
+//! alarm a client configures over such a series reports the state its arm implies straight away,
+//! and the first count that cluster publishes, into the period the clock is in, is what takes that
+//! verdict over.
 //!
 //! The rows differ along what the rule generalises over: the missing-data arm (all four documented
 //! values), the alarm's `Period` (each sub-minute cadence and the minute), the direction of the
@@ -37,10 +37,7 @@
 //! apart.
 //!
 //! Every wait polls the CONDITION with a generous deadline; nothing here asserts how long a step
-//! took. A row publishes only once enough of its own period is still ahead
-//! ([`crate::harness::wait_for_period_room`]) — the period a datapoint falls in is fixed by its
-//! time stamp, so the publish, the write and the read after them have to land in the period the
-//! row placed that datapoint in.
+//! took.
 
 use std::time::{Duration, Instant};
 
@@ -48,8 +45,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    build_router, described_alarm, now_secs, ok, wait_for_evaluation, wait_for_period_room,
-    AlarmKind,
+    build_router, described_alarm, now_secs, ok, wait_for_evaluation, AlarmKind,
 };
 
 /// The customer namespace every row publishes into.
@@ -74,18 +70,11 @@ const INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
 
 /// How long a row waits for the verdict over its published datapoint, and how often it looks.
 ///
-/// The wait covers the CLOSE of the period that datapoint landed in — a minute for the widest row
-/// here — and the evaluation behind it, with room to spare: a row that never grades the datapoint
-/// fails on what it last read instead of hanging.
+/// The wait covers the evaluation the publish makes due, with room to spare: a row that never
+/// grades the datapoint fails on what it last read instead of hanging.
 const GRADED_WITHIN: Duration = Duration::from_secs(150);
 /// See [`GRADED_WITHIN`].
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
-
-/// How much of a row's period must still be ahead when it publishes: enough for the publish, the
-/// alarm write and the read after the evaluation delay to all land while the period the datapoint
-/// fell in is STILL open, and never the whole period
-/// ([`crate::harness::wait_for_period_room`]).
-const OPEN_PERIOD_ROOM_SECS: f64 = 8.0;
 
 /// One row: the arm, the cadence, the comparison, the value published into the open period, and
 /// what each of the two verdicts over it must be.
@@ -100,9 +89,9 @@ struct Row {
     /// `MetricAlarm$ComparisonOperator`, and the value published for the row to be graded on.
     comparison: &'static str,
     value: f64,
-    /// The state the row must report while the only period its series holds a datapoint for is
-    /// still open — its arm's verdict over a window holding nothing, or the state the creation
-    /// left behind for an arm that substitutes nothing.
+    /// The state the row must report while its series holds no datapoint at all — its arm's
+    /// verdict over a window holding nothing, or the state the creation left behind for an arm
+    /// that substitutes nothing.
     before_grading: &'static str,
     /// The state the verdict over the published datapoint reaches.
     after_grading: &'static str,
@@ -187,7 +176,7 @@ fn dimensions(index: usize) -> Value {
 const HIGH_RESOLUTION: i64 = 1;
 
 /// Publish the row's one datapoint, stamped at the instant of the call — inside the period the
-/// clock is in, which is the period no evaluation running now grades.
+/// clock is in, which a sliding window's range advances into.
 async fn publish(router: &MultiServiceRouter, row: &Row, index: usize) {
     ok(
         router,
@@ -285,26 +274,23 @@ async fn graded_over_the_datapoint(
 /// evaluation its write owes, the arm that substitutes nothing leaves it where it stands, and the
 /// evaluation that reaches the published datapoint decides over that datapoint and says so.
 #[tokio::test]
-async fn the_missing_data_arm_decides_while_the_period_just_published_into_is_still_open() {
+async fn the_missing_data_arm_decides_until_a_datapoint_is_published_into_the_open_period() {
     let router = build_router();
     let mut names: Vec<String> = Vec::with_capacity(ROWS.len());
 
     for (index, row) in ROWS.iter().enumerate() {
-        let case = row.case;
         let name = format!("open-period-arm-{index}");
-        #[allow(clippy::cast_precision_loss)]
-        let period = row.period as f64;
-        // Enough of this row's period still ahead for the publish, the write and the read after
-        // the evaluation delay to land inside the period the datapoint falls in.
-        wait_for_period_room(period, OPEN_PERIOD_ROOM_SECS).await;
-        publish(&router, row, index).await;
         given_alarm(&router, row, index, &name).await;
+        names.push(name);
+    }
 
-        // The evaluation the write owes has now run, and the period the datapoint fell in is
-        // still open: what the row reports is what its own arm makes of a window holding
-        // nothing, and the record of a state an arm decided names no datapoint.
-        wait_for_evaluation();
-        let alarm = reported(&router, case, &name).await;
+    // The evaluation each write owes has now run, over a series holding no datapoint at all: what
+    // a row reports is what its own arm makes of windows holding nothing, and the record of a
+    // state an arm decided names no datapoint.
+    wait_for_evaluation();
+    for (row, name) in ROWS.iter().zip(&names) {
+        let case = row.case;
+        let alarm = reported(&router, case, name).await;
         assert_eq!(
             state_of(&alarm),
             row.before_grading,
@@ -317,12 +303,16 @@ async fn the_missing_data_arm_decides_while_the_period_just_published_into_is_st
             "case {case:?}: a state no datapoint decided must be explained by a record naming \
              none, got {alarm}"
         );
-        names.push(name);
     }
 
-    // And once the period that datapoint landed in has closed, every row's verdict is the one
-    // over the datapoint, explained by a record that names it — including the row whose arm had
-    // already put it in that same state, where only the record tells the two apart.
+    // Each row now publishes one datapoint into the period the clock is in.
+    for (index, row) in ROWS.iter().enumerate() {
+        publish(&router, row, index).await;
+    }
+
+    // The evaluation that reaches that datapoint takes the arm's verdict over: every row's state is
+    // the one over the datapoint, explained by a record that names it — including the row whose arm
+    // had already put it in that same state, where only the record tells the two apart.
     for (row, name) in ROWS.iter().zip(&names) {
         let case = row.case;
         let alarm = graded_over_the_datapoint(&router, case, name, row.value).await;

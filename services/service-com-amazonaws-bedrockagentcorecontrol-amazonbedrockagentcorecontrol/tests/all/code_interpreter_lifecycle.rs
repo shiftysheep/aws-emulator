@@ -555,8 +555,8 @@ async fn create_code_interpreter_refuses_a_duplicate_name_and_vpc_mode_without_a
 }
 
 /// A `clientToken` replayed against `CreateCodeInterpreter` answers with the interpreter
-/// it first produced, and an id naming no interpreter is the modelled 404 on both the
-/// read and the delete.
+/// it first produced, the SAME token presented with other members is the modelled conflict,
+/// and an id naming no interpreter is the modelled 404 on both the read and the delete.
 #[tokio::test]
 async fn a_replayed_client_token_mints_one_interpreter_and_an_unknown_id_is_not_found() {
     let router = router();
@@ -573,10 +573,12 @@ async fn a_replayed_client_token_mints_one_interpreter_and_an_unknown_id_is_not_
         "the first create succeeds, got {status} ({first})"
     );
 
-    // (case, the replayed body)
-    let rows: [(&str, Value); 2] = [
-        ("the same request again", body.clone()),
+    // (case, the body sent again, the status it is answered with)
+    let rows: [(&str, Value, u16); 2] = [
+        ("the same request again", body.clone(), 202),
         (
+            // One token stands for ONE request: presented with other members it asks for an
+            // interpreter this service never created under it, which is refused.
             "the same token with other members changed",
             json!({
                 "name": "onceInterpreter",
@@ -584,21 +586,24 @@ async fn a_replayed_client_token_mints_one_interpreter_and_an_unknown_id_is_not_
                 "description": "changed",
                 "networkConfiguration": {"networkMode": "SANDBOX"}
             }),
+            409,
         ),
     ];
 
-    for (case, replayed) in rows {
+    for (case, replayed, expected) in rows {
         let (status, answered) = create_code_interpreter(&router, &replayed).await;
         assert_eq!(
-            status, 202,
-            "case {case:?}: a replayed token is not an error, got {status} ({answered})"
+            status, expected,
+            "case {case:?}: expected HTTP {expected}, got {status} ({answered})"
         );
-        assert_eq!(
-            text(&answered, "codeInterpreterId"),
-            text(&first, "codeInterpreterId"),
-            "case {case:?}: a replayed token answers with the first interpreter, got {}",
-            text(&answered, "codeInterpreterId")
-        );
+        if expected == 202 {
+            assert_eq!(
+                text(&answered, "codeInterpreterId"),
+                text(&first, "codeInterpreterId"),
+                "case {case:?}: a replayed token answers with the first interpreter, got {}",
+                text(&answered, "codeInterpreterId")
+            );
+        }
     }
 
     // A different token under the same name is a second create of a held name.

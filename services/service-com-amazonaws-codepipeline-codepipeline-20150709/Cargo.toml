@@ -24,11 +24,6 @@ aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-toki
 # The Amazon ECR client an ECR source action resolves the image it sources with, over the
 # same in-process callback (`state::driver::image_source`).
 aws-sdk-ecr = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
-# The KMS client the execution engine takes the data key an artifact store's customer
-# managed key encrypts each artifact object with from, over the same callback: a key KMS
-# will not let this account use is an artifact that cannot be produced
-# (`state::driver::artifact_data_key`).
-aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # The STS session registry, so the identity this service records for a request (the
 # reviewer an approval's `lastUpdatedBy` names) is the principal the credential it was
 # signed with was minted for (see `crate::state::caller_identity_arn`).
@@ -142,6 +137,10 @@ service-com-amazonaws-cloudtrail-cloudtrail-20131101 = { workspace = true }
 # function an Invoke/Lambda action runs starts a Glue job run before it reports the job's
 # result: without it mounted the launcher's own call has nothing to reach.
 service-com-amazonaws-glue-awsglue = { workspace = true }
+# Step Functions is mounted beside codepipeline in the Step Functions invoke suite,
+# because an Invoke action of that provider starts an execution of a state machine that
+# service holds: without it mounted the action's work has nothing to reach.
+service-com-amazonaws-sfn-awsstepfunctions = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # Reads the CBOR map an answer on this service's `rpcv2Cbor` route is, so the suite that
 # calls it in that protocol decodes the answer with a maintained decoder (the one the

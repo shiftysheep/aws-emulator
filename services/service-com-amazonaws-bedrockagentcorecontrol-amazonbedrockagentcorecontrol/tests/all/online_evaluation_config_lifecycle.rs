@@ -454,7 +454,8 @@ async fn a_name_this_account_already_holds_is_a_conflict() {
 }
 
 /// A replayed `clientToken` answers with the configuration that token first produced rather
-/// than minting a second one — whatever else the repeated request carries.
+/// than minting a second one, while the same token with a changed rule asks for a
+/// configuration this service never minted under it and is refused.
 #[tokio::test]
 async fn a_repeated_client_token_answers_with_the_first_config() {
     let router = router();
@@ -478,9 +479,7 @@ async fn a_repeated_client_token_answers_with_the_first_config() {
         "case \"the first create\": expected HTTP 202, got {status} ({first})"
     );
 
-    let mut again = body.clone();
-    again["rule"]["samplingConfig"]["samplingPercentage"] = json!(75.0);
-    let (status, replayed) = create_config(&router, &again).await;
+    let (status, replayed) = create_config(&router, &body).await;
     assert_eq!(
         (status, text(&replayed, "onlineEvaluationConfigId")),
         (202, text(&first, "onlineEvaluationConfigId")),
@@ -488,8 +487,16 @@ async fn a_repeated_client_token_answers_with_the_first_config() {
          {status} ({replayed})"
     );
 
-    // The replay persisted nothing of its own: the stored configuration is still the first
-    // create's.
+    let mut again = body.clone();
+    again["rule"]["samplingConfig"]["samplingPercentage"] = json!(75.0);
+    let (status, refused) = create_config(&router, &again).await;
+    assert_eq!(
+        status, 409,
+        "case \"the same token with another rule\": expected HTTP 409, got {status} ({refused})"
+    );
+
+    // Neither repeat persisted anything of its own: the stored configuration is still the
+    // first create's.
     let (_, fetched) = get_config(&router, &text(&first, "onlineEvaluationConfigId")).await;
     assert_eq!(
         fetched.get("rule"),

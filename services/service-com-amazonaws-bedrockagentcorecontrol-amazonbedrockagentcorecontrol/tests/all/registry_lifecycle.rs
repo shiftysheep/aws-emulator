@@ -442,27 +442,32 @@ async fn a_replayed_client_token_mints_one_registry_and_an_unknown_id_is_not_fou
         "the first create succeeds, got {status} ({first})"
     );
 
-    // (case, the replayed body)
-    let rows: [(&str, Value); 2] = [
-        ("the same request again", body.clone()),
+    // (case, the body sent again, the status it is answered with)
+    let rows: [(&str, Value, u16); 2] = [
+        ("the same request again", body.clone(), 202),
         (
+            // One token stands for ONE request: presented with other members it asks for a
+            // registry this service never created under it, which is refused.
             "the same token with other members changed",
             json!({"name": "once", "clientToken": token, "description": "changed"}),
+            409,
         ),
     ];
 
-    for (case, replayed) in rows {
+    for (case, replayed, expected) in rows {
         let (status, answered) = create_registry(&router, &replayed).await;
         assert_eq!(
-            status, 202,
-            "case {case:?}: a replayed token is not an error, got {status} ({answered})"
+            status, expected,
+            "case {case:?}: expected HTTP {expected}, got {status} ({answered})"
         );
-        assert_eq!(
-            text(&answered, "registryArn"),
-            text(&first, "registryArn"),
-            "case {case:?}: a replayed token answers with the first registry, got {}",
-            text(&answered, "registryArn")
-        );
+        if expected == 202 {
+            assert_eq!(
+                text(&answered, "registryArn"),
+                text(&first, "registryArn"),
+                "case {case:?}: a replayed token answers with the first registry, got {}",
+                text(&answered, "registryArn")
+            );
+        }
     }
 
     // A different token under the same name is a second create of a held name.

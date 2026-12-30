@@ -11,10 +11,11 @@
 //!
 //! The rules under test:
 //!
-//! * a key's `KeyUsage`, `KeyClass` and `KeyAlgorithm` each already say whether the key
-//!   is a single secret or an asymmetric pair, and a create whose attributes disagree
+//! * a key's `KeyUsage` names one cryptographic function, so its `KeyAlgorithm` has to
+//!   be of a family that can key that function and its `KeyClass` has to say the same
+//!   thing about the key as the algorithm does; a create whose attributes disagree
 //!   describes no key, so it is refused with `ValidationException`. The table below
-//!   spans EVERY modelled `KeyUsage` against an algorithm of each kind.
+//!   spans EVERY modelled `KeyUsage` against an algorithm of every modelled family.
 //! * the default replication regions are account state: an enable adds to the set, a
 //!   disable removes from it, a read reports it, and a key created without a
 //!   replication configuration of its own takes the set as it stands.
@@ -41,29 +42,62 @@ use crate::key_lifecycle::{
     call, error_code, now_secs, ok_call, router, router_with_engine, string, timestamp,
 };
 
-/// The modelled `KeyUsage` values that name an ASYMMETRIC key — a key pair rather than
-/// one secret.
+/// One algorithm of each family the model declares, with the `KeyClass` this service
+/// generates it as.
 ///
-/// Source: `smithy_query(query="shape",shape="KeyUsage")`, whose values are the TR-31
-/// key block usages ("as defined in section A.5.2 of the TR-31 spec", `KeyUsage`'s own
-/// documentation); these four name a key for data encryption under a public key, for
-/// key agreement, for a digital signature and the TR-34 asymmetric key. Every other
-/// modelled usage names a symmetric key, which `every_modelled_key_usage_is_covered`
-/// below pins against the generated value list.
-const ASYMMETRIC_KEY_USAGES: &[&str] = &[
-    "TR31_D1_ASYMMETRIC_KEY_FOR_DATA_ENCRYPTION",
-    "TR31_K2_TR34_ASYMMETRIC_KEY",
-    "TR31_K3_ASYMMETRIC_KEY_FOR_KEY_AGREEMENT",
-    "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE",
+/// Source: `smithy_query(query="shape",shape="KeyAlgorithm")` — the modelled values are
+/// the two block ciphers (Triple DES and AES), the HMAC hashes, the RSA sizes and the
+/// NIST curves; `smithy_query(query="shape",shape="SymmetricKeyAlgorithm")` is which of
+/// them name one secret rather than half of a pair.
+const FAMILY_REPRESENTATIVES: &[(&str, &str, &str)] = &[
+    ("TDES", "TDES_2KEY", "SYMMETRIC_KEY"),
+    ("AES", "AES_128", "SYMMETRIC_KEY"),
+    ("HMAC", "HMAC_SHA256", "SYMMETRIC_KEY"),
+    ("RSA", "RSA_2048", "ASYMMETRIC_KEY_PAIR"),
+    ("ECC", "ECC_NIST_P256", "ASYMMETRIC_KEY_PAIR"),
 ];
 
-/// One algorithm of each kind, with the `KeyClass` this service generates it as.
+/// Which algorithm families can key the function each modelled `KeyUsage` names.
 ///
-/// Source: `smithy_query(query="shape",shape="SymmetricKeyAlgorithm")` for the
-/// symmetric side — `AES_128` is in that list and `RSA_2048` is not.
-const ALGORITHMS: &[(&str, &str, bool)] = &[
-    ("AES_128", "SYMMETRIC_KEY", false),
-    ("RSA_2048", "ASYMMETRIC_KEY_PAIR", true),
+/// The usages are the TR-31 key block usages ("as defined in section A.5.2 of the TR-31
+/// spec", `KeyUsage`'s own documentation), each naming one cryptographic function, and a
+/// function can only be keyed by the primitive it is built on — which is the rule behind
+/// the valid attribute combinations `KeyAttributes`' own documentation points at
+/// ("Understanding key attributes"): the HMAC MAC key takes an HMAC hash, every other
+/// symmetric usage takes a block cipher, data encryption under a public key and the
+/// TR-34 asymmetric key take RSA, key agreement takes a NIST curve, and a digital
+/// signature key may be of either public-key family.
+///
+/// Source of the names: `smithy_query(query="shape",shape="KeyUsage")`;
+/// `every_modelled_key_usage_is_covered` below pins this table against the generated
+/// value list, so a usage the model gains later is a failure here rather than an
+/// untested row.
+const USAGE_FAMILIES: &[(&str, &[&str])] = &[
+    ("TR31_11_ZKA_MASTER_KEY", &["TDES", "AES"]),
+    ("TR31_B0_BASE_DERIVATION_KEY", &["TDES", "AES"]),
+    ("TR31_C0_CARD_VERIFICATION_KEY", &["TDES", "AES"]),
+    ("TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY", &["TDES", "AES"]),
+    ("TR31_D1_ASYMMETRIC_KEY_FOR_DATA_ENCRYPTION", &["RSA"]),
+    ("TR31_E0_EMV_MKEY_APP_CRYPTOGRAMS", &["TDES", "AES"]),
+    ("TR31_E1_EMV_MKEY_CONFIDENTIALITY", &["TDES", "AES"]),
+    ("TR31_E2_EMV_MKEY_INTEGRITY", &["TDES", "AES"]),
+    ("TR31_E4_EMV_MKEY_DYNAMIC_NUMBERS", &["TDES", "AES"]),
+    ("TR31_E5_EMV_MKEY_CARD_PERSONALIZATION", &["TDES", "AES"]),
+    ("TR31_E6_EMV_MKEY_OTHER", &["TDES", "AES"]),
+    ("TR31_K0_KEY_ENCRYPTION_KEY", &["TDES", "AES"]),
+    ("TR31_K1_KEY_BLOCK_PROTECTION_KEY", &["TDES", "AES"]),
+    ("TR31_K2_TR34_ASYMMETRIC_KEY", &["RSA"]),
+    ("TR31_K3_ASYMMETRIC_KEY_FOR_KEY_AGREEMENT", &["ECC"]),
+    ("TR31_M0_ISO_16609_MAC_KEY", &["TDES", "AES"]),
+    ("TR31_M1_ISO_9797_1_MAC_KEY", &["TDES", "AES"]),
+    ("TR31_M3_ISO_9797_3_MAC_KEY", &["TDES", "AES"]),
+    ("TR31_M6_ISO_9797_5_CMAC_KEY", &["TDES", "AES"]),
+    ("TR31_M7_HMAC_KEY", &["HMAC"]),
+    ("TR31_P0_PIN_ENCRYPTION_KEY", &["TDES", "AES"]),
+    ("TR31_P1_PIN_GENERATION_KEY", &["TDES", "AES"]),
+    ("TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE", &["RSA", "ECC"]),
+    ("TR31_V1_IBM3624_PIN_VERIFICATION_KEY", &["TDES", "AES"]),
+    ("TR31_V2_VISA_PIN_VERIFICATION_KEY", &["TDES", "AES"]),
 ];
 
 /// Regions the replication cases enable and disable.
@@ -91,34 +125,67 @@ fn create_key_body(key_usage: &str, key_class: &str, key_algorithm: &str, extra:
 }
 
 /// The table above has to name every modelled `KeyUsage`, so a usage the model gains
-/// later cannot slip through untested.
+/// later cannot slip through untested, and every family it names has to be one the
+/// algorithm table below has a representative for.
 #[test]
 fn every_modelled_key_usage_is_covered() {
-    let asymmetric: BTreeSet<&str> = ASYMMETRIC_KEY_USAGES.iter().copied().collect();
+    let tabled: BTreeSet<&str> = USAGE_FAMILIES.iter().map(|(usage, _)| *usage).collect();
     let modelled: BTreeSet<&str> = KEY_USAGE_VALUES.iter().copied().collect();
-    let unknown: Vec<&&str> = asymmetric.difference(&modelled).collect();
-    assert!(
-        unknown.is_empty(),
-        "the asymmetric-usage table names values the model does not declare: {unknown:?}"
+    assert_eq!(
+        tabled, modelled,
+        "the usage table must name exactly the modelled KeyUsage values; tabled {tabled:?}"
     );
-    assert!(
-        !modelled.is_empty() && modelled.len() > asymmetric.len(),
-        "expected the model to declare both kinds of usage, got {} usages of which {} are \
-         asymmetric",
-        modelled.len(),
-        asymmetric.len()
-    );
+
+    let families: BTreeSet<&str> = FAMILY_REPRESENTATIVES
+        .iter()
+        .map(|(family, _, _)| *family)
+        .collect();
+    for (usage, admitted) in USAGE_FAMILIES {
+        assert!(
+            !admitted.is_empty(),
+            "case {usage}: expected at least one algorithm family, got none"
+        );
+        for family in *admitted {
+            assert!(
+                families.contains(family),
+                "case {usage}: the family {family} has no representative algorithm, known \
+                 {families:?}"
+            );
+        }
+    }
+
+    // Every modelled algorithm belongs to exactly one of the represented families, so a
+    // family the model gains later is a failure here rather than a row nothing covers.
+    for key_algorithm in KEY_ALGORITHM_VALUES {
+        let matched: Vec<&str> = FAMILY_REPRESENTATIVES
+            .iter()
+            .filter(|(family, _, _)| key_algorithm.starts_with(*family))
+            .map(|(family, _, _)| *family)
+            .collect();
+        assert_eq!(
+            matched.len(),
+            1,
+            "case {key_algorithm}: expected exactly one represented family, got {matched:?}"
+        );
+    }
 }
 
+/// RULE: a key's `KeyUsage` names one cryptographic function, and `CreateKey` mints a
+/// key only when its `KeyAlgorithm` is of a family that can key that function and its
+/// `KeyClass` says the same thing about the key as its algorithm does; any other
+/// combination describes no key and is refused with `ValidationException` and the
+/// service's attribute sentence.
+///
+/// The table spans EVERY modelled `KeyUsage` against an algorithm of EVERY modelled
+/// family, so each row differs from its neighbours in the primitive the key is built on.
 #[tokio::test]
 async fn create_key_accepts_only_attributes_describing_one_kind_of_key() {
     let router = router();
 
-    for key_usage in KEY_USAGE_VALUES {
-        let usage_is_asymmetric = ASYMMETRIC_KEY_USAGES.contains(key_usage);
-        for (key_algorithm, key_class, algorithm_is_asymmetric) in ALGORITHMS {
+    for (key_usage, admitted) in USAGE_FAMILIES {
+        for (family, key_algorithm, key_class) in FAMILY_REPRESENTATIVES {
             let case = format!("{key_usage} with {key_algorithm}");
-            let accepted = usage_is_asymmetric == *algorithm_is_asymmetric;
+            let accepted = admitted.contains(family);
             let body = create_key_body(key_usage, key_class, key_algorithm, json!({}));
             let (status, parsed) = call(&router, "CreateKey", &body).await;
 
@@ -156,8 +223,8 @@ async fn create_key_accepts_only_attributes_describing_one_kind_of_key() {
 
             assert_eq!(
                 status, 400,
-                "case {case}: the usage names the other kind of key, expected 400, got {status} \
-                 {parsed}"
+                "case {case}: the usage cannot be keyed by this algorithm, expected 400, got \
+                 {status} {parsed}"
             );
             assert_eq!(
                 error_code(&parsed),

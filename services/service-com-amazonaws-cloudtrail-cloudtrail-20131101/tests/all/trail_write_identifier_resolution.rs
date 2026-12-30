@@ -5,18 +5,19 @@
 //! THE RULE UNDER TEST: an operation that changes a trail "must be called from the Region
 //! in which the trail was created; otherwise, an InvalidHomeRegionException exception is
 //! thrown" (the model doc of the trail writes, e.g. `smithy_query` query="doc"
-//! shape="PutEventSelectors"), which refuses a trail the called Region HOLDS but does not
-//! own — the shadow copy a multi-Region trail has in every Region — with the Region to
-//! call again in (`tests/all/home_region_refusal_wording.rs` pins that wording and spans
-//! the operations). That refusal is what this suite bounds from the other side: an
-//! identifier naming no trail the called Region holds is `TrailNotFoundException`, whether
-//! the account homes no trail of the name anywhere or homes a single-Region one elsewhere
-//! — so neither refusal swallows the other.
+//! shape="PutEventSelectors"), which refuses every write whose identifier RESOLVES to a
+//! trail another Region homes with the Region to call again in
+//! (`tests/all/home_region_refusal_wording.rs` pins that wording and spans the
+//! operations). That refusal is what this suite bounds from the other side: an identifier
+//! that resolves NO trail is `TrailNotFoundException` — so neither refusal swallows the
+//! other.
 //!
-//! What the refusals also turn on is the FORM of the identifier, which decides what it
-//! names: a trail ARN carries a Region, so it names the trail of that name created in
-//! THAT Region and nothing when that Region homes none; a bare name carries no Region, so
-//! it names the trail of that name the called Region can address.
+//! What decides which of the two a cross-Region write gets is the FORM of the identifier,
+//! because the form decides what it resolves: a trail ARN carries a Region, so it names the
+//! trail of that name created in THAT Region — from every Region, since the ARN pins the
+//! one it is in — and nothing when that Region homes none; a bare name carries no Region, so
+//! it names the trail of that name the called Region can address, which beyond its home
+//! Region is only the shadow copy of a trail applying to all Regions.
 //!
 //! The rows span that class along what the rule generalises over: the operation (the two
 //! whose not-found refusals state different subjects — a trail's ARN and its bare name),
@@ -115,10 +116,11 @@ fn home_region_message(called_region: &str, home_region: &str) -> String {
     )
 }
 
-/// An identifier naming no trail the called Region holds is refused as a trail that does
-/// not exist — whether no Region homes one of the name or a single-Region trail elsewhere
-/// does — while the very same call for a trail that Region DOES hold, as the shadow copy
-/// of a multi-Region trail homed elsewhere, is refused with that trail's home Region.
+/// An identifier that resolves no trail at all is refused as a trail that does not exist —
+/// a name no Region homes, an ARN pinning a Region that homes none, and the bare name of a
+/// single-Region trail homed elsewhere — while an identifier that DOES resolve a trail of
+/// another Region, by that trail's own ARN or as a multi-Region trail's shadow copy, is
+/// refused with that trail's home Region.
 #[tokio::test]
 async fn an_identifier_no_trail_answers_to_is_refused_as_not_found() {
     // The Region a trail of the name under test is homed in, and a third Region that
@@ -129,7 +131,8 @@ async fn an_identifier_no_trail_answers_to_is_refused_as_not_found() {
     // A multi-Region trail, so the away Region holds its shadow copy and a write made
     // there addresses a trail it may not drive.
     let name = "reaching-every-region";
-    // A single-Region trail homed beside it, which no other Region holds at all.
+    // A single-Region trail homed beside it, which no other Region holds under a bare name
+    // and which its own ARN names from everywhere.
     let single_region_name = "homed-in-one-region";
 
     let emulator = Emulator::new();
@@ -192,10 +195,7 @@ async fn an_identifier_no_trail_answers_to_is_refused_as_not_found() {
                 "the home-Region ARN of a single-Region trail, called from elsewhere",
                 away_region,
                 single_region_arn.clone(),
-                Refusal::NotFound {
-                    name: single_region_name.to_string(),
-                    arn: single_region_arn.clone(),
-                },
+                Refusal::HomeRegion,
             ),
         ];
 

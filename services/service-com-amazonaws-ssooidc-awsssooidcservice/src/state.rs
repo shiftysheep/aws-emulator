@@ -409,6 +409,25 @@ impl OidcClient {
     pub fn allows_scopes(&self, requested: &[String]) -> bool {
         scopes_within_grant(&self.scopes, requested)
     }
+
+    /// Whether this registration's credential pair has stopped being valid at `now`.
+    ///
+    /// `clientSecretExpiresAt` "indicates the time at which the clientId and clientSecret
+    /// will become invalid"
+    /// (`smithy_query(query="doc",shape="com.amazonaws.ssooidc#RegisterClientResponse",member="clientSecretExpiresAt")`),
+    /// so BOTH halves of the pair are good up to that instant and neither resolves to
+    /// anything at it or after it. The boundary is the inclusive one every other record of
+    /// this service is read by ([`TimeLimited::is_expired`]): a registration is spent AT
+    /// its own expiry.
+    ///
+    /// The ONE statement of that rule, so every reader of the registry — the credential
+    /// authentication below, the resolution of a `clientId` presented without a secret
+    /// ([`ComAmazonawsSsooidcAwsssooidcserviceState::live_client`]) and the reclaim that
+    /// drops the record ([`ComAmazonawsSsooidcAwsssooidcserviceState::purge_expired_clients`])
+    /// — reads the same instant.
+    pub fn credentials_expired(&self, now: SystemTime) -> bool {
+        epoch_seconds(now) >= self.client_secret_expires_at
+    }
 }
 
 /// Whether `requested` only NARROWS `granted`: a granted set naming no scope restricts
@@ -793,10 +812,85 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
                 ClientAuthFailure::UnknownSecret
             });
         }
-        if epoch_seconds(now) >= client.client_secret_expires_at {
+        if client.credentials_expired(now) {
             return Err(ClientAuthFailure::SecretExpired);
         }
         Ok(client)
+    }
+
+    /// The registration `client_id` names while that id is still valid at `now`, and
+    /// nothing once it is not.
+    ///
+    /// The resolution of a `clientId` presented WITHOUT a secret beside it — the
+    /// IAM-authenticated token endpoint models none — read through the same expiry as the
+    /// credential authentication above ([`OidcClient::credentials_expired`]): the instant
+    /// `clientSecretExpiresAt` states is when the `clientId` becomes invalid too, so from
+    /// then on this registry holds nothing under it. That is a fact of the CLOCK, so it
+    /// holds whether or not the reclaim that drops the record
+    /// ([`Self::purge_expired_clients`]) has run since — an identical request cannot turn
+    /// on whether some unrelated caller happened to bring a sweep about.
+    pub fn live_client(&self, client_id: &str, now: SystemTime) -> Option<&OidcClient> {
+        self.clients
+            .get(client_id)
+            .filter(|client| !client.credentials_expired(now))
+    }
+
+    /// Whether a record whose own `client_id` is `client_id` is one this store still
+    /// resolves at `now`.
+    ///
+    /// A device authorization, an access token and a refresh grant each belong to the
+    /// registration its own `client_id` names, and from the instant that registration's
+    /// credentials become invalid nothing can ever be presented for it again — so the
+    /// record it issued resolves to nothing from that instant too. This is the reading the
+    /// reclaim that frees those records sweeps by ([`Self::purge_expired_clients`]), stated
+    /// here as well so an answer is the CLOCK's alone and never turns on whether the sweep
+    /// has happened to run.
+    ///
+    /// A record naming no registration of this store is no registration's record at all —
+    /// the token minted for an APPLICATION carries that application's ARN
+    /// ([`Self::issue_identity_bound_token`]) — and is resolved for its own lifetime, which
+    /// is the same thing the sweep leaves alone.
+    pub fn record_owner_is_live(&self, client_id: &str, now: SystemTime) -> bool {
+        self.clients
+            .get(client_id)
+            .is_none_or(|client| !client.credentials_expired(now))
+    }
+
+    /// The refresh grant `refresh_token` names while the registration it belongs to is
+    /// still live, and nothing once it is not ([`Self::record_owner_is_live`]).
+    ///
+    /// The grant's OWN lifetime is not read here: a grant past it still resolves, and is
+    /// refused as the expired token it is rather than as a grant this service never issued.
+    pub fn live_refresh_grant(
+        &self,
+        refresh_token: &str,
+        now: SystemTime,
+    ) -> Option<&RefreshGrant> {
+        self.refresh_tokens
+            .get(refresh_token)
+            .filter(|grant| self.record_owner_is_live(&grant.client_id, now))
+    }
+
+    /// The access token `access_token` names while the registration it belongs to is still
+    /// live, and nothing once it is not ([`Self::record_owner_is_live`]). Its own lifetime
+    /// is not read here, for the reason [`Self::live_refresh_grant`] states.
+    pub fn live_access_token(&self, access_token: &str, now: SystemTime) -> Option<&IssuedToken> {
+        self.access_tokens
+            .get(access_token)
+            .filter(|token| self.record_owner_is_live(&token.client_id, now))
+    }
+
+    /// The device authorization `device_code` names while the registration it belongs to
+    /// is still live, and nothing once it is not ([`Self::record_owner_is_live`]). Its own
+    /// lifetime is not read here, for the reason [`Self::live_refresh_grant`] states.
+    pub fn live_device_authorization(
+        &self,
+        device_code: &str,
+        now: SystemTime,
+    ) -> Option<&DeviceAuthorization> {
+        self.device_auths
+            .get(device_code)
+            .filter(|authorization| self.record_owner_is_live(&authorization.client_id, now))
     }
 
     /// Persists a registration under its `clientId`.
@@ -847,14 +941,15 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
     /// ([`Self::purge_expired_tokens`]), the way every other record here is reclaimed by
     /// the clock that made it due.
     pub fn purge_expired_clients(&mut self, now: SystemTime) {
-        let at = epoch_seconds(now);
         // The registrations this pass takes, read BEFORE they are dropped: once they are
         // gone the store can no longer tell a record of one of them from a record that
-        // named no registration at all.
+        // named no registration at all. WHICH registrations those are is the same reading
+        // every resolution of a `clientId` gives ([`OidcClient::credentials_expired`]), so
+        // the sweep only drops records that already resolved to nothing.
         let reclaimed: HashSet<String> = self
             .clients
             .values()
-            .filter(|client| client.client_secret_expires_at <= at)
+            .filter(|client| client.credentials_expired(now))
             .map(|client| client.client_id.clone())
             .collect();
         self.clients
@@ -1269,9 +1364,11 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
         restricted_to: &[String],
         now: SystemTime,
     ) -> Result<IssuedToken, RefreshFailure> {
+        // Resolved through the reader that applies the registration's own expiry
+        // ([`Self::live_refresh_grant`]): a grant whose registration has become invalid is
+        // no grant at all, the same answer it gets once the reclaim has freed it.
         let grant = self
-            .refresh_tokens
-            .get(refresh_token)
+            .live_refresh_grant(refresh_token, now)
             .ok_or(RefreshFailure::InvalidGrant)?
             .clone();
         if grant.client_id != client_id {

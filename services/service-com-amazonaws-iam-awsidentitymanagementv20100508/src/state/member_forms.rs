@@ -80,12 +80,55 @@ pub(super) const WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN_REFUSAL: &str =
      placeholder or a literal containing only alphanumeric characters, periods (.), \
      underscores (_), or hyphens (-). Literal segments must not be '.' or '..'.";
 
+/// The character class IAM publishes for the PRINTABLE TEXT a certificate body, a
+/// certificate chain, a private key and a policy document are written in: the tab, the line
+/// feed and the carriage return, and the printable range from the space upwards. It is the
+/// `@pattern` of every one of those shapes (`smithy_query(query="shape",
+/// shape="certificateBodyType,certificateChainType,privateKeyType,policyDocumentType")`).
+const PRINTABLE_TEXT_CHARACTER_CLASS: &str = r"^[\u0009\u000A\u000D\u0020-\u00FF]+$";
+
+/// AWS's sentence for a value outside [`PRINTABLE_TEXT_CHARACTER_CLASS`], with the offending
+/// input member in place of `{member}` and nothing of the value.
+const PRINTABLE_TEXT_REFUSAL: &str = "The specified value for {member} is invalid. It must \
+                                      contain only printable ASCII characters.";
+
+/// The character class IAM publishes for an IDENTIFIER it mints — a signing certificate's id
+/// (`certificateIdType`), an access key's id (`accessKeyIdType`) and the unique id of an
+/// entity (`idType`), all three of which declare it (`smithy_query(query="shape",
+/// shape="certificateIdType,accessKeyIdType,idType")`).
+const MINTED_IDENTIFIER_CHARACTER_CLASS: &str = r"^[\w]+$";
+
+/// AWS's sentence for a value outside [`MINTED_IDENTIFIER_CHARACTER_CLASS`], with the
+/// offending input member in place of `{member}` and nothing of the value.
+const MINTED_IDENTIFIER_REFUSAL: &str = "The specified value for {member} is invalid. It must \
+                                         contain only alphanumeric characters.";
+
+/// The character class IAM publishes for an MFA authentication code: decimal digits, over a
+/// shape whose length is fixed at six (`authenticationCodeType`, `smithy_query(query="shape",
+/// shape="authenticationCodeType")`: length 6..6, pattern `^[\d]+$`).
+const AUTHENTICATION_CODE_CHARACTER_CLASS: &str = r"^[\d]+$";
+
+/// AWS's sentence for a value outside [`AUTHENTICATION_CODE_CHARACTER_CLASS`]. It states the
+/// form the WHOLE shape publishes — six characters, each a digit — and names the code member
+/// by the name IAM publishes for that form rather than by the numbered member a request
+/// carried one at (`AuthenticationCode1`, `AuthenticationCode2`), so both codes of an
+/// enrolment and of a resynchronisation are refused with the same sentence. It carries no
+/// `{member}` for that reason.
+const AUTHENTICATION_CODE_REFUSAL: &str = "The specified value for authenticationCode is \
+                                           invalid. It must be a six-digit decimal number.";
+
 const PATTERN_REFUSALS: &[(&str, &str)] = &[
     (ENTITY_NAME_CHARACTER_CLASS, ENTITY_NAME_REFUSAL),
     (ENTITY_PATH_PATTERN, ENTITY_PATH_REFUSAL),
     (
         WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN,
         WORKLOAD_IDENTITY_TEMPLATE_PATH_PATTERN_REFUSAL,
+    ),
+    (PRINTABLE_TEXT_CHARACTER_CLASS, PRINTABLE_TEXT_REFUSAL),
+    (MINTED_IDENTIFIER_CHARACTER_CLASS, MINTED_IDENTIFIER_REFUSAL),
+    (
+        AUTHENTICATION_CODE_CHARACTER_CLASS,
+        AUTHENTICATION_CODE_REFUSAL,
     ),
 ];
 
@@ -106,7 +149,22 @@ const PATTERN_REFUSALS: &[(&str, &str)] = &[
 /// refusal names it by, so ONE entry answers for every operation carrying it
 /// (`tests/all/validation_error_clauses.rs` reads that back across the operations that take
 /// this one).
-const WALK_TAKEN_MEMBERS: &[&str] = &["instanceProfileName"];
+const WALK_TAKEN_MEMBERS: &[&str] = &[
+    "instanceProfileName",
+    // The PASSWORD members, which target `passwordType` — the same printable-text class a
+    // certificate body and a policy document declare, so the form alone cannot split them: a
+    // `ChangePassword` whose `OldPassword` carries a character outside that class is recorded
+    // refused with the walk's own clause, while a certificate body is recorded refused with
+    // the sentence above.
+    "oldPassword",
+    "newPassword",
+    "password",
+    // An ACCESS KEY's id, which targets the same minted-identifier class a signing
+    // certificate's id does: an `AccessKeyId` off that pattern is recorded refused with the
+    // walk's clause, quoting the expression without the pair of anchors the model writes
+    // (`tests/all/enum_refusal_wording.rs`).
+    "accessKeyId",
+];
 
 /// The input members whose model-level clause QUOTES the value the request supplied —
 /// `Value '<the value>' at '<member>' failed to satisfy constraint: …`, the clause the

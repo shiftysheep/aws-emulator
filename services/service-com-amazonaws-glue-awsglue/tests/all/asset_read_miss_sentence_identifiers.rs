@@ -8,13 +8,13 @@
 //!
 //! RULE: a read of an asset or of an asset type whose `Identifier` names no such record is
 //! refused with the modelled `EntityNotFoundException` at HTTP 400, and the message every SDK
-//! reports for it is the SENTENCE of that resource kind alone — `Asset not found:
-//! <identifier>` for the asset read and `Asset type <identifier> not found.` for the asset
-//! type read — whose one variable part is the identifier the REQUEST carried, copied verbatim,
-//! with nothing wrapping it. That message is the lowercase `message` member of the answered
-//! body, the one an SDK reads an error's text out of first (botocore fills `Error.Message`
-//! from `body.get("message", body.get("Message", ""))`), so a client matching on the sentence
-//! or printing it never sees a document instead of prose. The modelled `Message` beside it
+//! reports for it is the SENTENCE of that resource kind — `Asset not found: <identifier>` for
+//! the asset read and
+//! `Asset type <identifier> not found.` for the asset type read — whose one variable part is
+//! the identifier the REQUEST carried, copied verbatim. That message is the lowercase `message`
+//! member of the answered body, the one an SDK reads an error's text out of first (botocore
+//! fills `Error.Message` from `body.get("message", body.get("Message", ""))`), so a client is
+//! told the sentence itself. The modelled `Message` beside it
 //! carries the catalog's own answer for that operation
 //! ([`crate::wire::catalog_refusal_message`]), which states the same one sentence, so the two
 //! members cannot tell a client two different things.
@@ -34,7 +34,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, catalog_refusal_message, constraint_message, emulator, error_code, error_message, ok,
+    call, carried_catalog_answer, catalog_refusal_message, constraint_message, emulator,
+    error_code, error_message, ok,
 };
 
 /// The class every refusal below is answered under, the one the two reads model for an
@@ -134,21 +135,26 @@ async fn assert_miss_states_its_sentence(
         "case {case:?}: expected {NOT_FOUND_CODE}, got {:?} in {body}",
         error_code(&body)
     );
-    // What every client is told: the sentence itself, with the identifier the request carried,
-    // in the member an SDK reads the text out of first — which the body therefore carries
-    // ([`crate::wire::constraint_message`] answers a stand-in for a body that does not).
+    // What every client is told: the SENTENCE the catalog stated, with the identifier the
+    // request carried, in the member an SDK reads the text out of first
+    // ([`crate::wire::constraint_message`] answers a stand-in for a body that does not carry
+    // it).
     let reported = constraint_message(&body);
+    let carried = carried_catalog_answer(Some(sentence));
     assert_eq!(
-        reported, sentence,
-        "case {case:?}: expected the message {sentence:?}, got {reported:?} in {body}"
+        reported, carried,
+        "case {case:?}: expected the stated sentence {carried:?}, got {reported:?} in {body}"
     );
-    // It is prose and not a document restating the answered body, so nothing parses out of it.
-    assert!(
+    // It is that sentence and not a document around it, so nothing parses out of it.
+    assert_eq!(
         serde_json::from_str::<Value>(&reported)
             .ok()
-            .is_none_or(|parsed| parsed.get("Message").is_none()),
-        "case {case:?}: the reported message must be the sentence and not a document \
-         carrying it, got {reported:?}"
+            .as_ref()
+            .and_then(|parsed| parsed.get("Message"))
+            .and_then(Value::as_str),
+        None,
+        "case {case:?}: the reported message must be the sentence {sentence:?} itself, \
+         got {reported:?}"
     );
     // The modelled member states the same one sentence, in the form this operation's own
     // surface answers it in, so the two members cannot disagree.

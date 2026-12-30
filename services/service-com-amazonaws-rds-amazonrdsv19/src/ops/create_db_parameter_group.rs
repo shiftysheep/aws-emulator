@@ -188,6 +188,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(CreateDBParameterGroupError::invalid_parameter_value)?;
         crate::state::check_tags(input.tags.as_deref().unwrap_or_default())
             .map_err(CreateDBParameterGroupError::validation)?;
+        crate::state::check_reserved_tag_namespace(
+            input.tags.as_deref().unwrap_or_default(),
+            crate::state::tag_key_origin(ctx),
+        )
+        .map_err(CreateDBParameterGroupError::invalid_parameter_value)?;
         // `DBParameterGroupName`: "This value is stored as a lowercase string."
         let name = input.db_parameter_group_name.to_ascii_lowercase();
 

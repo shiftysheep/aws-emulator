@@ -231,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // members cannot be deleted, because its members would be left naming a group this
         // store no longer holds. The membership is the group's own record
         // (`DBClusterGroupMembers`), so it is read off that record.
-        if !record.member_cluster_arns.is_empty() {
+        if !record.members.is_empty() {
             return Err(
                 DeleteDBClusterGroupErrorModeled::InvalidDBClusterGroupStateFault(
                     InvalidDBClusterGroupStateFault {

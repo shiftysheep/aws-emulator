@@ -380,8 +380,10 @@ pub struct ControlRecord {
     /// (`Control$controlIntents`), as the create supplied them.
     pub control_intents: Option<Vec<String>>,
     /// How an assessment evaluates this control, as [`workflow_type_of`] settled it from what
-    /// the create supplied.
-    pub workflow_type: Option<String>,
+    /// the create supplied. Every leaf control is evaluated one of the modelled ways, so this is
+    /// never absent: a create that named no workflow was settled a default rather than left
+    /// undecided.
+    pub workflow_type: String,
     /// "The ordering key that determines the display sequence within the framework"
     /// (`CreateControlInput$displayOrder`), as the create supplied it. No modelled control
     /// shape has a member for it, so it is never reported back: it is held because it is the
@@ -470,7 +472,11 @@ impl StoredFramework {
             // carries the empty classification — unlike `requirements`, which `Control` words as
             // "Absent when the control has none".
             control_intents: Some(record.control_intents.clone().unwrap_or_default()),
-            workflow_type: record.workflow_type.clone(),
+            // "How AWS Assurance evaluates the control. Applies only to leaf controls"
+            // (`Control$workflowType`): every leaf control is evaluated one of the modelled ways,
+            // so the member is always PRESENT — settled by [`workflow_type_of`] when the request
+            // that stored the control named none.
+            workflow_type: Some(record.workflow_type.clone()),
             // A leaf control has no publish of its own: the framework version is what
             // `PublishFramework` moves from PENDING to ACTIVE, so the control's lifecycle
             // status is its framework version's.
@@ -478,6 +484,16 @@ impl StoredFramework {
             created_at: Some(record.created_at),
             updated_at: Some(record.updated_at),
         })
+    }
+
+    /// The record of the leaf control this framework version holds under `control_id`, to be
+    /// REWRITTEN in place — `None` when the version holds no such control.
+    ///
+    /// An update addresses the control by the identifier it was created under, so it reaches the
+    /// one record every reader builds its reported shape from (see [`Self::control`]): what an
+    /// update writes here is what the next read reports.
+    pub fn control_mut(&mut self, control_id: &str) -> Option<&mut ControlRecord> {
+        self.controls.get_mut(control_id)
     }
 
     /// Whether the control group `control_id` names still holds leaf controls.
@@ -1093,16 +1109,19 @@ pub fn issued_requirements(
     control_id: &str,
     requirements: Option<&Vec<Requirement>>,
 ) -> Option<Vec<Requirement>> {
-    requirements.map(|requirements| {
-        requirements
-            .iter()
-            .map(|requirement| Requirement {
-                id: issued_requirement_id(control_id, &requirement.id)
-                    .unwrap_or_else(|| requirement.id.clone()),
-                description: requirement.description.clone(),
-            })
-            .collect()
-    })
+    let issued: Vec<Requirement> = requirements
+        .into_iter()
+        .flatten()
+        .map(|requirement| Requirement {
+            id: issued_requirement_id(control_id, &requirement.id)
+                .unwrap_or_else(|| requirement.id.clone()),
+            description: requirement.description.clone(),
+        })
+        .collect();
+    // "Absent when the control has none" (`Control$requirements`), so a request carrying an empty
+    // list carries no requirements rather than a list of none: the control holds nothing to score
+    // either way, and that is reported as the absent member.
+    (!issued.is_empty()).then_some(issued)
 }
 
 /// The first two requirements of `requirements` that name the SAME requirement of the control
@@ -1221,20 +1240,25 @@ pub fn environment_has_projects_message() -> String {
 
 /// How an assessment evaluates a leaf control, from what its create supplied.
 ///
-/// `CreateControlInput$workflowType`: "The optional evaluation workflow type. When omitted and
-/// controlIntents are present, the service defaults this to automated-scan." So a create that
-/// named one keeps it; one that named none but classified the control by intent gets that
-/// default; and one that named neither leaves the member absent, because nothing has decided
-/// how the control is evaluated.
+/// A leaf control is always evaluated one of the ways `WorkflowType` declares — "how AWS
+/// Assurance evaluates the control" (`Control$workflowType`) — so a request that named no
+/// workflow is settled one rather than leaving the control unclassifiable. The default follows
+/// what the control gives an assessment to work from: `CreateControlInput$workflowType` is "the
+/// optional evaluation workflow type. When omitted and controlIntents are present, the service
+/// defaults this to automated-scan" ([`DEFAULT_WORKFLOW_TYPE`], which "evaluates the
+/// configuration of your AWS resources"), and a control classified by no intent has no resource
+/// configuration to scan, so it is evaluated from the evidence documents a caller provides
+/// ([`WORKFLOW_TYPE_FROM_DOCUMENTS`]).
 pub fn workflow_type_of(
     workflow_type: Option<String>,
     control_intents: Option<&Vec<String>>,
-) -> Option<String> {
+) -> String {
     match workflow_type {
-        Some(chosen) => Some(chosen),
-        None => control_intents
-            .is_some_and(|intents| !intents.is_empty())
-            .then(|| DEFAULT_WORKFLOW_TYPE.to_string()),
+        Some(chosen) => chosen,
+        None if control_intents.is_some_and(|intents| !intents.is_empty()) => {
+            DEFAULT_WORKFLOW_TYPE.to_string()
+        }
+        None => WORKFLOW_TYPE_FROM_DOCUMENTS.to_string(),
     }
 }
 

@@ -539,7 +539,7 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
             }),
             404,
             "ResourceNotFoundException",
-            "Resource not found of Type: InstanceId".to_string(),
+            "Resource not found of Type: CONTACT".to_string(),
         ),
         (
             "a contact that is not an identifier this service mints",
@@ -665,7 +665,7 @@ async fn a_stop_reports_the_type_of_what_it_could_not_resolve() {
             json!({ "InstanceId": ABSENT_ID, "ContactId": contact_id }),
             404,
             "ResourceNotFoundException",
-            "Resource not found of Type: InstanceId".to_string(),
+            "Resource not found of Type: CONTACT".to_string(),
         ),
         (
             "an instance that is not an identifier this service mints",
@@ -695,11 +695,11 @@ async fn a_stop_reports_the_type_of_what_it_could_not_resolve() {
             "Resource not found of Type: InstanceId".to_string(),
         ),
         (
-            "neither identifier resolves: the instance is the one reported",
+            "neither identifier resolves: the contact's own form is the one reported",
             json!({ "InstanceId": ABSENT_ID, "ContactId": "pats-chat" }),
             404,
             "ResourceNotFoundException",
-            "Resource not found of Type: InstanceId".to_string(),
+            "Resource not found of Type: ContactId".to_string(),
         ),
         (
             // The one row of this table that is not a 404: a value past `InstanceId`'s modelled

@@ -382,11 +382,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     event_expiry_duration: input.event_expiry_duration,
                     created_at: now,
                     updated_at: now,
-                    // A new memory is created, not active: the transition to ACTIVE is
-                    // owed by the clock, not by this call.
+                    // A new memory is created, not active: the status this call ENTERS is
+                    // the one it answers with ([`MemoryRecord::created_memory`]). The
+                    // provisioning it starts is complete when the call answers — the
+                    // recorded service's first read of a new memory reports it ACTIVE and
+                    // serves the writes that depend on it — so the clock owes the stored
+                    // record no later transition.
                     transient_status: crate::state::MEMORY_STATUS_CREATING.to_string(),
                     settled_status: crate::state::MEMORY_STATUS_ACTIVE.to_string(),
-                    settles_at: now + crate::state::MEMORY_SETTLE_DELAY,
+                    settles_at: now,
                     // Every strategy a create mints is created WITH the memory, so each
                     // is `CREATING` for exactly as long as the memory is.
                     creating_strategy_ids: minted_ids,
@@ -407,7 +411,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     failed_extraction_jobs: ::std::collections::BTreeMap::new(),
                 };
                 let output = CreateMemoryOutput {
-                    memory: Some(record.memory(now)),
+                    memory: Some(record.created_memory(now)),
                 };
                 store
                     .memory_names

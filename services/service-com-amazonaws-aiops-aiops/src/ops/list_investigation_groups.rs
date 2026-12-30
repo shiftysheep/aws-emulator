@@ -130,14 +130,6 @@ impl From<ListInvestigationGroupsErrorModeled> for ListInvestigationGroupsError 
 /// allocates is decided by the server, never by the request.
 const MAX_PAGE_SIZE: usize = 50;
 
-/// What a `nextToken` has to be, for the refusal of one this operation did not issue.
-///
-/// The model constrains the member's length only (`SensitiveStringWithLengthLimits`,
-/// 0..2048), so this requirement is the service's own: the opaque token is meaningful
-/// only to the operation that minted it.
-const NEXT_TOKEN_REQUIREMENT: &str =
-    "Member must be a pagination token returned by a previous ListInvestigationGroups call";
-
 /// A page token naming the group the NEXT page starts at.
 ///
 /// `nextToken` is modelled opaque, so the id is hex-encoded rather than handed back
@@ -151,10 +143,15 @@ fn encode_page_token(id: &str) -> String {
 /// The group id a page token names, or a 400 refusal when the token is not one this
 /// operation issued. The refusal is this service's OWN modelled `ValidationException`,
 /// the shape the model declares for a bad client input, as every other refusal in this
-/// crate is. The token's own text is never echoed back: it is `@sensitive` — and the
-/// refusal is worded through [`crate::state::validation_message`], so a token this
-/// operation rejects reads like every other refusal this service makes (the member and
-/// the requirement, with no value).
+/// crate is. The token's own text is never echoed back: it is `@sensitive`.
+///
+/// The refusal is the PAGINATION layer's, not the constraint walk's: the member's only
+/// published constraint is its length, which the walk already applied, so a token that
+/// reaches here is a token this layer could not read a resume position out of, and it is
+/// worded as that layer reports such a token — naming the operation the token was
+/// presented to and what its own payload left unreadable
+/// ([`crate::state::pagination_token_message`]) — rather than as a member whose value
+/// broke a published class.
 ///
 /// The token is resolved against the STORE, not judged on its shape: a token this
 /// operation issued names a group it listed in the Region the page was served for, so
@@ -166,6 +163,7 @@ fn decode_page_token(
     token: &str,
     store: &crate::state::ComAmazonawsAiopsAiopsState,
     region: &str,
+    operation: &str,
 ) -> Result<String, ListInvestigationGroupsError> {
     hex::decode(token)
         .ok()
@@ -173,10 +171,7 @@ fn decode_page_token(
         .filter(|id| store.holds_group_in_region(id, region))
         .ok_or_else(|| {
             ListInvestigationGroupsErrorModeled::ValidationException(ValidationException {
-                message: Some(crate::state::validation_message(
-                    "nextToken",
-                    NEXT_TOKEN_REQUIREMENT,
-                )),
+                message: Some(crate::state::pagination_token_message(operation, token)),
             })
             .into()
         })
@@ -242,7 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let start = input
             .next_token
             .as_deref()
-            .map(|token| decode_page_token(token, &store, &region))
+            .map(|token| decode_page_token(token, &store, &region, Self::NAME))
             .transpose()?;
 
         // Reserve no more than the store can actually yield.

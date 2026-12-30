@@ -72,6 +72,32 @@ pub fn invalid_parameter_marker_message(marker: &str) -> String {
     )
 }
 
+/// The refusal the reports that NAME the token they could not place answer with: the token in
+/// the spelling the report READ it, after a colon, and then the two ways to ask again.
+///
+/// One sentence pair with one variable part — the marker, DECODED, because the decoded key is
+/// the position the report looked for and did not find; a token this codec could not decode at
+/// all is named as the request spelled it, there being nothing else to name it by. The DB
+/// cluster snapshot report words it this way (recorded behaviour, in the behavioral corpus
+/// `simparity-behavioral-aws-v1`, check `neptune.describe-db-cluster-snapshots-page-size-\
+/// below-twenty-and-unissued-marker-rejected`), as do the parameter reports, which name the
+/// token as sent ([`invalid_parameter_marker_message`]); every other report of this front door
+/// answers the fixed sentence ([`invalid_marker_message`]).
+pub fn invalid_marker_naming_the_token(marker: &str) -> String {
+    let named = decode_marker(marker).unwrap_or_else(|| marker.to_string());
+    invalid_parameter_marker_message(&named)
+}
+
+/// Take the page [`paginate`] takes, refusing a token this report cannot place with the
+/// sentence that NAMES it ([`invalid_marker_naming_the_token`]).
+pub fn paginate_naming_the_token<T>(
+    records: Vec<(String, T)>,
+    marker: Option<&str>,
+    page_size: usize,
+) -> Result<Page<T>, String> {
+    paginate_refusing_with(records, marker, page_size, invalid_marker_naming_the_token)
+}
+
 /// Take the page of `records` that resumes after `marker` and holds at most `page_size`
 /// items. `records` must be in the order the report serves them.
 ///
@@ -138,18 +164,15 @@ fn paginate_refusing_with<T>(
 /// beyond the position that token names, or `None` when the token names no position in this
 /// report at all.
 ///
-/// The key the token carries is placed two ways, in this order:
-///
-/// * the record that holds it, when the report still holds it — the common case, and the
-///   only one a report in any order can answer;
-/// * otherwise, in a report whose records are in ascending key order, the key's own place in
-///   that order, so a record that was removed between two calls does not cost the caller the
-///   rest of the report.
+/// A `Marker` names the LAST record a page of THIS report served ("the response includes only
+/// records beyond the marker"), so the position it names is the record that holds its key, and
+/// the page resumes beyond that record. A token whose key the report does not hold names no
+/// position in it — it is a token this report never handed out, or one handed out for another
+/// result set — which is the one thing the refusal says: "use the marker returned from the
+/// prior request or omit the marker parameter". A report holding no record at all places no
+/// token for the same reason: it served no record, so it issued no marker.
 fn resume_after<T>(records: &[(String, T)], marker: &str) -> Option<usize> {
     let key = decode_marker(marker)?;
-    if let Some(index) = records.iter().position(|(held, _)| *held == key) {
-        return Some(index.saturating_add(1));
-    }
-    let ascending = records.is_sorted_by_key(|(key, _)| key);
-    ascending.then(|| records.partition_point(|(held, _)| *held <= key))
+    let index = records.iter().position(|(held, _)| *held == key)?;
+    Some(index.saturating_add(1))
 }

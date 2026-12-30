@@ -146,7 +146,10 @@ pub fn export_only_entry_names_are_in_the_allowed_charset(entry: &str) -> bool {
 pub fn export_only_entry_names_a_path_of(entry: &str, wire: EngineWire) -> bool {
     match wire {
         EngineWire::MySql => entry.split('.').count() <= 2,
-        EngineWire::Postgres => true,
+        // The SQL Server engines carry a schema layer between a database and its tables
+        // exactly as the PostgreSQL ones do ([`SQLSERVER_DEFAULT_SCHEMA`]), so every form the
+        // member publishes names something in such a source.
+        EngineWire::Postgres | EngineWire::Tds => true,
     }
 }
 
@@ -176,7 +179,7 @@ pub fn export_includes(
                 *named_database == database
                     && match wire {
                         EngineWire::MySql => *second == table,
-                        EngineWire::Postgres => *second == schema,
+                        EngineWire::Postgres | EngineWire::Tds => *second == schema,
                     }
             }
             [named_database, named_schema, named_table] => {
@@ -216,6 +219,8 @@ pub fn exported_source(
         let schema = match wire {
             EngineWire::MySql => database_name.clone(),
             EngineWire::Postgres => POSTGRES_DEFAULT_SCHEMA.to_string(),
+            EngineWire::Tds => crate::state::data_plane::wire_session::SQLSERVER_DEFAULT_SCHEMA
+                .to_string(),
         };
         let written_before = exported.len();
         let mut holds_a_table = false;
@@ -318,8 +323,10 @@ pub fn export_covers_database(export_only: &[String], database: &str) -> bool {
 pub fn is_engine_catalog_relation(wire: EngineWire, table: &str) -> bool {
     match wire {
         // The MySQL engines keep nothing of their own in a customer's database, where `pg_`
-        // is an ordinary name: a table a client created under it is its own data.
-        EngineWire::MySql => false,
+        // is an ordinary name: a table a client created under it is its own data. Nor do the
+        // SQL Server engines, whose own catalog is a schema of views rather than stored
+        // tables of the database.
+        EngineWire::MySql | EngineWire::Tds => false,
         EngineWire::Postgres => table.starts_with(POSTGRES_SYSTEM_PREFIX),
     }
 }

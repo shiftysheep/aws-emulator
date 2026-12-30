@@ -264,6 +264,26 @@ pub struct AppVersionContents {
     /// being with the application and whose creation time is the application's own
     /// `creationTime`.
     pub creation_time: Option<::aws_smithy_types::DateTime>,
+    /// The APPLICATION-WIDE `additionalInfo` of this version: the one the app
+    /// template document carries beside its resources and components, rather than
+    /// the per-resource and per-component maps those records carry themselves.
+    ///
+    /// `None` until a template that states one is stored, which is why a version
+    /// nobody configured reports no application-wide configuration at all.
+    pub additional_info: Option<HashMap<String, Vec<String>>>,
+    /// The logical resources this version's app template keeps OUT of the
+    /// application while holding no record of them, keyed by
+    /// [`logical_resource_key`] exactly as `resources` is keyed.
+    ///
+    /// An app template states which logical resources are excluded, not what they
+    /// are, so an exclusion can name a resource this version holds nothing for —
+    /// one it does not declare under `resources` and no resolution has discovered.
+    /// Such an exclusion is part of the template and is reported by every reader of
+    /// it ([`Self::excluded_logical_resource_ids`]), while a resource the version
+    /// DOES hold is excluded by its own `excluded` flag instead. At most
+    /// [`MAX_RESOURCES_PER_APP_VERSION`] entries, the same ceiling `resources` is
+    /// bounded by.
+    pub declared_exclusions: BTreeMap<String, LogicalResourceId>,
 }
 
 impl AppVersionContents {
@@ -367,6 +387,33 @@ impl AppVersionContents {
             .values()
             .filter(|resource| resource.excluded == Some(true))
             .collect()
+    }
+
+    /// Every logical resource this version keeps OUT of the application — what its
+    /// template's `excludedResources` reports, in one stable order.
+    ///
+    /// An exclusion names a logical resource, not a record: a resource the version
+    /// holds is excluded by its own `excluded` flag, while an app template may also
+    /// exclude a logical resource the version holds nothing for — one its resources
+    /// do not declare and no resolution has discovered yet. Both are exclusions of
+    /// this version, so both are reported.
+    pub fn excluded_logical_resource_ids(&self) -> Vec<LogicalResourceId> {
+        let mut excluded: BTreeMap<String, LogicalResourceId> = self
+            .excluded_resources()
+            .iter()
+            .map(|resource| {
+                (
+                    logical_resource_key(&resource.logical_resource_id),
+                    resource.logical_resource_id.clone(),
+                )
+            })
+            .collect();
+        for (key, logical) in &self.declared_exclusions {
+            excluded
+                .entry(key.clone())
+                .or_insert_with(|| logical.clone());
+        }
+        excluded.into_values().collect()
     }
 }
 
@@ -1857,7 +1904,11 @@ const MAX_ECHOED_VALUE: usize = 256;
 /// The framework's equivalent (`constraints::echoed`) is PRIVATE and lives under
 /// the agent-immutable `vendor/` tree, so it cannot be called or widened from
 /// here; the ceiling is therefore pinned to the same constant above.
-fn elided(text: &str) -> String {
+///
+/// Shared, so that every refusal of this service that echoes a caller-supplied
+/// value elides it the same way — the handler-side ones as well as the message
+/// helpers in this module.
+pub fn elided(text: &str) -> String {
     if text.len() <= MAX_ECHOED_VALUE {
         return text.to_string();
     }

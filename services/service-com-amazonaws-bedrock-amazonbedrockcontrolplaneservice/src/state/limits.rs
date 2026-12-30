@@ -1199,6 +1199,14 @@ pub const INVOCATION_MODEL_RESOURCES: &[&str] = &[
 /// The one other ARN that pattern admits is an Amazon SageMaker `endpoint`, which belongs to
 /// another service's namespace: a value of it names no resource of THIS service to report
 /// missing, so it is read as the spelling it is like every other non-ARN one.
+///
+/// HOW such a value is REFUSED is the reading every model-identifying member of this service
+/// shares ([`UnresolvedModel::message`]), the evaluation surface included: a spelling this
+/// service cannot read as a model is refused with the fixed
+/// [`INVALID_MODEL_IDENTIFIER_MESSAGE`], which quotes neither the member nor the value the
+/// request carried. The class is "the identifier provided cannot be read as a model" and the
+/// sentence states that class, so a caller branching on the wording reads ONE text wherever
+/// the class arises.
 pub const EVALUATION_MODEL_RESOURCES: &[&str] = &[
     FOUNDATION_MODEL_RESOURCE_TYPE,
     INFERENCE_PROFILE_RESOURCE_TYPE,
@@ -1208,22 +1216,6 @@ pub const EVALUATION_MODEL_RESOURCES: &[&str] = &[
     PROMPT_ROUTER_RESOURCE_TYPE,
     DEFAULT_PROMPT_ROUTER_RESOURCE_TYPE,
 ];
-
-/// How an evaluation's `modelIdentifier` that this service resolved to NO model is refused, where
-/// the spelling is not an ARN of a resource type the member is resolved against
-/// ([`EVALUATION_MODEL_RESOURCES`]) — the reading [`UnresolvedModel::UnreadableIdentifier`]
-/// stands for.
-///
-/// RECORDED: the EVALUATION surface states the same sentence as every other model-identifying
-/// member of this service — the identifier provided is invalid — and NAMES the offending value
-/// in it, because an evaluation's configuration carries several model-identifying members at
-/// once (`crate::state::evaluation_model_identifiers`) and a caller reading the refusal has to
-/// know WHICH of them the service could not read. Stated once here so every member of that
-/// configuration is refused the same way.
-#[must_use]
-pub fn evaluation_model_identifier_invalid_message(identifier: &str) -> String {
-    format!("The provided model identifier {identifier} is invalid.")
-}
 
 /// What a create whose artifacts are named by a `modelSourceConfig` answers as its
 /// `ValidationException` message when the request names no role Amazon Bedrock can read

@@ -742,10 +742,7 @@ fn rows(key_id: &str, key_arn: &str) -> Vec<Row> {
 
 #[test]
 fn a_vended_session_reads_the_encryption_each_object_was_stored_under() {
-    std::thread::Builder::new()
-        .name("cognito-vended-sse-kms-read".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("cognito-vended-sse-kms-read", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -877,10 +874,7 @@ fn a_vended_session_reads_the_encryption_each_object_was_stored_under() {
                     headed.header("x-amz-server-side-encryption")
                 );
             }
-        })
-        .expect("spawn the vended-session read thread")
-        .join()
-        .expect("a vended session must read every object's stored encryption");
+    });
 }
 
 /// The text of the first `<name>…</name>` element of a restXml body — S3's error document
@@ -983,10 +977,7 @@ fn key_policy(roles: &[&str]) -> String {
 /// object this suite already stands up.
 #[test]
 fn a_vended_session_the_key_policy_does_not_reach_cannot_read_the_object() {
-    std::thread::Builder::new()
-        .name("cognito-vended-sse-kms-denied".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("cognito-vended-sse-kms-denied", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -1201,10 +1192,7 @@ fn a_vended_session_the_key_policy_does_not_reach_cannot_read_the_object() {
                     );
                 }
             }
-        })
-        .expect("spawn the vended-session refusal thread")
-        .join()
-        .expect("a vended session the key policy does not reach must be refused the plaintext");
+    });
 }
 
 /// One row of the table

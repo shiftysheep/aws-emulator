@@ -173,7 +173,8 @@ pub fn verb_writes(verb: &str) -> bool {
         || matches!(named.as_str(), "COPY" | "LOAD")
 }
 
-/// How the engine `engine` speaking `wire` refuses `command` on a read-only session.
+/// How the engine `engine` speaking `wire` refuses `command` on a read-only session, where
+/// the session is on the database `database`.
 ///
 /// PostgreSQL names the command it refused and reports the condition's own SQLSTATE,
 /// whichever PostgreSQL-family engine serves the endpoint. The MySQL family has one sentence
@@ -181,9 +182,9 @@ pub fn verb_writes(verb: &str) -> bool {
 /// follows the engine: an Aurora MySQL node that is not the cluster's writer is reading a
 /// volume it cannot write ([`AURORA_MYSQL_READ_ONLY_ERROR`]), while an RDS for MySQL or
 /// MariaDB read replica is a server held read-only by its own `read_only` option
-/// ([`MYSQL_READ_ONLY_ERROR`]).
+/// ([`MYSQL_READ_ONLY_ERROR`]). SQL Server names the DATABASE it is holding read-only.
 #[must_use]
-pub fn refusal(wire: EngineWire, engine: &str, command: &str) -> EngineError {
+pub fn refusal(wire: EngineWire, engine: &str, database: &str, command: &str) -> EngineError {
     match wire {
         EngineWire::Postgres => EngineError::new(
             EngineErrorKind::ReadOnlySqlTransaction,
@@ -204,6 +205,13 @@ pub fn refusal(wire: EngineWire, engine: &str, command: &str) -> EngineError {
             )
             .with_mysql_error(code, sqlstate)
         }
+        // SQL Server refuses a write on a database it is holding read-only in one sentence of
+        // its own, whatever the statement was (error 3906): a read replica of an Amazon RDS
+        // for SQL Server instance is such a database.
+        EngineWire::Tds => EngineError::new(
+            EngineErrorKind::ReadOnlySqlTransaction,
+            format!("Failed to update database \"{database}\" because the database is read-only."),
+        ),
     }
 }
 

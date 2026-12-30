@@ -1029,6 +1029,9 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
     /// What this service's records do not carry the values of, as the one walk over an
     /// input or an output takes it: the service's own answer for THIS operation
     /// ([`AuditedService::withheld_from`]).
+    ///
+    /// Inlined: it names the operation only to pass its NAME on.
+    #[inline(always)]
     fn withheld(&self) -> WithheldFromRecord<'static> {
         self.service.withheld_from(O::NAME)
     }
@@ -1413,9 +1416,10 @@ where
         ))
     }
 
+    #[inline(always)]
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         // The wrapped operation's modelled schemes: wrapping must not change which
-        // credentials sign a call.
+        // credentials sign a call. Inlined, because passing the question on is all it does.
         self.operation.auth_schemes()
     }
 }
@@ -1542,6 +1546,12 @@ impl<S: AuditedService> AuditedTable<S> {
     }
 
     /// Serve `operation` audited, as a call of `kind`.
+    ///
+    /// INLINED, as the small bodies below are: it names the operation's own type and does
+    /// nothing but build the wrapper and file it, so a copy of it per operation is a stack
+    /// frame per operation of every service a binary links. The filing itself stays one copy
+    /// per service ([`Self::file_served`]).
+    #[inline(always)]
     pub fn serve<O: Operation + ErasedOperation>(
         &mut self,
         operation: O,
@@ -1584,6 +1594,9 @@ impl<S: AuditedService> AuditedTable<S> {
 
     /// `operation` as a call of `kind` of the event class `recorded_as`, recording into this
     /// table's service.
+    ///
+    /// Inlined into the row that builds it: constructing the wrapper is all it does.
+    #[inline(always)]
     fn audited<O: Operation + ErasedOperation>(
         &self,
         operation: O,
@@ -1605,7 +1618,9 @@ impl<S: AuditedService> AuditedTable<S> {
     ///
     /// This body names the wrapper's TYPE and so is compiled once per operation; everything
     /// it does beyond boxing that wrapper is [`Self::file_served`], which names no wrapper
-    /// type and is compiled once per service.
+    /// type and is compiled once per service. Boxing is all it does, so it is INLINED into the
+    /// row that files it rather than left as a frame of its own.
+    #[inline(always)]
     fn file<W: ErasedOperation + 'static>(&mut self, name: &'static str, inner: W) {
         self.file_served(name, Box::new(inner));
     }
@@ -1623,11 +1638,13 @@ impl<S: AuditedService> AuditedTable<S> {
     }
 
     /// Serve `operation` audited as a REPORTING call ([`CallKind::Reporting`]).
+    #[inline(always)]
     pub fn reports<O: Operation + ErasedOperation>(&mut self, operation: O) -> &mut Self {
         self.serve(operation, CallKind::Reporting)
     }
 
     /// Serve `operation` audited as a MUTATING call ([`CallKind::Mutating`]).
+    #[inline(always)]
     pub fn mutates<O: Operation + ErasedOperation>(&mut self, operation: O) -> &mut Self {
         self.serve(operation, CallKind::Mutating)
     }

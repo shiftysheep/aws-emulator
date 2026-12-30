@@ -106,34 +106,104 @@ fn acm_throttle_rate_description(api_name: &str) -> String {
     )
 }
 
+/// The `AWS/Usage` series CloudWatch publishes one ACME plane's RESOURCE COUNT under: the
+/// series the plane's count is published as, under the `None` usage class and the `Resource`
+/// usage type, beside the service's `AWS/Usage` display name.
+///
+/// `resource` is the series the count is published under — the plane the quota counts rather
+/// than the quota's whole name — and `resource_id` the ONE resource the count is scoped to,
+/// which a plane counted PER RESOURCE publishes beside the series name so that the dimension
+/// set still identifies that resource's own count; a plane counted for the ACCOUNT publishes
+/// no such dimension, because the account is the whole series.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states the series name and the
+/// scoped resource of the domain-validation plane of an ACME endpoint (`L-69D109B1`) beside
+/// that row's namespace, metric name, statistic, usage class and usage type.
+fn acme_plane_metric(resource: &str, resource_id: Option<&str>) -> MetricInfo {
+    let mut dimensions = vec![("Class", "None"), ("Resource", resource)];
+    if let Some(resource_id) = resource_id {
+        dimensions.push(("ResourceId", resource_id));
+    }
+    dimensions.push(("Type", "Resource"));
+    usage_metric(ACM_USAGE_SERVICE, &dimensions)
+}
+
 /// One ACM ACME-plane COUNT quota: `<counted> per <plane>`, the most resources of that one
 /// plane an account or one ACME endpoint may hold.
 ///
-/// It is the shared counted-plane constructor ([`resource_count_plane`]) with the SENTENCE this
-/// service words such a row with: the recorded listing states the plane alone (`... per ACME
-/// endpoint.`) where the shared class words the account and the Region, so the sentence is the
-/// plane's own phrase in the counted form ([`maximum_number_phrase`], closed with a full stop)
-/// and every other member — the countable `None` unit, the plane's `AWS/Usage` `ResourceCount`
-/// series under the service's display name and the five-minute window those counts are
-/// published over — comes from that one constructor.
+/// Every member of such a row but the plane's own phrase, the series it is counted by, its
+/// sentence and the limit is the same across the class — the countable `None` unit, the plane's
+/// `AWS/Usage` `ResourceCount` series under the service's display name and the five-minute
+/// window those counts are published over ([`QuotaRow::metric`]) — so one constructor fills them
+/// and two counted planes cannot drift apart.
 ///
-/// `resource` is the series CloudWatch publishes the plane's count under, which is the resource
-/// the plane counts rather than the quota's whole name.
+/// The SENTENCE is the row's own rather than the class's, because this service words its two
+/// counted planes differently: the plane of one ACME ENDPOINT is published with the plane's own
+/// phrase alone and the plane of the ACCOUNT with the account and the Region named in it, which
+/// is why the two constructors below word one each.
 ///
-/// SOURCE: the recorded default-quota listing of `acm`, which states this name form, this
-/// sentence, this unit, this five-minute window and this resource-count metric for the
-/// domain-validation plane of an ACME endpoint (`L-69D109B1`) member for member, and states the
-/// same name form and window for the account's endpoint plane (`L-8E212782`).
-fn acme_plane_count(code: &str, counted_plane: &str, resource: &str, resources: f64) -> QuotaRow {
-    resource_count_plane(
+/// SOURCE: the recorded default-quota listing of `acm`, which states this name form, this unit,
+/// this five-minute window and this resource-count metric for the domain-validation plane of an
+/// ACME endpoint (`L-69D109B1`) member for member, and states the same name form and window for
+/// the account's endpoint plane (`L-8E212782`).
+fn acme_plane_count(
+    code: &str,
+    counted_plane: &str,
+    metric: MetricInfo,
+    resources: f64,
+) -> QuotaRow {
+    quota(counted_plane, resources).code(code).metric(metric)
+}
+
+/// One counted plane of ONE ACME ENDPOINT: the plane's own phrase in the counted sentence
+/// ([`maximum_number_phrase`], closed with a full stop), counted by the series that plane's
+/// resource count is published under and scoped to the endpoint it is counted for.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states this sentence, this series
+/// name and this scoped resource for the domain validations of one ACME endpoint (`L-69D109B1`)
+/// member for member.
+fn acme_endpoint_plane_count(
+    code: &str,
+    counted_plane: &str,
+    resource: &str,
+    resource_id: &str,
+    resources: f64,
+) -> QuotaRow {
+    acme_plane_count(
         code,
         counted_plane,
+        acme_plane_metric(resource, Some(resource_id)),
         resources,
-        ACM_USAGE_SERVICE,
-        resource,
-        counted_plane,
     )
     .describe(&format!("{}.", maximum_number_phrase(counted_plane)))
+}
+
+/// One counted plane of the ACCOUNT: the plane's resources in the counted sentence this service
+/// words such a row with, which names the account and the Region the resources are held in
+/// rather than the plane the row's own NAME states.
+///
+/// `counted` is what the plane counts as the SENTENCE names it, which is the row's name without
+/// the plane qualifier that sentence replaces with the account and the Region.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states exactly this sentence, this
+/// five-minute window and this limit for the ACME endpoints of the account (`L-8E212782`).
+fn acme_account_plane_count(
+    code: &str,
+    counted_plane: &str,
+    counted: &str,
+    resource: &str,
+    resources: f64,
+) -> QuotaRow {
+    acme_plane_count(
+        code,
+        counted_plane,
+        acme_plane_metric(resource, None),
+        resources,
+    )
+    .describe(&format!(
+        "{} you can have in this account in the current Region.",
+        maximum_number_phrase(counted)
+    ))
 }
 
 /// The requests per second ACM publishes the rate of an ACME-endpoint READ at.
@@ -156,6 +226,17 @@ const ACME_READ_REQUEST_RATE: f64 = 30.0;
 /// sourced. The DOMAIN-VALIDATION create (`L-74BB4A99`) is published at a figure of its
 /// own, which is why that row states its rate rather than taking this one.
 const ACME_WRITE_REQUEST_RATE: f64 = 20.0;
+
+/// The requests per second ACM publishes the rate of a DOMAIN-VALIDATION write at — a write of
+/// one of the domain validations an ACME endpoint holds.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states this rate for the two
+/// writes of that plane whose own figure it states — the create (`L-74BB4A99`) and the delete
+/// (`L-A1BB525F`). It is a figure of that plane's own rather than the one the endpoint's other
+/// writes carry ([`ACME_WRITE_REQUEST_RATE`]), so a domain-validation write whose own figure
+/// that evidence does not state carries it, marked where it is built, and is replaced the
+/// moment its own figure can be sourced.
+const ACME_DOMAIN_VALIDATION_WRITE_REQUEST_RATE: f64 = 5.0;
 
 /// The requests per second ACM publishes the rate of an operation an ACME endpoint serves
 /// on behalf of a CERTIFICATE AUTHORITY at.
@@ -188,14 +269,28 @@ const ACME_ORDER_READ_REQUEST_RATE: f64 = 25.0;
 /// the moment its own figure can be sourced.
 const ACME_ACCOUNT_KEY_REQUEST_RATE: f64 = ACME_WRITE_REQUEST_RATE;
 
-/// The resources ACM publishes the count of an ACME plane at.
+/// The domain validations ACM publishes the count of ONE ACME ENDPOINT's domain-validation
+/// plane at.
 ///
-/// SOURCE: the recorded default-quota listing of `acm`, which states this figure for the one
-/// counted plane of this service whose own limit it states — the domain validations of an
-/// ACME endpoint (`L-69D109B1`). It is the figure that class is published at rather than one
-/// row's own limit, so a counted plane whose own figure that evidence does not state carries
-/// it, marked where it is built, and is replaced the moment its own figure can be sourced.
-const ACME_PLANE_COUNT: f64 = 1500.0;
+/// SOURCE: the recorded default-quota listing of `acm`, which states this figure for that plane
+/// (`L-69D109B1`) — the row that recording matches member for member. The ENDPOINTS of the
+/// account are published at a figure of their own ([`ACME_ENDPOINTS_PER_ACCOUNT`]), so no row
+/// borrows this one.
+const ACME_DOMAIN_VALIDATIONS_PER_ENDPOINT: f64 = 1500.0;
+
+/// The ACME endpoints ACM publishes the count of the ACCOUNT's endpoint plane at.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states this figure for that plane
+/// (`L-8E212782`) beside the sentence and the five-minute window of the same row.
+const ACME_ENDPOINTS_PER_ACCOUNT: f64 = 50.0;
+
+/// The ACME ENDPOINT one of this service's per-endpoint planes is counted for, as the
+/// `ResourceId` dimension of that plane's `AWS/Usage` series names it: the endpoint resource
+/// with the endpoint's own id in it.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states this dimension value on
+/// the domain-validation plane of an ACME endpoint (`L-69D109B1`).
+const ACME_ENDPOINT_RESOURCE_ID: &str = "acme-endpoint/{endpointId}";
 
 /// AWS Certificate Manager's published default-quota catalog.
 ///
@@ -213,7 +308,10 @@ const ACME_PLANE_COUNT: f64 = 1500.0;
 /// create (`L-E8DE0414`), the domain-validation DELETE (`L-A1BB525F`), the order READ the
 /// endpoint serves for a public CA (`L-E5BD64C4`) and the `CreateTimeStamp` throttle
 /// (`L-274E3CDD`, whose own
-/// published sentence that evidence states too) are the rows whose own figure the evidence
+/// published sentence that evidence states too), the ACME ACCOUNT's revocation
+/// (`L-D0E9B342`, whose every published member that evidence states) and the
+/// DOMAIN-VALIDATION update (`L-B97889A6`, whose name, window, call count and sentence it
+/// states beside the rate of the row next to it) are the rows whose own figure the evidence
 /// behind this catalog states, and each of the others — the order LISTING of that same
 /// sub-class (`L-B54E258B`) with them — carries the figure of its own
 /// sub-class, marked where it is built. The account-reading rate (`L-12943EEB`), the
@@ -231,8 +329,15 @@ const ACME_PLANE_COUNT: f64 = 1500.0;
 /// rather than paired with a code this catalog would be guessing at. Beside the rates, that
 /// recording states two COUNTED planes of the service's ACME surface — the domain validations
 /// of one endpoint (`L-69D109B1`), member for member, and the endpoints of the account
-/// (`L-8E212782`), whose plane and five-minute window it states — so each is published under
-/// its own code ([`acme_plane_count`]). The rest of the
+/// (`L-8E212782`), whose plane, five-minute window, sentence and own limit it states — so each
+/// is published under
+/// its own code ([`acme_endpoint_plane_count`], [`acme_account_plane_count`]). Three further
+/// rows of the ACME surface are cited from that recording too: the ACCOUNT-creating request an
+/// endpoint serves for a public CA (`L-8976373F`, whose name, CA kind, window, call count,
+/// adjustability and own rate it states member for member), the DIRECTORY read of that same
+/// sub-class (`L-25850AC5`, whose operation, CA kind and own rate it states) and the ACCOUNT
+/// listing (`L-84FDD27E`, whose operation it states, so the row carries the figure the reads of
+/// this endpoint are published at). The rest of the
 /// service's rate codes name no operation this catalog can cite — ACM publishes one rate
 /// quota per API operation and the code is the only thing that says which operation a row
 /// is for — so they stay in the default-quota-set gap rather than being bound to an
@@ -264,6 +369,11 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
         // the evidence behind this catalog states the operation, the CA kind, the one-second
         // window and its own rate of.
         acm_ca_request_rate("NewNonce", "Public CA", 25.0).code("L-24E5E876"),
+        // The DIRECTORY read an ACME endpoint serves for a public CA, published under the
+        // code the evidence behind this catalog states the operation, the CA kind and its own
+        // rate of — a figure of this row's own rather than the one the endpoint's other
+        // certificate-authority operations carry.
+        acm_ca_request_rate("GetDirectory", "Public CA", 25.0).code("L-25850AC5"),
         // The TIMESTAMP create, the one rate row of this service the evidence behind this
         // catalog states under a name of the `Throttle rate limit for <api>` form rather
         // than of the class's — published under that name, at the rate, over the window,
@@ -305,37 +415,57 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
         )
         .code("L-67CE8F15"),
         // The DOMAIN VALIDATIONS of one ACME endpoint, the counted plane of this service
-        // whose name, sentence, unit, five-minute window, resource count and own limit the
+        // whose name, sentence, unit, five-minute window, resource count, the series that
+        // count is published under, the endpoint it is scoped to and its own limit the
         // evidence behind this catalog states member for member.
-        acme_plane_count(
+        acme_endpoint_plane_count(
             "L-69D109B1",
             "ACME domain validations per ACME endpoint",
-            "AcmeDomainValidation",
-            ACME_PLANE_COUNT,
+            "AcmeDomainValidationsPerAcmeEndpoint",
+            ACME_ENDPOINT_RESOURCE_ID,
+            ACME_DOMAIN_VALIDATIONS_PER_ENDPOINT,
         ),
         // The DOMAIN-VALIDATION create, published at the rate the evidence behind this
         // catalog states for its own code rather than at the figure the endpoint's other
-        // writes carry.
-        acm_api_request_rate("CreateAcmeDomainValidation", 5.0).code("L-74BB4A99"),
+        // writes carry — the rate the WRITES of a domain validation are published at
+        // ([`ACME_DOMAIN_VALIDATION_WRITE_REQUEST_RATE`], which this row is one of the two
+        // sources of).
+        acm_api_request_rate(
+            "CreateAcmeDomainValidation",
+            ACME_DOMAIN_VALIDATION_WRITE_REQUEST_RATE,
+        )
+        .code("L-74BB4A99"),
+        // The ACME ACCOUNT listing, published under the code the evidence behind this catalog
+        // states the operation of, at the rate the reads of that endpoint are published at.
+        acm_api_request_rate("ListAcmeAccounts", ACME_READ_REQUEST_RATE).code("L-84FDD27E"),
         // The endpoint UPDATE, the row of the write sub-class whose own rate that evidence
         // states.
         acm_api_request_rate("UpdateAcmeEndpoint", ACME_WRITE_REQUEST_RATE).code("L-8849A1A8"),
+        // The ACME ACCOUNT's create, served on behalf of a public CA: published under the code
+        // the evidence behind this catalog states the operation, the CA kind the row's own
+        // name qualifies it with and its own rate of.
+        acm_ca_request_rate("NewAccount", "Public CA", 20.0).code("L-8976373F"),
         // The ACME ENDPOINTS of the account, published under the code the evidence behind
-        // this catalog states the plane and the five-minute window of. It states no figure of
-        // its own for the row, so it carries the figure this service publishes its counted
-        // ACME planes at ([`ACME_PLANE_COUNT`]) rather than a number chosen here, and is
-        // replaced the moment this code's own figure can be sourced.
-        acme_plane_count(
+        // this catalog states the plane, the five-minute window, the sentence that names the
+        // account and the Region, and its own limit of. It is counted for the account rather
+        // than for one endpoint, so its series carries no scoped resource.
+        acme_account_plane_count(
             "L-8E212782",
             "ACME endpoints per account",
+            "ACME endpoints",
             "AcmeEndpoint",
-            ACME_PLANE_COUNT,
+            ACME_ENDPOINTS_PER_ACCOUNT,
         ),
         // The DOMAIN-VALIDATION delete, published at the rate the evidence behind this
         // catalog states for its own code — the figure that evidence states for the
         // domain-validation create too, rather than the one the endpoint's other writes
-        // carry.
-        acm_api_request_rate("DeleteAcmeDomainValidation", 5.0).code("L-A1BB525F"),
+        // carry ([`ACME_DOMAIN_VALIDATION_WRITE_REQUEST_RATE`], which this row is the second
+        // source of).
+        acm_api_request_rate(
+            "DeleteAcmeDomainValidation",
+            ACME_DOMAIN_VALIDATION_WRITE_REQUEST_RATE,
+        )
+        .code("L-A1BB525F"),
         // The two WRITE operations of the external-account-binding sub-class, each
         // published under the code the evidence behind this catalog states the operation
         // of, at the rate the endpoint's writes are published at.
@@ -355,8 +485,25 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
         // code's own figure can be sourced.
         acm_ca_request_rate("ListOrders", "Public CA", ACME_ORDER_READ_REQUEST_RATE)
             .code("L-B54E258B"),
+        // The DOMAIN-VALIDATION update, published under the code the evidence behind this
+        // catalog states the operation, the one-second window, the call count and the
+        // sentence of. That evidence states no figure of its own for the row, so it carries
+        // the figure this service publishes the writes of a DOMAIN VALIDATION at — the rate
+        // its create (`L-74BB4A99`) and its delete (`L-A1BB525F`) are both published at,
+        // which is a figure of that plane's own rather than the one the endpoint's other
+        // writes carry ([`ACME_WRITE_REQUEST_RATE`]) — and is replaced the moment this code's
+        // own figure can be sourced.
+        acm_api_request_rate(
+            "UpdateAcmeDomainValidation",
+            ACME_DOMAIN_VALIDATION_WRITE_REQUEST_RATE,
+        )
+        .code("L-B97889A6"),
         acm_api_request_rate("RevokeAcmeExternalAccountBinding", ACME_WRITE_REQUEST_RATE)
             .code("L-C71B9553"),
+        // The ACME ACCOUNT's revocation, the row of the write sub-class whose name, window,
+        // call count, sentence, adjustability and own rate the evidence behind this catalog
+        // states member for member — the rate that sub-class is published at.
+        acm_api_request_rate("RevokeAcmeAccount", ACME_WRITE_REQUEST_RATE).code("L-D0E9B342"),
         // The domain-validation LISTING, the row of the read sub-class the recorded
         // listing matches member for member and whose rate the rest of that sub-class is
         // published at.

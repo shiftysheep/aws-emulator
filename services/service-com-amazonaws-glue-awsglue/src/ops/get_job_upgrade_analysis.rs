@@ -13,6 +13,19 @@
 //!
 //! This operation REPORTS: it writes nothing of its own.
 //!
+//! ## The success carries eight members the shipped model does not declare
+//!
+//! The snapshot declares `GetJobUpgradeAnalysisResponse` with the assessment's identity and
+//! status members alone (`smithy_query(query="operation",
+//! operation="GetJobUpgradeAnalysis")`), yet the API answers the record's own timestamps
+//! (`createdOn`, `lastModifiedOn`), the release the job is RUNNING while the assessment has not
+//! upgraded it (`currentVersion`), where its artefacts are written (`resultPath`) and the four
+//! configuration blocks it runs under (`encryptionSettings`, `logConfiguration`,
+//! `runConfiguration`, `validationConfigurations`) beside them — so the shape this operation
+//! serializes is declared from this crate's overlay model instead
+//! (`smithy-model/LOCAL-ADDITIONS.md`), and every one of those members is read off the stored
+//! record ([`crate::state::JobUpgradeAnalysis::to_upgrade_analysis_report`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -210,12 +223,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let Some((job_name, analysis)) = held.or_else(retired) else {
             // Whether this endpoint holds no such job or that job holds no such analysis, the
-            // pairing resolves to nothing and the service answers its one fixed sentence for
-            // that ([`crate::state::messages::JOB_UPGRADE_ANALYSIS_NOT_FOUND`]).
+            // pairing resolves to nothing and the ANALYSIS is what the read reports as missing —
+            // the job it was looked for under may well exist, so blaming that one would send a
+            // client to re-create the wrong resource
+            // ([`crate::state::messages::GET_JOB_UPGRADE_ANALYSIS_NOT_FOUND`]).
             return Err(GetJobUpgradeAnalysisErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(
-                        crate::state::messages::JOB_UPGRADE_ANALYSIS_NOT_FOUND.to_string(),
+                        crate::state::messages::GET_JOB_UPGRADE_ANALYSIS_NOT_FOUND.to_string(),
                     ),
                     from_federation_source: None,
                 },
@@ -223,25 +238,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        Ok(GetJobUpgradeAnalysisOutput {
-            // Read off the stored record rather than echoed from the request, so the answer
-            // names what the store holds.
-            job_name,
-            analysis_id: analysis.analysis_id.clone(),
-            status: analysis.status.clone(),
-            source_version: analysis.source_version.clone(),
-            target_version: analysis.target_version.clone(),
-            // "The type of upgrade analysis. For auto-upgrade jobs, this value is
-            // `AUTO_UPGRADE`" (`AnalysisType`), which is the only kind the automatic release
-            // channel produces.
-            analysis_type: Some(crate::state::ANALYSIS_TYPE_AUTO_UPGRADE.to_string()),
-            // The two SUMMARIES are what an evaluation of the job's own scripts produced, and
-            // the error message what an upgrade that failed ended on. This emulator runs no
-            // such evaluation and no analysis here has failed, so none of the three is
-            // reported rather than a summary nothing produced.
-            auto_upgrade_evaluation_summary: None,
-            error_message: None,
-            auto_upgrade_eligibility_summary: None,
-        })
+        // The whole stored record, projected once in the state module so a read of the analysis
+        // and the job's own report of the same assessment cannot disagree
+        // ([`crate::state::JobUpgradeAnalysis::to_upgrade_analysis_report`]).
+        Ok(analysis.to_upgrade_analysis_report(job_name, &region))
     }
 }

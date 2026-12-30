@@ -607,6 +607,30 @@ impl<E> Scaffolded<E> {
         Self::Classified(invalid_input_rejection(message))
     }
 
+    /// Refuse the request because its BODY is not one the operation takes: HTTP 400
+    /// under the modelled [`BAD_REQUEST_EXCEPTION`] shape ITSELF — the name the
+    /// body's `__type`, its `type` member and the `x-amzn-errortype` header all
+    /// carry — rather than under the narrower [`INVALID_INPUT_EXCEPTION`] class a
+    /// refusal about one input PARAMETER carries ([`Self::invalid_input`]).
+    ///
+    /// That is the answer a request whose body breaks a rule the MODEL declares
+    /// gets, whoever applies the rule: it is what `crate::service`'s
+    /// `override_refusal` renders for the boundary walk, so a handler that applies
+    /// such a rule itself — because its own surface words that refusal differently —
+    /// answers it in the same shape and differs from the walk only in the sentence.
+    ///
+    /// `message` must be built from the REQUEST, never from the store.
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::Classified(ClassifiedError::new(
+            BAD_REQUEST_EXCEPTION,
+            BAD_REQUEST_EXCEPTION,
+            // `BadRequestException` carries `httpError` 400
+            // (`smithy_query(shape="BadRequestException")`).
+            400,
+            message,
+        ))
+    }
+
     /// Refuse the request because the resource its identifier names is not there:
     /// the [`RESOURCE_NOT_FOUND_EXCEPTION`] class, at the status that shape
     /// declares, in the body's `__type`, its `type` member and the

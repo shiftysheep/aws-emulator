@@ -150,12 +150,16 @@ fn ports(from_port: i32, to_port: i32) -> FilterPortRange {
 fn fixtures() -> Vec<(&'static str, NetworkInsightsPathSpec)> {
     vec![
         (
-            "a resource-to-resource tcp path on port 443, unfiltered and untagged",
+            "a resource-to-resource tcp path on port 443, its port mirrored at the source",
             NetworkInsightsPathSpec {
                 source: Some("igw-0123456789abcdef0".to_string()),
                 destination: Some("i-0123456789abcdef0".to_string()),
                 protocol: Some("tcp".to_string()),
                 destination_port: Some(443),
+                filter_at_source: Some(PathFilter {
+                    destination_port_range: Some(ports(443, 443)),
+                    ..PathFilter::default()
+                }),
                 region: REGION.to_string(),
                 ..NetworkInsightsPathSpec::default()
             },
@@ -168,6 +172,14 @@ fn fixtures() -> Vec<(&'static str, NetworkInsightsPathSpec)> {
                 source_ip: Some("10.0.1.4".to_string()),
                 destination_ip: Some("10.0.2.7".to_string()),
                 protocol: Some("udp".to_string()),
+                filter_at_source: Some(PathFilter {
+                    source_address: Some("10.0.1.4".to_string()),
+                    ..PathFilter::default()
+                }),
+                filter_at_destination: Some(PathFilter {
+                    destination_address: Some("10.0.2.7".to_string()),
+                    ..PathFilter::default()
+                }),
                 region: REGION.to_string(),
                 tags: tags(&[("Name", "east-west")]),
                 ..NetworkInsightsPathSpec::default()
@@ -178,6 +190,8 @@ fn fixtures() -> Vec<(&'static str, NetworkInsightsPathSpec)> {
             NetworkInsightsPathSpec {
                 source: Some("nlb-0123456789abcdef0".to_string()),
                 destination: Some("i-0fedcba9876543210".to_string()),
+                source_ip: Some("10.0.0.5".to_string()),
+                destination_ip: Some("203.0.113.9".to_string()),
                 protocol: Some("tcp".to_string()),
                 destination_port: Some(0),
                 filter_at_source: Some(PathFilter {
@@ -194,7 +208,6 @@ fn fixtures() -> Vec<(&'static str, NetworkInsightsPathSpec)> {
                 }),
                 region: REGION.to_string(),
                 tags: tags(&[("Name", "filtered"), ("Owner", "TeamB"), ("Tier", "prod")]),
-                ..NetworkInsightsPathSpec::default()
             },
         ),
         (
@@ -220,7 +233,7 @@ fn fixtures() -> Vec<(&'static str, NetworkInsightsPathSpec)> {
                         to_port: None,
                     }),
                     destination_address: None,
-                    destination_port_range: None,
+                    destination_port_range: Some(ports(65535, 65535)),
                 }),
                 region: REGION.to_string(),
                 tags: vec![Tag {

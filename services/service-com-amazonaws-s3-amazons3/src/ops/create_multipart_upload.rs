@@ -480,20 +480,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `ServerSideEncryption` is an enum member whose value is withheld from the codec when
-        // it is outside the published set, so this is where such a value is answered, exactly
-        // as `PutObject`'s own does — through the one envelope every write and the
-        // boundary itself refuse an unsupported encryption method with
-        // ([`crate::service::object_write::rejected_encryption_method`]). An initiation
-        // carrying BOTH an encryption method S3 does not support and a tag-set header outside
-        // its grammar is answered for the ENCRYPTION METHOD, which is what the recorded
-        // initiation carrying the two answers, so it is asked before the tag set below and
-        // after the class and the checksum ALGORITHM above.
-        if let Some(refusal) = crate::service::object_write::rejected_encryption_method(
-            ctx.parts(),
-            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
-        ) {
-            return Err(refusal);
-        }
+        // it is outside the published set, so such a value is read back off the request itself
+        // and answered with the other encryption asks below, exactly as `PutObject`'s own is. An
+        // initiation carrying BOTH an encryption fault and a tag-set header outside its grammar
+        // — or a checksum TYPE its own value refuses — is answered for the ENCRYPTION, which is
+        // what the recorded initiation carrying the two answers, so those asks are judged before
+        // the checksum type and the tag set below and after the class and the checksum ALGORITHM
+        // above.
 
         // WHETHER the bucket this upload addresses serves a CUSTOMER-PROVIDED key at all, asked
         // before the key's own members are judged: a DIRECTORY bucket does not serve that
@@ -522,84 +515,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The CUSTOMER-PROVIDED key this upload asks its parts to be encrypted under, read
-        // off the three members that carry it through the one rule every call of this
-        // service reads them by ([`crate::state::requested_customer_key`]) — exactly as
-        // `PutObject` reads its own. Every later part of this upload has to present the
-        // same key, which is matched against the digest recorded here.
-        // The members that QUALIFY an SSE-KMS write — the encryption context and the S3 Bucket
-        // Key — are judged BEFORE the key the request supplies itself, through the one place
-        // that precedence lives
-        // ([`crate::service::object_write::kms_qualifier_member_refusal`]): neither names an
-        // encryption method of its own, so a request carrying one without
-        // `x-amz-server-side-encryption: aws:kms` is answered about the header it is MISSING
-        // whatever else it carried (recorded response), where the KMS KEY, which does name such
-        // a method, is answered with this initiation's other encryption asks below.
-        if let Some(refusal) = crate::service::object_write::kms_qualifier_member_refusal(
-            input.server_side_encryption.as_deref(),
-            input.ssekms_encryption_context.as_deref(),
-            input.bucket_key_enabled,
-        ) {
-            return Err(refusal);
-        }
-
-        let customer_key = crate::state::requested_customer_key(
-            input.sse_customer_algorithm.as_deref(),
-            input.sse_customer_key.as_deref(),
-            input.sse_customer_key_md5.as_deref(),
-            crate::state::ManagedEncryptionAsk {
+        // The ENCRYPTION this upload asks its parts and the finished object to be stored under,
+        // judged whole and in the order S3 answers these members in, through the one place that
+        // order lives for every write of this service
+        // ([`crate::service::object_write::asked_encryption`]): the CUSTOMER-PROVIDED key the
+        // three SSE-C members carry, the encryption CONTEXT's own encoding, a member only
+        // SSE-KMS has stated without an SSE-KMS algorithm, and last a method S3 does not
+        // implement — the same reading `PutObject` and `CopyObject` judge their own members by,
+        // so the three writes that bind them answer the same headers alike and no upload is ever
+        // registered under an encryption any of them refuses.
+        //
+        // What comes back is the CONFIGURATION this upload asked for, the same record
+        // `PutObject` keeps on a stored object (for a customer-provided key: the algorithm and
+        // that key's digest, which is what S3 itself keeps of one). Every later part of this
+        // upload has to present the same key, which is matched against the digest recorded here.
+        let crate::service::object_write::AskedEncryption {
+            customer_key,
+            requested,
+        } = crate::service::object_write::asked_encryption(
+            crate::service::object_write::StatedEncryption {
                 algorithm: input.server_side_encryption.as_deref(),
                 kms_key_id: input.ssekms_key_id.as_deref(),
-            },
-        )
-        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
-
-        // The encryption configuration this upload ASKED for, taken from the modelled
-        // members the request carried — the CONFIGURATION, not a key and not a ciphertext,
-        // the same record `PutObject` keeps on a stored object (for a customer-provided key:
-        // the algorithm and that key's digest, which is what S3 itself keeps of one).
-        let requested = match &customer_key {
-            Some(key) => crate::state::customer_key_encryption(key),
-            None => crate::state::ObjectEncryption {
-                sse_algorithm: input.server_side_encryption.clone(),
-                kms_key_id: input.ssekms_key_id.clone(),
-                kms_encryption_context: input.ssekms_encryption_context.clone(),
+                encryption_context: input.ssekms_encryption_context.as_deref(),
                 bucket_key_enabled: input.bucket_key_enabled,
-                ..crate::state::ObjectEncryption::default()
-            }
-            // An S3 Bucket Key asked for beside no algorithm at all qualifies nothing this
-            // request named, so it is not part of what this initiation asked for
-            // ([`crate::state::ObjectEncryption::ignoring_an_unqualified_bucket_key`]) and the
-            // upload inherits the bucket's default encryption as one naming no member does.
-            .ignoring_an_unqualified_bucket_key(),
-        };
-        // "This parameter is allowed if and only if SSEAlgorithm is set to aws:kms or
-        // aws:kms:dsse" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`): each of the
-        // three names something only SSE-KMS has, so one of them beside another algorithm
-        // — or beside none — is a parameter that is not valid for this request, which S3
-        // answers with `InvalidArgument` (400). WHICH sentence it carries — "add the
-        // encryption header" for a write that named no algorithm at all, "this member is only
-        // valid with an SSE-KMS one" for a write that named another — is decided where all
-        // three writes that bind these members decide it
-        // ([`crate::service::object_write::kms_only_member_refusal`]), so `PutObject`,
-        // `CopyObject` and this initiation refuse the combination identically.
-        if let Some(refusal) = crate::service::object_write::kms_only_member_refusal(&requested) {
-            return Err(refusal);
-        }
-
-        // And the context has to be the MAP that member carries, judged by the one rule every
-        // write that accepts the header is judged by
-        // ([`crate::state::sse_kms::malformed_encryption_context`]) — so an upload is never
-        // initiated under a context no reader could decode.
-        if let Some(value) = crate::state::sse_kms::malformed_encryption_context(
-            requested.kms_encryption_context.as_deref(),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                crate::state::sse_kms::ENCRYPTION_CONTEXT_HEADER,
-                Some(value),
-                crate::state::sse_kms::ENCRYPTION_CONTEXT_MESSAGE,
-            ));
-        }
+                customer_algorithm: input.sse_customer_algorithm.as_deref(),
+                customer_key: input.sse_customer_key.as_deref(),
+                customer_key_md5: input.sse_customer_key_md5.as_deref(),
+            },
+            ctx.parts(),
+            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
+        )?;
 
         // What this initiation states about the checksum TYPE'S OWN VALUE, judged HERE: after
         // every encryption ask above — the method, the members that qualify an SSE-KMS write

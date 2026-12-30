@@ -206,11 +206,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refuse(message));
         }
         // The user data an endpoint may carry is the same size whichever call carried it,
-        // so the registration's rule is the write's rule too.
+        // so the registration's rule is the write's rule too. This call carried it in the
+        // `Attributes` MAP, so the refusal names that member.
         if let Some(message) = input
             .attributes
             .get(state::ENDPOINT_CUSTOM_USER_DATA_ATTRIBUTE)
-            .and_then(|data| state::custom_user_data_refusal(data))
+            .and_then(|data| {
+                state::custom_user_data_refusal(data, state::AttributeMember::Map)
+            })
         {
             return Err(refuse(message));
         }

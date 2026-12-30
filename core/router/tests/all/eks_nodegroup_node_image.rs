@@ -118,10 +118,7 @@ struct Row {
 
 #[test]
 fn a_node_groups_launch_template_states_an_image_amazon_ec2_holds() {
-    std::thread::Builder::new()
-        .name("eks-nodegroup-node-image".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread("eks-nodegroup-node-image", BOOT_STACK_SIZE, || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -265,8 +262,5 @@ fn a_node_groups_launch_template_states_an_image_amazon_ec2_holds() {
                     images.text
                 );
             }
-        })
-        .expect("spawn the eks nodegroup-node-image thread")
-        .join()
-        .expect("the eks nodegroup-node-image thread");
+    });
 }

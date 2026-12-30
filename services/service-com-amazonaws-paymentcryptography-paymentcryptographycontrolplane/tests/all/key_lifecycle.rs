@@ -29,7 +29,7 @@ use service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::o
     KEY_ALGORITHM_VALUES, KEY_CHECK_VALUE_ALGORITHM_VALUES, KEY_CLASS_VALUES,
 };
 use service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::state::{
-    delete_pending_instant, generated_key_class, key_check_value,
+    delete_pending_instant, key_algorithm_family, key_check_value, AlgorithmFamily,
 };
 use service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::{
     ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState as KeyStore,
@@ -578,15 +578,17 @@ async fn create_key_refuses_attributes_and_tags_the_service_does_not_accept() {
 
     for (key_algorithm, key_class, accepted) in rows {
         let case = format!("{key_algorithm} as {key_class}");
-        // The usage is the one of this ALGORITHM's own family, read from the same
-        // table the service classifies an algorithm with rather than from the spelling
-        // of its name, so an algorithm the model gains later cannot be mis-classified
-        // here. What the negative rows below are refused for is the class their
-        // algorithm cannot carry.
-        let key_usage = if generated_key_class(key_algorithm) == "SYMMETRIC_KEY" {
-            "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY"
-        } else {
-            "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE"
+        // The usage is one this ALGORITHM's own family can key, read from the same
+        // table the service judges an attribute combination with rather than from the
+        // spelling of the algorithm's name, so an algorithm the model gains later cannot
+        // be mis-classified here. What the negative rows below are refused for is the
+        // class their algorithm cannot carry.
+        let key_usage = match key_algorithm_family(key_algorithm) {
+            Some(AlgorithmFamily::Hmac) => "TR31_M7_HMAC_KEY",
+            Some(AlgorithmFamily::Tdes | AlgorithmFamily::Aes) => {
+                "TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY"
+            }
+            _ => "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE",
         };
         let body = json!({
             "KeyAttributes": {
@@ -760,33 +762,26 @@ async fn an_alias_binds_a_key_and_resolves_in_every_identifier_form() {
         );
     }
 
-    // An alias cannot be created without a key: this operation's own documentation
-    // says so ("You can't create an alias without a key"), even though the model
-    // leaves the member optional on the input shape.
-    let (status, parsed) = call(
+    // An alias is created without a key when the request names none: `KeyArn` is
+    // OPTIONAL on `CreateAliasInput`, so the name is minted unbound and every reader
+    // reports it with no KeyArn — the same shape `UpdateAlias` leaves behind when it
+    // clears a binding.
+    let created = ok_call(
         &router,
         "CreateAlias",
         &json!({"AliasName": "alias/unbound"}),
     )
     .await;
     assert_eq!(
-        status, 400,
-        "case unbound: an alias without a key must be refused, got {status} {parsed}"
+        created.get("Alias"),
+        Some(&json!({"AliasName": "alias/unbound"})),
+        "case unbound: expected an alias with no KeyArn, got {created}"
     );
+    let read = ok_call(&router, "GetAlias", &json!({"AliasName": "alias/unbound"})).await;
     assert_eq!(
-        error_code(&parsed),
-        "ValidationException",
-        "case unbound: expected ValidationException, got {parsed}"
-    );
-    let (status, parsed) = call(&router, "GetAlias", &json!({"AliasName": "alias/unbound"})).await;
-    assert_eq!(
-        status, 400,
-        "case unbound: the refused alias must not have been stored, got {status} {parsed}"
-    );
-    assert_eq!(
-        error_code(&parsed),
-        "ResourceNotFoundException",
-        "case unbound: expected ResourceNotFoundException, got {parsed}"
+        read.get("Alias"),
+        created.get("Alias"),
+        "case unbound: GetAlias must report the alias CreateAlias stored, got {read}"
     );
 
     // An alias cannot be bound to a key that was never stored.

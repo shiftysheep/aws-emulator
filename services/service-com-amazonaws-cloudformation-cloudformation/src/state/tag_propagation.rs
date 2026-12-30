@@ -79,6 +79,7 @@ const UNTAGGABLE_RESOURCE_TYPES: &[&str] = &[
     // which that service's own put-policy call attaches to it.
     "AWS::Events::EventBusPolicy",
     "AWS::Logs::ResourcePolicy",
+    "AWS::Lambda::ResourcePolicy",
     "AWS::SSM::ResourcePolicy",
     "AWS::Lex::ResourcePolicy",
     "AWS::Kinesis::ResourcePolicy",

@@ -188,7 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        store.record_lineage_event(&posted);
+        store.record_lineage_event(&posted, ::std::time::SystemTime::now());
         ::tracing::info!(
             operation = "PostLineageEvent",
             nodes = store.lineage_nodes.len(),

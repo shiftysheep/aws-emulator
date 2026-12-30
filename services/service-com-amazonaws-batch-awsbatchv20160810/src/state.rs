@@ -128,6 +128,7 @@ mod job_retries;
 mod job_variables;
 mod placement;
 mod platform_capability;
+mod queue_associations;
 mod queue_snapshot;
 mod request_bounds;
 mod service_environment_attachment;
@@ -2745,53 +2746,6 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         }
         let id = arn_resource_id(name_or_arn, "job-queue")?;
         self.job_queues.contains_key(id).then(|| id.to_string())
-    }
-
-    /// The names of the job queues whose `computeEnvironmentOrder` still names the
-    /// compute environment `arn`.
-    ///
-    /// `DeleteComputeEnvironment`'s own doc requires the environment to be disassociated
-    /// "from any job queues with the UpdateJobQueue API operation" before it can be
-    /// deleted, so the delete answers the modelled refusal while this is non-empty.
-    pub fn queues_using_compute_environment(&self, arn: &str) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .job_queues
-            .values()
-            .filter(|queue| {
-                queue
-                    .compute_environment_order
-                    .iter()
-                    .any(|entry| entry.compute_environment == arn)
-            })
-            .map(|queue| queue.name.clone())
-            .collect();
-        names.sort();
-        names
-    }
-
-    /// The names of the job queues whose `serviceEnvironmentOrder` still names the service
-    /// environment `arn`.
-    ///
-    /// `DeleteServiceEnvironment`'s own doc requires the environment to be disassociated
-    /// "from any job queues with the UpdateJobQueue API operation" before it can be
-    /// deleted, so the delete answers the modelled refusal while this is non-empty — the
-    /// compute-environment rule above, on the other order a queue carries.
-    pub fn queues_using_service_environment(&self, arn: &str) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .job_queues
-            .values()
-            .filter(|queue| {
-                queue
-                    .service_environment_order
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|entry| entry.service_environment == arn)
-            })
-            .map(|queue| queue.name.clone())
-            .collect();
-        names.sort();
-        names
     }
 
     /// The consumable resource `name_or_arn` names, resolved by name or by ARN — the two

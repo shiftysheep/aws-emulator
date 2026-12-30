@@ -26,6 +26,7 @@
 use serde_json::{json, Value};
 
 use crate::instance_lifecycle::Emulator;
+use crate::published_catalog_row_set::FIRST_PARTY_IMAGE_IDS;
 use crate::published_catalog_text_and_links::{blueprint_catalog, image_of, listing, text};
 
 /// How many operating-system rows the default answer opens with: the published
@@ -48,6 +49,7 @@ const OPERATING_SYSTEM_ROWS: usize = 16;
 const APPLICATION_BLOCK: &[&str] = &[
     "openclaw_ls_1_0",
     "wordpress",
+    "wordpress_ls_1_0",
     "wordpress_multisite",
     "lamp_8_bitnami",
     "nodejs",
@@ -198,16 +200,22 @@ async fn the_image_opening_the_application_block_reports_its_published_members()
         Some(true),
         "case isActive: expected an image a new instance can be launched from, got {reported:?}"
     );
-    // The page it reports is its own: no other row of the catalog links it.
+    // The page it reports is the first-party image set's: the rows of that set
+    // report it and no other row of the catalog does, since a Marketplace-listed
+    // image carries its own listing instead.
     let sharing: Vec<String> = catalog
         .iter()
         .filter(|image| image["productUrl"] == reported["productUrl"])
         .map(|image| text(image, "blueprintId"))
         .collect();
-    assert_eq!(
-        sharing,
-        vec!["openclaw_ls_1_0".to_string()],
-        "case productUrl: a page is the image's own, got the images {sharing:?}"
+    assert!(
+        sharing.contains(&"openclaw_ls_1_0".to_string())
+            && sharing
+                .iter()
+                .all(|blueprint_id| FIRST_PARTY_IMAGE_IDS.contains(&blueprint_id.as_str())),
+        "case productUrl: the page of the AWS product site is the first-party image set's, so \
+         only the images this service publishes itself ({FIRST_PARTY_IMAGE_IDS:?}) report it, got \
+         the images {sharing:?}"
     );
 }
 

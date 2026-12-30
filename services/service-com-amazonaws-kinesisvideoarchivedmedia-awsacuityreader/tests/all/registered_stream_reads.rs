@@ -41,11 +41,12 @@ const REGION: &str = "us-east-1";
 /// The model's, not the request's: `Fragments` targets `FragmentNumberList`,
 /// whose member targets `FragmentNumberString`
 /// (`smithy_query(query="shape",shape="FragmentNumberString")` — `@length(min:
-/// 1, max: 128)` and `@pattern("^[0-9]+$")`).
+/// 1, max: 128)` and `@pattern("^[0-9]+$")`), whose expression this endpoint
+/// quotes without the `^`/`$` pair the model writes around it.
 const FRAGMENT_ELEMENT_SET: &str = "Member must satisfy constraint: [Member must have length less \
                                     than or equal to 128, Member must have length greater than or \
                                     equal to 1, Member must satisfy regular expression pattern: \
-                                    ^[0-9]+$]";
+                                    [0-9]+]";
 
 /// One router over one engine, carrying the archived-media reader AND the
 /// Kinesis Video Streams control plane, so a stream created through

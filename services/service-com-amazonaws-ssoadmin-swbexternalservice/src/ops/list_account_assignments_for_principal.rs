@@ -10,6 +10,12 @@
 //! projected from the stored `state::AccountAssignmentRecord` — the same row
 //! `CreateAccountAssignment` wrote and `ListAccountAssignments` reports.
 //!
+//! The PRINCIPAL this enumeration is about is RESOLVED in the identity store connected to
+//! the instance (`crate::state::principal_is_absent`): a user or group that store answers it
+//! holds none of is the modelled `ResourceNotFoundException`, naming the principal and the
+//! store it was looked for in. The stored assignments are left exactly as they are — only
+//! `DeleteAccountAssignment` removes one.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -220,45 +226,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         let ordered: Vec<(String, AccountAssignmentForPrincipal)> = {
-            let mut store = state.lock();
-            // A READ, except for what the CLOCK already owes the instances themselves, and
-            // the account's ambient instance if nothing has enabled one yet, so this read
-            // resolves the instance every other read at this instant resolves.
-            store.on_request(
-                &crate::state::request_region(ctx.parts()),
-                ::std::time::SystemTime::now(),
-            );
-            // The surface this enumeration runs against — the ACCOUNT-INSTANCE
-            // restriction, asked before any resource lookup ("This action is not valid for
-            // account instances of IAM Identity Center", so the enumeration is refused
-            // rather than answered empty), and then the instance itself (assignments are
-            // enumerated UNDER an instance, so an `InstanceArn` this account holds no
-            // instance for is refused rather than answered with an empty page that would
-            // read as "this principal has access to no account") — is resolved by the ONE
-            // rule the whole permission-set / account-assignment surface shares
-            // (`crate::state::...::permission_set_surface`); this handler only maps the
-            // refusal it answers onto the errors THIS operation models.
-            store
-                .permission_set_surface(&input.instance_arn)
-                .map_err(|refusal| match refusal {
-                    crate::state::PermissionSetSurfaceRefusal::Unsupported(message) => {
-                        ListAccountAssignmentsForPrincipalErrorModeled::ValidationException(
-                            ValidationException {
-                                message: Some(message),
-                                reason: None,
-                            },
-                        )
-                    }
-                    crate::state::PermissionSetSurfaceRefusal::NotFound(message) => {
+            let identity_store_id = {
+                let mut store = state.lock();
+                // A READ, except for what the CLOCK already owes the instances themselves, and
+                // the account's ambient instance if nothing has enabled one yet, so this read
+                // resolves the instance every other read at this instant resolves.
+                store.on_request(
+                    &crate::state::request_region(ctx.parts()),
+                    ::std::time::SystemTime::now(),
+                );
+                // The surface this enumeration runs against — the ACCOUNT-INSTANCE
+                // restriction, asked before any resource lookup ("This action is not valid for
+                // account instances of IAM Identity Center", so the enumeration is refused
+                // rather than answered empty), and then the instance itself (assignments are
+                // enumerated UNDER an instance, so an `InstanceArn` this account holds no
+                // instance for is refused rather than answered with an empty page that would
+                // read as "this principal has access to no account") — is resolved by the ONE
+                // rule the whole permission-set / account-assignment surface shares
+                // (`crate::state::...::permission_set_surface`); this handler only maps the
+                // refusal it answers onto the errors THIS operation models.
+                store
+                    .permission_set_surface(&input.instance_arn)
+                    .map_err(|refusal| match refusal {
+                        crate::state::PermissionSetSurfaceRefusal::Unsupported(message) => {
+                            ListAccountAssignmentsForPrincipalErrorModeled::ValidationException(
+                                ValidationException {
+                                    message: Some(message),
+                                    reason: None,
+                                },
+                            )
+                        }
+                        crate::state::PermissionSetSurfaceRefusal::NotFound(message) => {
+                            ListAccountAssignmentsForPrincipalErrorModeled::ResourceNotFoundException(
+                                ResourceNotFoundException {
+                                    message: Some(message),
+                                    reason: None,
+                                },
+                            )
+                        }
+                    })?;
+
+                // The identity store of the resolved instance, carried OUT of the lock: the
+                // principal question below is put to the service that owns that record, and
+                // no guard of this store is held while it is asked.
+                crate::state::instance_identity_store_id(&store, &input.instance_arn)
+            };
+
+            // "Specifies the principal for which you would like to retrieve its account
+            // assignments": this enumeration is ABOUT one principal, so the principal is
+            // RESOLVED in the identity store connected to the instance — a user or group
+            // that store answers it holds none of is refused on the modelled
+            // `ResourceNotFoundException`, naming the principal and the store it was looked
+            // for in, rather than answered with rows a deleted identity would still read as
+            // live. The stored assignments themselves are untouched: only
+            // `DeleteAccountAssignment` removes one.
+            if let Some(identity_store_id) = &identity_store_id {
+                if crate::state::principal_is_absent(
+                    ctx,
+                    &crate::state::request_region(ctx.parts()),
+                    identity_store_id,
+                    &input.principal_type,
+                    &input.principal_id,
+                )
+                .await
+                {
+                    return Err(
                         ListAccountAssignmentsForPrincipalErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException {
-                                message: Some(message),
+                                message: Some(crate::state::principal_not_found_message(
+                                    &input.principal_type,
+                                    &input.principal_id,
+                                    identity_store_id,
+                                )),
                                 reason: None,
                             },
                         )
-                    }
-                })?;
+                        .into(),
+                    );
+                }
+            }
 
+            let store = state.lock();
             // Exactly the stored rows granted to the principal asked for under the instance
             // asked for, keyed and ordered by the part of an assignment's identity the
             // request has not already fixed — the account, then the permission set.

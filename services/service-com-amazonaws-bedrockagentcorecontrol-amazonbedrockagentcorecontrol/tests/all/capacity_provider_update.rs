@@ -471,7 +471,9 @@ async fn the_last_of_several_updates_is_the_one_the_provider_carries() {
 
 /// A replayed `clientToken` answers with the provider that token first updated and applies no
 /// second change: "If this token matches a previous request, the service ignores the request,
-/// but doesn't return an error."
+/// but doesn't return an error." The same token presented with other parameters — a changed
+/// description, or another provider altogether — asks for a change this service never applied
+/// under it, which is the modelled conflict.
 #[tokio::test]
 async fn a_repeated_client_token_applies_the_update_once() {
     let router = router();
@@ -481,23 +483,14 @@ async fn a_repeated_client_token_applies_the_update_once() {
 
     // `ClientToken` is @length 33..256 with pattern `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$`.
     let token = "b".repeat(33);
-    let (status, first) = update_provider(
-        &router,
-        &id,
-        &json!({"clientToken": token, "description": {"optionalValue": "the first update's"}}),
-    )
-    .await;
+    let body = json!({"clientToken": token, "description": {"optionalValue": "the first update's"}});
+    let (status, first) = update_provider(&router, &id, &body).await;
     assert_eq!(
         status, 202,
         "case {case:?}: expected HTTP 202 for the first update, got {status} ({first})"
     );
 
-    let (status, replayed) = update_provider(
-        &router,
-        &id,
-        &json!({"clientToken": token, "description": {"optionalValue": "the second update's"}}),
-    )
-    .await;
+    let (status, replayed) = update_provider(&router, &id, &body).await;
     assert_eq!(
         (
             status,
@@ -516,28 +509,40 @@ async fn a_repeated_client_token_applies_the_update_once() {
         "case {case:?}: the replayed request applied no second change, got {fetched}"
     );
 
-    // The token is idempotent for the request it replays: aimed at ANOTHER provider it is a
-    // different request, so that provider's own update is applied and reported.
+    let case = "the same token with a changed description";
+    let (status, refused) = update_provider(
+        &router,
+        &id,
+        &json!({"clientToken": token, "description": {"optionalValue": "the second update's"}}),
+    )
+    .await;
+    assert_eq!(
+        status, 409,
+        "case {case:?}: a token already served for another request is refused, got {status} \
+         ({refused})"
+    );
+
+    // Aimed at ANOTHER provider the token is another request too, so it is refused there
+    // as well and that provider keeps what its create stored.
     let case = "the same token against another provider";
     let other = created_id(&router, case, "otherUpdateProvider", Some("the create's")).await;
     poll_until_status(&router, &other, "READY").await;
-    let (status, updated) = update_provider(
+    let (status, refused) = update_provider(
         &router,
         &other,
         &json!({"clientToken": token, "description": {"optionalValue": "the other provider's"}}),
     )
     .await;
     assert_eq!(
-        (status, text(&updated, "capacityProviderId")),
-        (202, other.clone()),
-        "case {case:?}: the update answers for the provider the request names, got {status} \
-         ({updated})"
+        status, 409,
+        "case {case:?}: a token already served for another request is refused, got {status} \
+         ({refused})"
     );
     let (_, fetched) = get_provider(&router, &other).await;
     assert_eq!(
         fetched.get("description").and_then(Value::as_str),
-        Some("the other provider's"),
-        "case {case:?}: the change is applied to the provider the request names, got {fetched}"
+        Some("the create's"),
+        "case {case:?}: the refused change left the provider alone, got {fetched}"
     );
     let (_, first_provider) = get_provider(&router, &id).await;
     assert_eq!(

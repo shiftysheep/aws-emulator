@@ -101,9 +101,28 @@ pub const FEATURES_REQUIRING_AN_EPHEMERAL_CLUSTER: &[&str] =
 /// accepts connections and is the default for new connections"
 /// (`smithy_query(query="shape", shape="VersionAction")`) — the version a cluster was
 /// created ON is the version its connections are served by, so that is the most
-/// recent action for it. The other actions belong to an upgrade, a drain or a
-/// decommission, none of which this service performs on a cluster.
+/// recent action for it. The other actions belong to an upgrade, a drain, a
+/// cancellation or a decommission, which an update asks for
+/// ([the version-upgrade module docs](crate::state::cluster_version_upgrades)).
 pub const VERSION_ACTION_DEFAULT: &str = "DEFAULT";
+
+/// "`ALLOW`: the version accepts connections that request it, but isn't the default"
+/// (`smithy_query(query="shape", shape="VersionAction")`).
+pub const VERSION_ACTION_ALLOW: &str = "ALLOW";
+
+/// "`DRAIN`: the version stops accepting new connections and ends existing
+/// connections" (`smithy_query(query="shape", shape="VersionAction")`).
+pub const VERSION_ACTION_DRAIN: &str = "DRAIN";
+
+/// "`CANCEL`: Aurora DSQL removes the version because the upgrade to it was canceled.
+/// This action appears only in responses" (`smithy_query(query="shape",
+/// shape="VersionAction")`), so it is the action a version the cluster is dropping
+/// carries while the removal is in flight, and no request may name it.
+pub const VERSION_ACTION_CANCEL: &str = "CANCEL";
+
+/// "`DECOMMISSION`: Aurora DSQL retires the version permanently"
+/// (`smithy_query(query="shape", shape="VersionAction")`).
+pub const VERSION_ACTION_DECOMMISSION: &str = "DECOMMISSION";
 
 /// The `VersionStatus` values the status of that action is reported with, spelled as
 /// the enum spells them on the wire (`smithy_query(query="shape",
@@ -116,6 +135,54 @@ pub const VERSION_STATUS_PENDING_MULTI_REGION_SYNC: &str = "PENDING_MULTI_REGION
 pub const VERSION_STATUS_COMPLETE: &str = "COMPLETE";
 /// See [`VERSION_STATUS_IN_PROGRESS`].
 pub const VERSION_STATUS_FAILED: &str = "FAILED";
+
+/// One major version a cluster runs on, with the most recent action for it.
+///
+/// A read reports "the version, the most recent action for it, and the status of that
+/// action" ([`reported_versions`]), so the cluster holds the version and the action
+/// and the status is derived: an action the cluster is still applying reports the
+/// progress of the change the clock owes, and one it has finished applying is
+/// [`VERSION_STATUS_COMPLETE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterVersion {
+    /// The major version, as `MvrVersion` spells it.
+    pub version: String,
+    /// The most recent action for it, as `VersionAction` spells it.
+    pub action: String,
+    /// Whether that action is still being applied: the cluster is coming up on the
+    /// version, or an update asked for the action and the change the clock owes the
+    /// cluster has not come due yet ([`crate::state::complete_version_actions`]).
+    pub action_in_progress: bool,
+}
+
+/// The versions a CREATE puts a cluster on: the version it named, or the one the
+/// cluster it was created from runs on, each carrying the action a cluster's own
+/// version carries ([`VERSION_ACTION_DEFAULT`]) while the cluster comes up on it.
+#[must_use]
+pub fn created_versions(named: &[String]) -> Vec<ClusterVersion> {
+    named
+        .iter()
+        .map(|version| ClusterVersion {
+            version: version.clone(),
+            action: VERSION_ACTION_DEFAULT.to_string(),
+            action_in_progress: true,
+        })
+        .collect()
+}
+
+/// The versions a cluster created FROM another one runs on: "a cluster that you
+/// create from a source uses the source cluster's version", which is the version the
+/// source serves its connections on — the one carrying
+/// [`VERSION_ACTION_DEFAULT`] — and not a version the source is draining, retiring or
+/// merely allowing.
+#[must_use]
+pub fn default_version_names(versions: &[ClusterVersion]) -> Vec<String> {
+    versions
+        .iter()
+        .filter(|entry| entry.action == VERSION_ACTION_DEFAULT)
+        .map(|entry| entry.version.clone())
+        .collect()
+}
 
 /// What a create's early-access members ask for, as the cluster record holds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -352,10 +419,17 @@ pub fn reported_versions(cluster: &Cluster) -> Option<Vec<VersionEntryResponse>>
         cluster
             .versions
             .iter()
-            .map(|version| VersionEntryResponse {
-                version: version.clone(),
-                action: VERSION_ACTION_DEFAULT.to_string(),
-                status: status.to_string(),
+            .map(|entry| VersionEntryResponse {
+                version: entry.version.clone(),
+                action: entry.action.clone(),
+                // An action the cluster has finished applying is complete whatever
+                // the cluster is doing now: a later change of its own moves the
+                // cluster's status again, and that change is not this action.
+                status: if entry.action_in_progress {
+                    status.to_string()
+                } else {
+                    VERSION_STATUS_COMPLETE.to_string()
+                },
                 // The member is "more information about the status, such as why the
                 // action failed" (`smithy_query(query="shape",
                 // shape="VersionEntryResponse")`), and the reason a cluster's

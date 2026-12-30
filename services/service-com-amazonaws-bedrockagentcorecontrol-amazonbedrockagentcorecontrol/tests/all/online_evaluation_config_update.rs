@@ -623,7 +623,8 @@ async fn an_update_of_an_id_naming_no_config_is_not_found() {
 }
 
 /// A replayed `clientToken` answers with the configuration that token first updated rather
-/// than applying the change a second time — whatever else the repeated request carries.
+/// than applying the change a second time, while the same token presented with other
+/// parameters — a changed patch, or another configuration — is the modelled conflict.
 #[tokio::test]
 async fn a_repeated_client_token_applies_the_update_once() {
     let case = "the replayed token";
@@ -643,16 +644,7 @@ async fn a_repeated_client_token_applies_the_update_once() {
         "case {case:?}: the first update is accepted, got {status} ({first})"
     );
 
-    let (status, replayed) = update_config(
-        &router,
-        &id,
-        &json!({
-            "clientToken": token,
-            "description": "the update the replay carried",
-            "executionStatus": "DISABLED"
-        }),
-    )
-    .await;
+    let (status, replayed) = update_config(&router, &id, &first_patch).await;
     assert_eq!(
         (
             status,
@@ -670,8 +662,23 @@ async fn a_repeated_client_token_applies_the_update_once() {
          ({replayed})"
     );
 
-    // The replay persisted nothing of its own: the stored configuration is still the first
-    // update's.
+    let (status, refused) = update_config(
+        &router,
+        &id,
+        &json!({
+            "clientToken": token,
+            "description": "the update the replay carried",
+            "executionStatus": "DISABLED"
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 409,
+        "case \"the same token with another patch\": expected HTTP 409, got {status} ({refused})"
+    );
+
+    // Neither repeat persisted anything of its own: the stored configuration is still the
+    // first update's.
     let (_, fetched) = get_config(&router, &id).await;
     assert_eq!(
         (
@@ -686,29 +693,28 @@ async fn a_repeated_client_token_applies_the_update_once() {
     );
 
     // The record is what that token applied to THAT configuration: the same token against
-    // another configuration is not a replay of this request, so it is applied to it.
+    // another configuration, or against an id naming none, is another request under one
+    // token and is refused rather than applied.
     let other = active_config(&router, &base_body("otherForToken", false), case).await;
-    let (status, applied) = update_config(
+    let (status, refused) = update_config(
         &router,
         &other,
         &json!({"clientToken": token, "description": "the update of the other configuration"}),
     )
     .await;
     assert_eq!(
-        (status, text(&applied, "onlineEvaluationConfigId")),
-        (202, other.clone()),
-        "case \"the token against another configuration\": the update is applied to the \
-         configuration the path named, got {status} ({applied})"
+        status, 409,
+        "case \"the token against another configuration\": expected HTTP 409, got {status} \
+         ({refused})"
     );
     let (_, fetched) = get_config(&router, &other).await;
     assert_eq!(
         fetched.get("description"),
-        Some(&json!("the update of the other configuration")),
-        "case \"the token against another configuration\": the write landed, got {fetched}"
+        base_body("otherForToken", false).get("description"),
+        "case \"the token against another configuration\": the refused write left it alone, \
+         got {fetched}"
     );
 
-    // And the id the path carries is resolved first: a token this store remembers does not
-    // answer for an id naming no configuration.
     let (status, refused) = update_config(
         &router,
         "neverCreated-abcdefghij",
@@ -716,10 +722,9 @@ async fn a_repeated_client_token_applies_the_update_once() {
     )
     .await;
     assert_eq!(
-        (status, error_code(&refused)),
-        (404, "ResourceNotFoundException".to_string()),
-        "case \"the token against an id naming nothing\": expected the modelled 404, got \
-         {status} ({refused})"
+        status, 409,
+        "case \"the token against an id naming nothing\": expected HTTP 409, got {status} \
+         ({refused})"
     );
 }
 

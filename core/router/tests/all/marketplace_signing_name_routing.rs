@@ -22,11 +22,18 @@
 //! distinguishes them.
 //!
 //! This suite pins that over the whole family, with every service of the emulator
-//! mounted: rows across all seven, each reaching the service that owns its surface. A
-//! row's expected answer is deliberately one only that service produces — its own
-//! modelled error, or a 200 — so it can pass only when exactly one service claimed the
-//! request. The router's own refusals (`404 UnknownService` when nobody claims,
-//! `500 AmbiguousService` when several do) are excluded by construction.
+//! mounted, as ONE table: rows across all seven, each reaching the service that owns its
+//! surface, and rows on no service's surface at all. A served row's expected answer is
+//! deliberately one only that service produces — its own modelled error, or a 200 — so it
+//! can pass only when exactly one service claimed the request, which excludes the router's
+//! own refusals by construction; an unclaimed row expects exactly one of those refusals,
+//! `404 UnknownService`, and never the `500 AmbiguousService` several claimants produce
+//! nor one service's answer to another's traffic. The two halves are one table rather than
+//! two tests because this crate's one integration-test target links every service crate of
+//! the workspace and the x86-64 release refuses to link a binary whose code reaches
+//! further than the limit the merge gate measures: a second test body driving the same
+//! router through the same call helper is reach spent on nothing, while every row of both
+//! halves is kept.
 
 use std::sync::Arc;
 
@@ -127,8 +134,9 @@ async fn dispatch(
 }
 
 /// Rows across every service sharing the `aws-marketplace` signing name: the request
-/// that addresses a service's own wire surface reaches it, and no two services claim
-/// one request.
+/// that addresses a service's own wire surface reaches it, no two services claim one
+/// request, and a request on no service's surface is the router's own `404
+/// UnknownService`.
 #[tokio::test]
 async fn each_service_sharing_the_aws_marketplace_signing_name_serves_its_own_surface() {
     let (router, engine) = router();
@@ -167,7 +175,7 @@ async fn each_service_sharing_the_aws_marketplace_signing_name_serves_its_own_su
     // claims a request, 500 `AmbiguousService` when several do), so any answer only the
     // owning service can produce — a success, a modelled refusal, a 501 — serves.
     #[allow(clippy::type_complexity)]
-    let rows: [(&str, &str, &str, Option<&str>, Option<Value>, u16, &str); 18] = [
+    let rows: [(&str, &str, &str, Option<&str>, Option<Value>, u16, &str); 24] = [
         (
             "catalog: an empty list of change sets",
             "POST",
@@ -368,6 +376,64 @@ async fn each_service_sharing_the_aws_marketplace_signing_name_serves_its_own_su
             // only Metering can answer it.
             "InvalidTokenException",
         ),
+        // The other half of the rule: a request signed for `aws-marketplace` that
+        // addresses NO service's surface is the router's `404 UnknownService` — never the
+        // `500 AmbiguousService` several claimants produced, and never one service's
+        // answer to another's traffic.
+        (
+            "a path no model binds",
+            "POST",
+            "/NoSuchOperation",
+            None,
+            None,
+            404,
+            "UnknownService",
+        ),
+        (
+            "another family member's style of path",
+            "GET",
+            "/v1/things/t-1",
+            None,
+            None,
+            404,
+            "UnknownService",
+        ),
+        (
+            "a path no family member declares",
+            "POST",
+            "/NotAnOperation",
+            None,
+            None,
+            404,
+            "UnknownService",
+        ),
+        (
+            "a root post naming no service",
+            "POST",
+            "/",
+            None,
+            None,
+            404,
+            "UnknownService",
+        ),
+        (
+            "a target naming no service of this family",
+            "POST",
+            "/",
+            Some("NotAMarketplaceService.DoThing"),
+            None,
+            404,
+            "UnknownService",
+        ),
+        (
+            "an rpcv2Cbor uri naming no service of this family",
+            "POST",
+            "/service/NotAMarketplaceService/operation/DoThing",
+            None,
+            None,
+            404,
+            "UnknownService",
+        ),
     ];
 
     for (case, method, uri, target, body, expected_status, expected_code) in rows {
@@ -375,48 +441,9 @@ async fn each_service_sharing_the_aws_marketplace_signing_name_serves_its_own_su
         assert_eq!(
             (answer.status, answer.code.as_str()),
             (expected_status, expected_code),
-            "case {case:?}: expected HTTP {expected_status} {expected_code:?} from the one \
-             service that owns {uri}, got {} {:?} ({:?})",
-            answer.status,
-            answer.code,
-            answer.message
-        );
-    }
-}
-
-/// A request signed for `aws-marketplace` that addresses NO service's surface is the
-/// router's `404 UnknownService` — never the `500 AmbiguousService` several claimants
-/// produced, and never one service's answer to another's traffic.
-#[tokio::test]
-async fn a_request_on_no_marketplace_surface_is_unclaimed() {
-    let (router, _engine) = router();
-
-    // (case, method, uri, x-amz-target)
-    let rows: [(&str, &str, &str, Option<&str>); 6] = [
-        ("a path no model binds", "POST", "/NoSuchOperation", None),
-        ("another family member's style of path", "GET", "/v1/things/t-1", None),
-        ("a path no family member declares", "POST", "/NotAnOperation", None),
-        ("a root post naming no service", "POST", "/", None),
-        (
-            "a target naming no service of this family",
-            "POST",
-            "/",
-            Some("NotAMarketplaceService.DoThing"),
-        ),
-        (
-            "an rpcv2Cbor uri naming no service of this family",
-            "POST",
-            "/service/NotAMarketplaceService/operation/DoThing",
-            None,
-        ),
-    ];
-
-    for (case, method, uri, target) in rows {
-        let answer = dispatch(&router, method, uri, target, None).await;
-        assert_eq!(
-            (answer.status, answer.code.as_str()),
-            (404, "UnknownService"),
-            "case {case:?}: expected the router's 404 UnknownService, got {} {:?} ({:?})",
+            "case {case:?}: expected HTTP {expected_status} {expected_code:?} for {uri} — \
+             from the one service that owns it, or the router itself where no service \
+             does — got {} {:?} ({:?})",
             answer.status,
             answer.code,
             answer.message

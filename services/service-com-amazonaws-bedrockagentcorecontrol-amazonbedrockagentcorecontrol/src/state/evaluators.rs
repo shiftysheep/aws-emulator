@@ -108,11 +108,16 @@ const EVALUATOR_LABEL: &str = "Evaluator";
 /// The modelled conflict for an evaluator `name` this account already holds.
 ///
 /// `CreateEvaluator`'s `evaluatorName` "Must be unique within your account"
-/// (`smithy_query doc shape=CreateEvaluatorRequest member=evaluatorName`), and the refusal is
-/// this control plane's fixed sentence ([`super::name_conflict`]) around the name the request
-/// carried.
-pub fn evaluator_name_conflict(name: &str) -> ConflictException {
-    super::name_conflict(EVALUATOR_LABEL, name)
+/// (`smithy_query doc shape=CreateEvaluatorRequest member=evaluatorName`), and this family
+/// states its own recorded sentence for that collision rather than the duplicate-name
+/// sentence its siblings share: the message is a requirement of the error class, so a
+/// family's recorded wording outranks the shape its siblings share. Nothing is interpolated
+/// — the name is the caller's own value — so the sentence is the same for every name the
+/// account already holds.
+pub fn evaluator_name_conflict() -> ConflictException {
+    ConflictException {
+        message: Some("Evaluator with same name already exist".to_string()),
+    }
 }
 
 /// The modelled not-found error for an evaluator this account does not hold: the one fixed

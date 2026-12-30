@@ -181,7 +181,12 @@ fn template(names: &Names) -> String {
 /// `stack_resource_provisioning::s3`, `hotswapped_function_code::lambda`), and what this suite
 /// reads is each service IN THE ROW'S REGION — so the Region is a parameter here, and every
 /// read below goes through this one convention rather than spelling a signed request again.
-async fn signed(
+///
+/// `pub(crate)` so the sibling suites that read ANOTHER service in the row's own Region reach it
+/// through this one convention too — the API Gateway read of
+/// `edge_and_api_estate_in_the_stacks_region` among them, beside the Amazon S3 and awsJson
+/// callers below.
+pub(crate) async fn signed(
     router: &MultiServiceRouter,
     region: &str,
     signing_name: &str,

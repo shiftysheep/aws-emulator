@@ -213,8 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every ARN-addressed operation here resolves it — and, being a read, from the
         // same record this store hands `GetConnection`, whatever state it is in.
         let found = {
-            let mut store = state.lock();
-            store.materialise_due_transitions(::std::time::Instant::now());
+            let store = crate::state::settled_store(&state, ::std::time::Instant::now());
             store
                 .connection_in_for_arn(&region, &input.arn)
                 .map(|stored| stored.connection.tags.clone())

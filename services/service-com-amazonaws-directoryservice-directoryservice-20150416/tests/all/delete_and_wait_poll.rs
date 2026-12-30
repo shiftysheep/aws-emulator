@@ -10,17 +10,16 @@
 //! read from the state struct, so an answer that is not computed from persisted state cannot
 //! pass.
 //!
-//! RULE: a `DirectoryId` a request carries is resolved against the directories this account
-//! HOLDS. So the poll after a delete passes through the stages the teardown chain owes — the
-//! record is still held while it runs — and then SETTLES on the modelled not-found REFUSAL,
-//! because once that chain has run out the account holds no directory under the id and this
-//! service keeps no memory of an id it once minted: the reporting call whose `DirectoryIds` is
-//! a filter (`DescribeDirectories`) refuses the value, and so does the read of ONE directory's
-//! children (`ListSchemaExtensions`). An id the account NEVER minted a directory under is
-//! answered exactly the same way, which is what makes the two indistinguishable. That refusal
-//! is what makes the poll of a client that deletes and waits TERMINATE: a served page that
-//! merely omitted the id would be the answer the read gives while the teardown is still
-//! running too, so it would mark no end at all.
+//! RULE: a reporting call SCOPED by a directory id — the one whose `DirectoryIds` is a filter
+//! (`DescribeDirectories`) and the read of ONE directory's children (`ListSchemaExtensions`) —
+//! is resolved against the ids this account WAS ISSUED, and reports the records that are there
+//! under the id. So the poll after a delete passes through the stages the teardown chain owes —
+//! the record is still held while it runs — and then SETTLES on a SERVED page (HTTP 200) that
+//! reports NOTHING, because once that chain has run out the account holds no directory under
+//! the id and nothing hangs off it. An id the account NEVER minted a directory under is a value
+//! the caller has to fix and stays REFUSED with the modelled not-found error, so the two are
+//! told apart. What makes the poll of a client that deletes and waits terminate is the change
+//! from a page reporting the directory in a teardown stage to a page reporting nothing.
 //!
 //! The rows differ along what the rule generalises over: the create that persisted the
 //! directory (and so the directory type, its size, edition and placement), whether the id ever
@@ -51,9 +50,11 @@ const NEVER_MINTED: [&str; 3] = ["d-0000000000", "d-ffffffffff", "d-5a4b3c2d1e"]
 enum Look {
     /// The account still holds a directory under the id, reported in this stage.
     Stage(String),
-    /// The account holds no directory under the id: the modelled not-found refusal, with the
-    /// sentence it states. The one answer for an id whose directory is GONE and for one no
-    /// directory was ever minted under.
+    /// The page was SERVED and reports nothing under the id: the answer for an id this account
+    /// was issued and whose directory it no longer holds.
+    Nothing,
+    /// The id is not one this account was ever issued: the modelled not-found refusal, with the
+    /// sentence it states.
     Unresolved(String),
 }
 
@@ -83,14 +84,13 @@ async fn look(router: &MultiServiceRouter, directory_id: &str, case: &str) -> Lo
         .as_array()
         .cloned()
         .unwrap_or_default();
-    assert_eq!(
-        page.len(),
-        1,
-        "case {case:?}: expected a served read of {directory_id} to report the one directory it \
-         names, got {page:?}"
+    assert!(
+        page.len() <= 1,
+        "case {case:?}: expected a served read of {directory_id} to report at most the one \
+         directory it names, got {page:?}"
     );
     match page.first() {
-        None => unreachable!("the page was asserted to hold the one directory the filter names"),
+        None => Look::Nothing,
         Some(described) => Look::Stage(string(described, "Stage", case)),
     }
 }
@@ -144,10 +144,10 @@ async fn create(router: &MultiServiceRouter, row: &Row) -> String {
 }
 
 /// RULE (above): the poll a delete-and-wait client runs passes through the teardown's own
-/// stages and then settles on the modelled not-found refusal — the same answer an id no
-/// directory was ever minted under is given.
+/// stages and then settles on a SERVED page that reports nothing — while an id no directory was
+/// ever minted under is refused, so the two absences are told apart.
 #[tokio::test]
-async fn a_delete_and_wait_poll_settles_on_the_modelled_not_found_refusal() {
+async fn a_delete_and_wait_poll_settles_on_a_served_page_that_reports_nothing() {
     let router = service();
     let rows = rows();
 
@@ -218,7 +218,7 @@ async fn a_delete_and_wait_poll_settles_on_the_modelled_not_found_refusal() {
                 }
                 observed
             },
-            |observed| matches!(observed, Look::Unresolved(_)),
+            |observed| matches!(observed, Look::Nothing | Look::Unresolved(_)),
         )
         .await;
 
@@ -251,38 +251,48 @@ async fn a_delete_and_wait_poll_settles_on_the_modelled_not_found_refusal() {
              got {walked:?}"
         );
 
-        // And what it settled on is the modelled not-found refusal — the END of the teardown —
-        // on that look and on any later one, naming the id as the value the caller has to fix.
-        assert!(
-            matches!(settled, Look::Unresolved(_)),
-            "case {case:?}: expected the poll of {id} to settle on the modelled not-found \
-             refusal, got {settled:?}"
+        // And what it settled on is a SERVED page that reports nothing — the END of the
+        // teardown — on that look and on any later one: the id is one this account was issued,
+        // so the caller is told its own delete has finished rather than told to fix the value.
+        assert_eq!(
+            settled,
+            Look::Nothing,
+            "case {case:?}: expected the poll of {id} to settle on a served page that reports \
+             nothing, got {settled:?}"
         );
-        refused_with(
-            &router,
-            "DescribeDirectories",
-            json!({ "DirectoryIds": [id] }),
-            &invalid_directory_ids(&[id]),
-            &format!("{case}, a later look"),
-        )
-        .await;
+        assert_eq!(
+            look(&router, id, &format!("{case}, a later look")).await,
+            Look::Nothing,
+            "case {case:?}: expected a later look at {id} to report nothing as well"
+        );
 
-        // A read of what hung OFF the directory the id names takes the same reading: the
-        // account holds no directory under it, so the listing is refused rather than served
-        // empty.
-        refused_with(
+        // A read of what hung OFF the directory the id names takes the same reading: the id is
+        // one this account was issued, so the listing is SERVED and reports the extension
+        // records that are there, which is none — they went with the directory.
+        let listed = ok(
             &router,
             "ListSchemaExtensions",
             json!({ "DirectoryId": id }),
-            &does_not_exist(id),
             &format!("{case}, the extensions of a directory that is gone"),
         )
         .await;
+        assert_eq!(
+            listed["SchemaExtensionsInfo"],
+            json!([]),
+            "case {case:?}: expected the extensions of the deleted {id} to be reported as none, \
+             got {listed}"
+        );
+        assert_eq!(
+            listed["NextToken"],
+            Value::Null,
+            "case {case:?}: expected a page reporting nothing to carry no next token, got \
+             {listed}"
+        );
     }
 
-    // An id no directory of this account was ever minted under is answered exactly the same
-    // way, from the first look: a client cannot tell the id of a directory it deleted from one
-    // it made up, because the service remembers neither.
+    // An id no directory of this account was ever minted under is a value the caller has to
+    // fix, and is REFUSED on both reads from the first look: that is what tells a client the id
+    // it made up apart from one whose directory it deleted.
     for never in NEVER_MINTED {
         let case = format!("an id no directory was ever minted under, {never}");
         let observed = look(&router, never, &case).await;

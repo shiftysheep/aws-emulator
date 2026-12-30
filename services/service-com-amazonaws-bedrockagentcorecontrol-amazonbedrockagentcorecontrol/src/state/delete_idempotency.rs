@@ -32,10 +32,9 @@ use std::collections::{BTreeMap, VecDeque};
 
 use super::{remember_token, token_key};
 use crate::ops::types::{
-    DeleteAgentRuntimeEndpointOutput, DeleteAgentRuntimeOutput, DeleteBrowserOutput,
-    DeleteBrowserProfileOutput, DeleteCapacityProviderOutput, DeleteCodeInterpreterOutput,
-    DeleteHarnessEndpointOutput, DeleteMemoryOutput, DeletePaymentConnectorOutput,
-    DeletePaymentManagerOutput,
+    DeleteAgentRuntimeOutput, DeleteBrowserOutput, DeleteBrowserProfileOutput,
+    DeleteCapacityProviderOutput, DeleteCodeInterpreterOutput, DeleteHarnessEndpointOutput,
+    DeleteMemoryOutput, DeletePaymentConnectorOutput, DeletePaymentManagerOutput,
 };
 
 /// The responses one delete operation's accepted calls reported, keyed by
@@ -81,6 +80,17 @@ impl<T> Default for RememberedDeletes<T> {
 }
 
 impl<T: Clone> RememberedDeletes<T> {
+    /// The resource the accepted delete under `client_token` addressed, as the identifiers
+    /// its path carried, when this operation's record still holds that token.
+    ///
+    /// What the refusal of a LATER request under the same token names: the resource that
+    /// token already stands for.
+    pub fn addressed(&self, operation: &str, client_token: &str) -> Option<&str> {
+        self.reported
+            .get(&token_key(operation, client_token))
+            .map(|record| record.addressed.as_str())
+    }
+
     /// What a previous request to `operation` carrying this `clientToken`
     /// against the resource `addressed` was answered with, if that token's
     /// accepted delete is still recorded. A request carrying no token is never
@@ -132,8 +142,6 @@ impl<T: Clone> RememberedDeletes<T> {
 pub struct AcceptedDeletes {
     /// `DeleteAgentRuntime`'s accepted calls.
     pub agent_runtimes: RememberedDeletes<DeleteAgentRuntimeOutput>,
-    /// `DeleteAgentRuntimeEndpoint`'s accepted calls.
-    pub agent_runtime_endpoints: RememberedDeletes<DeleteAgentRuntimeEndpointOutput>,
     /// `DeleteBrowser`'s accepted calls.
     pub browsers: RememberedDeletes<DeleteBrowserOutput>,
     /// `DeleteBrowserProfile`'s accepted calls.
@@ -150,4 +158,24 @@ pub struct AcceptedDeletes {
     pub payment_connectors: RememberedDeletes<DeletePaymentConnectorOutput>,
     /// `DeletePaymentManager`'s accepted calls.
     pub payment_managers: RememberedDeletes<DeletePaymentManagerOutput>,
+}
+
+impl AcceptedDeletes {
+    /// The resource the accepted delete under `client_token` addressed, whichever delete
+    /// plane holds that token's record.
+    ///
+    /// One token's record belongs to the operation it was presented to, so at most one plane
+    /// answers: the key carries the operation, and an operation writes to one plane only.
+    pub fn addressed(&self, operation: &str, client_token: &str) -> Option<&str> {
+        self.agent_runtimes
+            .addressed(operation, client_token)
+            .or_else(|| self.browsers.addressed(operation, client_token))
+            .or_else(|| self.browser_profiles.addressed(operation, client_token))
+            .or_else(|| self.capacity_providers.addressed(operation, client_token))
+            .or_else(|| self.code_interpreters.addressed(operation, client_token))
+            .or_else(|| self.harness_endpoints.addressed(operation, client_token))
+            .or_else(|| self.memories.addressed(operation, client_token))
+            .or_else(|| self.payment_connectors.addressed(operation, client_token))
+            .or_else(|| self.payment_managers.addressed(operation, client_token))
+    }
 }

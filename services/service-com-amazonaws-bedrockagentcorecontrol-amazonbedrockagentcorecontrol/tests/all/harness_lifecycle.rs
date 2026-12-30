@@ -692,10 +692,11 @@ async fn an_absent_harness_is_reported_as_resource_not_found() {
 }
 
 /// A `clientToken` replayed to `CreateHarness` answers with the harness it first produced,
-/// rather than minting a second one — the `@idempotencyToken` the model marks it with.
+/// rather than minting a second one — the `@idempotencyToken` the model marks it with —
+/// while the SAME token presented with other members is the modelled conflict.
 ///
-/// The rows differ along what the replayed request carries: the same body, and a body whose
-/// other members changed, which the token still short-circuits.
+/// The rows differ along what the repeated request carries: the same body, and a body whose
+/// other members changed, which is another request under one token.
 #[tokio::test]
 async fn a_replayed_client_token_answers_with_the_first_harness() {
     let router = router();
@@ -720,16 +721,17 @@ async fn a_replayed_client_token_answers_with_the_first_harness() {
     );
     let created = at(&first.body, "/harness");
 
-    // (case, the members the replay adds)
-    let rows: Vec<(&str, Value)> = vec![
-        ("the same body", json!({"clientToken": token.clone()})),
+    // (case, the members the repeat adds, the status it is answered with)
+    let rows: Vec<(&str, Value, u16)> = vec![
+        ("the same body", json!({"clientToken": token.clone()}), 201),
         (
             "a body whose other members changed",
             json!({"clientToken": token.clone(), "maxIterations": 9}),
+            409,
         ),
     ];
 
-    for (case, extra) in rows {
+    for (case, extra, expected) in rows {
         let replay = send(
             &router,
             "POST",
@@ -738,16 +740,19 @@ async fn a_replayed_client_token_answers_with_the_first_harness() {
         )
         .await;
         assert_eq!(
-            replay.status, 201,
-            "case {case:?}: a replayed idempotency token is not an error, got {} with {}",
+            replay.status, expected,
+            "case {case:?}: expected HTTP {expected}, got {} with {}",
             replay.status, replay.body
         );
-        assert_eq!(
-            at(&replay.body, "/harness/harnessId"),
-            at(&created, "/harnessId"),
-            "case {case:?}: the replay answers with the harness the token first produced, got {}",
-            replay.body
-        );
+        if expected == 201 {
+            assert_eq!(
+                at(&replay.body, "/harness/harnessId"),
+                at(&created, "/harnessId"),
+                "case {case:?}: the replay answers with the harness the token first produced, \
+                 got {}",
+                replay.body
+            );
+        }
     }
 
     // Without the token, the same name is a conflict rather than a second harness.

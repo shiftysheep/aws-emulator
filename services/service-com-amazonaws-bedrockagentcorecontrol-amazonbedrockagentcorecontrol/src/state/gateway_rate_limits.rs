@@ -15,12 +15,12 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     BatchPutLimitEntry, CreateGatewayRateLimitOutput, DeleteGatewayRateLimitOutput,
     GatewayRateLimitDetail, GetGatewayRateLimitOutput, LimitEntry, ResourceNotFoundException,
-    UpdateGatewayRateLimitOutput, ValidationException,
+    UpdateGatewayRateLimitOutput, ValidationException, ValidationExceptionField,
 };
 
 use super::{
     field_validation_failed, gateway_status_conflict, timestamp, GatewayRecord,
-    VALIDATION_REASON_RESOURCE_CONFLICT,
+    VALIDATION_REASON_FIELD_VALIDATION_FAILED, VALIDATION_REASON_RESOURCE_CONFLICT,
 };
 
 /// `GatewayRateLimitStatus` members this service drives. The enum's full value
@@ -369,30 +369,119 @@ pub fn refusal_for_rate_limit(
     })
 }
 
-/// The refusal a write of ONE rate limit owes when a submitted rule entry names
-/// a dimension that limit is not scoped by, or `None` when every entry is in
-/// scope.
+/// The refusal a write of ONE rate limit owes for a rule entry its own members put
+/// outside the rate limit's scope, or `None` when every entry is admissible.
 ///
-/// The rule [`undeclared_dimension`] decides, worded once here so every write of
-/// a single rate limit refuses it in the same sentence naming the same member:
-/// the create, which is scoped by the `dimensionKeys` the request carries, and
-/// the update, which is scoped by the keys the stored limit was created with
-/// because they are immutable after creation.
+/// Two rules the model states in prose, so the boundary constraint walk cannot refuse
+/// them, applied in the order AWS reports them — both are about the ENTRIES the request
+/// carries, so both are judged before anything the gateway already holds:
+///
+/// * "Keys must match the parent rate limit's dimension keys" (`smithy_query doc
+///   shape=LimitEntry member=dimensions`). The MISSING half is reported first and in
+///   AWS's own sentence ([`missing_dimension_key`]): an entry that skips a declared key
+///   and goes on naming others names no value for part of the scope it is enforced over.
+///   The EXTRA half — a dimension the limit is not scoped by at all — follows
+///   ([`undeclared_dimension`]).
+/// * a TOKEN rate is measured over one period only ([`token_rate_period_refusal`]).
+///
+/// Worded once here so every write of a single rate limit refuses each in the same
+/// sentence naming the same member: the create, which is scoped by the `dimensionKeys`
+/// the request carries, and the update, which is scoped by the keys the stored limit was
+/// created with because they are immutable after creation.
 pub fn refusal_for_entries(
     dimension_keys: &[String],
     entries: &[LimitEntry],
 ) -> Option<ValidationException> {
+    if let Some(missing) = missing_dimension_key(dimension_keys, entries) {
+        return Some(missing);
+    }
     let declared: BTreeSet<&str> = dimension_keys.iter().map(String::as_str).collect();
-    undeclared_dimension(&declared, entries).map(|unknown| {
-        field_validation_failed(
+    if let Some(unknown) = undeclared_dimension(&declared, entries) {
+        return Some(field_validation_failed(
             ENTRIES_MEMBER,
             &format!(
                 "names the dimension {unknown} in a rule entry; a rule entry's dimensions are \
                  the rate limit's own dimension keys {}",
                 dimension_keys.join(", ")
             ),
-        )
-    })
+        ));
+    }
+    token_rate_period_refusal(entries)
+}
+
+/// The modelled refusal for a rule entry whose `dimensions` map does not carry a key
+/// `dimensionKeys` declares while carrying one beyond the keys it does, or `None` when
+/// every entry's keys are a PREFIX of the declared ones.
+///
+/// "Keys must match the parent rate limit's dimension keys. Values may use `*` as a
+/// wildcard, but only in trailing positions based on the dimension keys ordering"
+/// (`smithy_query doc shape=LimitEntry member=dimensions`): an entry is the rate for one
+/// combination of the limit's dimension values, taken in the order the keys are declared,
+/// so an entry may stop short of the last keys — wildcarding the positions it does not name
+/// — but may not SKIP one and go on naming others. An entry that carries a key beyond the
+/// prefix it matched has left a declared key out, and the refusal names that key.
+///
+/// Fixed text: the whole sentence; the only variable part is the declared key the entry left
+/// out, taken from the request's own `dimensionKeys`. The keys are checked in the order the
+/// request DECLARES them, so an entry leaving out two of them is told about the first —
+/// which is the order a caller reads its own list in.
+fn missing_dimension_key(
+    dimension_keys: &[String],
+    entries: &[LimitEntry],
+) -> Option<ValidationException> {
+    for entry in entries {
+        let matched = dimension_keys
+            .iter()
+            .take_while(|declared| entry.dimensions.contains_key(*declared))
+            .count();
+        let Some(missing) = dimension_keys.get(matched) else {
+            continue;
+        };
+        if entry.dimensions.len() > matched {
+            return Some(entries_refusal(format!(
+                "dimensions map is missing required key '{missing}' from dimensionKeys"
+            )));
+        }
+    }
+    None
+}
+
+/// One refusal about the `entries` the write carried: the sentence AWS states, with the
+/// member at fault named in the modelled `fieldList` the shape declares for exactly that.
+fn entries_refusal(message: String) -> ValidationException {
+    ValidationException {
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: ENTRIES_MEMBER.to_string(),
+            message: message.clone(),
+        }]),
+        message,
+    }
+}
+
+/// The period a TOKEN rate limit is measured over, the only one of the two `Period` values
+/// (`second | minute`, `smithy_query shape=RateConfig member=period`) a token rate admits.
+const TOKEN_RATE_PERIOD: &str = "minute";
+
+/// The modelled refusal for a rule entry whose TOKEN rate is measured over a period other
+/// than [`TOKEN_RATE_PERIOD`], or `None` when every token rate is measured over it.
+///
+/// The `Period` enum admits `second` and `minute` for every rate metric, so the boundary
+/// walk takes both; a token rate is counted per minute alone, which is a rule about the
+/// combination of the metric and the period and therefore the write's own to refuse. Fixed
+/// text: the sentence; the only variable part is the period the request sent. The request's
+/// own rate metrics are judged here rather than against anything the gateway holds, so a
+/// write carrying one is told about it rather than about the set it would join.
+fn token_rate_period_refusal(entries: &[LimitEntry]) -> Option<ValidationException> {
+    let sent = entries
+        .iter()
+        .filter_map(|entry| entry.tokens.as_ref())
+        .flatten()
+        .map(|rate| rate.period.as_str())
+        .find(|period| *period != TOKEN_RATE_PERIOD)?;
+    Some(entries_refusal(format!(
+        "Token rate limits only support period '{TOKEN_RATE_PERIOD}', got '{sent}'"
+    )))
 }
 
 /// The dimension a rule entry names that a rate limit scoped by `declared` does
@@ -599,6 +688,16 @@ pub fn refusal_for_batch(submitted: &[BatchPutLimitEntry]) -> Option<ValidationE
                     keys.join(", ")
                 ),
             ));
+        }
+        // The two rules a single write states in AWS's own sentences, which are
+        // requirements of the error class and so are stated the same here: a rule entry
+        // that leaves out one of the limit's declared dimension keys, and a token rate
+        // measured over a period a token rate is not counted in.
+        if let Some(missing) = missing_dimension_key(&entry.dimension_keys, &entry.entries) {
+            return Some(missing);
+        }
+        if let Some(refusal) = token_rate_period_refusal(&entry.entries) {
+            return Some(refusal);
         }
     }
     None

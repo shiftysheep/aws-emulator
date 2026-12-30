@@ -7,8 +7,11 @@
 //!
 //! The paging is a resumable cursor, not a "more results remain" flag: a search
 //! answers with one page — the caller's `maxResults`, or the service's own page
-//! when the caller names none — and hands back the cursor to resume at. Only a
-//! RESUMED answer with no more results to return carries a null `nextToken`.
+//! when the caller names none — and mints its continuation from the page it
+//! SERVED ([`crate::state::search_page`]). A page that came back FULL carries
+//! the cursor to resume at, even when it happened to hold the last match, and
+//! only a page that came back SHORT of the size asked for carries no
+//! `nextToken`.
 //!
 //! ## Shape of an operation
 //!

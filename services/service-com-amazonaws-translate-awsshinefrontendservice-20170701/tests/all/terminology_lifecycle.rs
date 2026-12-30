@@ -17,7 +17,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use smithy_server_runtime::{MultiServiceRouter, UNSERVED_URL_BASE};
+use smithy_server_runtime::{EndpointUrl, MultiServiceRouter, UNSERVED_URL_BASE};
 
 use service_com_amazonaws_translate_awsshinefrontendservice_20170701::EmulatedService;
 
@@ -1622,4 +1622,601 @@ async fn tags_are_stored_with_the_terminology_and_bounded() {
         "TSV",
         "the overwrite's format is the stored one, got {fetched}"
     );
+}
+
+// The two sections below mount a SECOND service beside this one, on the same
+// engine, because what they read is observable nowhere else: where a terminology
+// file's announced location leads, and which language a translated text is
+// written in. Both services are ones this crate's own test target links, so the
+// cases live here rather than in the target that links every service crate.
+
+/// The base URL the emulator is reached on in the location cases. A value of its
+/// own, so an announced address is pinned to the endpoint the request arrived on
+/// rather than to whatever a default happens to be.
+const LOCATION_URL_BASE: &str = "https://emulator.test:9443";
+
+/// One emulator carrying this service and the object store over ONE shared
+/// engine, reached at [`LOCATION_URL_BASE`], exactly as the production router
+/// builds them.
+fn locations_router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    // Signatures are verified by the emulator, never by a service; these cases
+    // are about the address announced and what it serves, so they sign with a
+    // fixed scope and verify nothing.
+    router.set_request_authentication(false);
+    router.set_url_base(EndpointUrl::parse(LOCATION_URL_BASE).expect("a usable endpoint"));
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        engine,
+    ));
+    router
+}
+
+/// The bucket this account's terminology files live in, as the crate names it.
+fn location_bucket() -> String {
+    format!("translate-terminology-{ACCOUNT}-{REGION}")
+}
+
+/// One call that must succeed, answered with its body.
+async fn location_ok(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+    case: &str,
+) -> Value {
+    let (status, parsed) = call(router, operation, body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected {operation} to answer 200, got {status} {parsed}"
+    );
+    parsed
+}
+
+/// Fetch an announced location the way a client that was handed it does: a `GET`
+/// of exactly that URL, carrying no credentials of its own — the signature the
+/// URL carries is the authority the fetch presents.
+async fn fetch_announced(router: &MultiServiceRouter, url: &str) -> (u16, Bytes) {
+    let authority = url
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .expect("an announced location names a host");
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(url)
+        .header("host", authority)
+        .body(Bytes::new())
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    (response.status().as_u16(), response.into_body())
+}
+
+/// The three formats a terminology file is imported and retrieved in
+/// (`smithy_query shape=TerminologyDataFormat`).
+const TERMINOLOGY_FORMATS: [&str; 3] = ["CSV", "TSV", "TMX"];
+
+/// One row of the location table: a terminology file, the format it is imported
+/// in, the directionality it declares, and what its content amounts to.
+struct LocationCase {
+    name: &'static str,
+    file: &'static [u8],
+    format: &'static str,
+    directionality: Option<&'static str>,
+    /// The languages the file declares, source first.
+    languages: &'static [&'static str],
+    /// How many of its rows state a term.
+    terms: i64,
+    /// How many of its rows the service cannot use, which is what decides
+    /// whether the resource has an auxiliary file at all.
+    skipped: i64,
+}
+
+impl LocationCase {
+    /// Whether a read of this resource may be asked for a format other than the
+    /// one it was imported in: a multi-directional resource may not.
+    fn multi_directional(&self) -> bool {
+        self.directionality == Some(DIRECTIONALITY_MULTI)
+    }
+
+    /// This row's own import request body.
+    fn import(&self) -> Value {
+        import_body(self.name, self.file, self.format, self.directionality)
+    }
+}
+
+/// The `Directionality` value a resource whose every language may be a source
+/// states (`smithy_query shape=Directionality`).
+const DIRECTIONALITY_MULTI: &str = "MULTI";
+
+/// The other one (same shape).
+const DIRECTIONALITY_UNI: &str = "UNI";
+
+/// The rows: each format, each directionality, and a file with warnings to
+/// report beside the files that have none.
+const LOCATION_CASES: &[LocationCase] = &[
+    LocationCase {
+        name: "csv-terms",
+        file: b"en,fr\nhello,bonjour\nworld,monde\n",
+        format: "CSV",
+        directionality: None,
+        languages: &["en", "fr"],
+        terms: 2,
+        skipped: 0,
+    },
+    LocationCase {
+        name: "tsv-terms",
+        file: b"en\tde\nhello\thallo\n",
+        format: "TSV",
+        directionality: Some(DIRECTIONALITY_UNI),
+        languages: &["en", "de"],
+        terms: 1,
+        skipped: 0,
+    },
+    LocationCase {
+        name: "tmx-terms",
+        file: br#"<?xml version="1.0" encoding="UTF-8"?>
+<tmx version="1.4">
+  <header srclang="en"/>
+  <body>
+    <tu><tuv xml:lang="en"><seg>hello</seg></tuv><tuv xml:lang="es"><seg>hola</seg></tuv></tu>
+  </body>
+</tmx>
+"#,
+        format: "TMX",
+        directionality: None,
+        languages: &["en", "es"],
+        terms: 1,
+        skipped: 0,
+    },
+    LocationCase {
+        name: "multi-terms",
+        file: b"en,fr,de\nhello,bonjour,hallo\n",
+        format: "CSV",
+        directionality: Some(DIRECTIONALITY_MULTI),
+        languages: &["en", "fr", "de"],
+        terms: 1,
+        skipped: 0,
+    },
+    LocationCase {
+        name: "partial-terms",
+        file: b"en,it\nhello,ciao\n,\nonly-source,\n",
+        format: "CSV",
+        directionality: None,
+        languages: &["en", "it"],
+        terms: 1,
+        skipped: 2,
+    },
+];
+
+/// RULE: a location an operation reports for a CALLER to fetch is an address on
+/// the endpoint that caller reached this emulator on, serving the object it
+/// names. `GetTerminology` reports `TerminologyDataLocation` ("The Amazon S3
+/// location of the most recent custom terminology input file that was
+/// successfully imported into Amazon Translate. The location is returned as a
+/// presigned URL that has a 30-minute expiration"), so the documented workflow is
+/// to read the resource and then download the file from the value returned. This
+/// emulator is reachable at its own endpoint alone and no production AWS hostname
+/// resolves to it, so an address on such a hostname would be a dead link.
+///
+/// The rows differ along what the rule generalises over: the format the file was
+/// imported in (each of the three the model declares), the directionality of the
+/// resource, whether the input file held rows the service skipped, and the format
+/// a read asks the file back in.
+#[tokio::test]
+async fn an_announced_terminology_location_serves_the_imported_file() {
+    let router = locations_router();
+    for case in LOCATION_CASES {
+        let name = case.name;
+        let imported = location_ok(&router, "ImportTerminology", &case.import(), name).await;
+        assert_eq!(
+            imported.pointer("/TerminologyProperties/TermCount"),
+            Some(&json!(case.terms)),
+            "case {name:?}: expected {} term(s), got {imported}",
+            case.terms
+        );
+
+        let read = location_ok(&router, "GetTerminology", &json!({"Name": name}), name).await;
+        let location = string_at(&read, "/TerminologyDataLocation/Location");
+        assert_eq!(
+            string_at(&read, "/TerminologyDataLocation/RepositoryType"),
+            "S3",
+            "case {name:?}: the location names its repository, got {read}"
+        );
+        let expected_prefix = format!(
+            "{LOCATION_URL_BASE}/{}/{name}/{name}.{}?",
+            location_bucket(),
+            case.format.to_ascii_lowercase()
+        );
+        assert!(
+            location.starts_with(&expected_prefix),
+            "case {name:?}: expected a location at {expected_prefix:?}, got {location:?}"
+        );
+        assert!(
+            !location.contains("amazonaws.com"),
+            "case {name:?}: a location must name no host this emulator does not serve, \
+             got {location:?}"
+        );
+        for field in [
+            "X-Amz-Algorithm=AWS4-HMAC-SHA256",
+            "X-Amz-Expires=1800",
+            "X-Amz-Signature=",
+        ] {
+            assert!(
+                location.contains(field),
+                "case {name:?}: expected a presigned location carrying {field:?}, \
+                 got {location:?}"
+            );
+        }
+
+        let (status, body) = fetch_announced(&router, &location).await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: a fetch of {location:?} answered {status} {}",
+            String::from_utf8_lossy(&body)
+        );
+        assert_eq!(
+            body.as_ref(),
+            case.file,
+            "case {name:?}: the location must serve the imported file, got {:?}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+}
+
+/// RULE: a read asked for another format announces a location serving that same
+/// terminology rendered into it — so every format a read may ask for names an
+/// object that is there. A multi-directional resource is refused another format,
+/// so it has none of these.
+#[tokio::test]
+async fn a_location_in_another_format_serves_that_terminology_rendered_into_it() {
+    let router = locations_router();
+    for case in LOCATION_CASES {
+        let name = case.name;
+        location_ok(&router, "ImportTerminology", &case.import(), name).await;
+
+        for format in TERMINOLOGY_FORMATS {
+            if format == case.format {
+                continue;
+            }
+            let request = json!({"Name": name, "TerminologyDataFormat": format});
+            let (status, read) = call(&router, "GetTerminology", &request).await;
+            if case.multi_directional() {
+                assert_eq!(
+                    status, 400,
+                    "case {name:?} in {format}: a multi-directional resource is only \
+                     retrievable in its own format, got {status} {read}"
+                );
+                continue;
+            }
+            assert_eq!(
+                status, 200,
+                "case {name:?} in {format}: expected 200, got {status} {read}"
+            );
+            let location = string_at(&read, "/TerminologyDataLocation/Location");
+            assert!(
+                location.starts_with(&format!(
+                    "{LOCATION_URL_BASE}/{}/{name}/{name}.{}?",
+                    location_bucket(),
+                    format.to_ascii_lowercase()
+                )),
+                "case {name:?} in {format}: expected a location of this emulator naming that \
+                 format, got {location:?}"
+            );
+            let (status, body) = fetch_announced(&router, &location).await;
+            assert_eq!(
+                status, 200,
+                "case {name:?} in {format}: a fetch of {location:?} answered {status} {}",
+                String::from_utf8_lossy(&body)
+            );
+
+            // What it serves is a terminology file of that format holding this
+            // resource's terms: importing it back states the same languages and
+            // the same number of terms.
+            let round_trip = format!("{name}-as-{}", format.to_ascii_lowercase());
+            let reimported = location_ok(
+                &router,
+                "ImportTerminology",
+                &import_body(&round_trip, body.as_ref(), format, case.directionality),
+                &round_trip,
+            )
+            .await;
+            assert_eq!(
+                reimported.pointer("/TerminologyProperties/TermCount"),
+                Some(&json!(case.terms)),
+                "case {name:?} in {format}: the rendered file must hold the same terms, \
+                 got {reimported}"
+            );
+            assert_eq!(
+                string_at(&reimported, "/TerminologyProperties/SourceLanguageCode"),
+                case.languages[0],
+                "case {name:?} in {format}: the rendered file must declare the same source \
+                 language, got {reimported}"
+            );
+            assert_eq!(
+                reimported.pointer("/TerminologyProperties/TargetLanguageCodes"),
+                Some(&json!(case.languages[1..])),
+                "case {name:?} in {format}: the rendered file must declare the same target \
+                 languages, got {reimported}"
+            );
+        }
+    }
+}
+
+/// RULE: the auxiliary location exists exactly for an import that had warnings to
+/// report ("The Amazon S3 location of a file that provides any errors or warnings
+/// that were produced by your input file"), and it serves those warnings — one row
+/// per warning under a header row.
+#[tokio::test]
+async fn the_auxiliary_location_serves_the_warnings_the_import_produced() {
+    let router = locations_router();
+    for case in LOCATION_CASES {
+        let name = case.name;
+        let imported = location_ok(&router, "ImportTerminology", &case.import(), name).await;
+        let read = location_ok(&router, "GetTerminology", &json!({"Name": name}), name).await;
+
+        if case.skipped == 0 {
+            for (operation, body) in [("ImportTerminology", &imported), ("GetTerminology", &read)] {
+                assert!(
+                    body.pointer("/AuxiliaryDataLocation").is_none(),
+                    "case {name:?}: an import that skipped nothing has no auxiliary file, \
+                     got {operation} {body}"
+                );
+            }
+            continue;
+        }
+
+        for (operation, body) in [("ImportTerminology", &imported), ("GetTerminology", &read)] {
+            let location = string_at(body, "/AuxiliaryDataLocation/Location");
+            assert!(
+                location.starts_with(&format!(
+                    "{LOCATION_URL_BASE}/{}/{name}/{name}-auxiliary.csv?",
+                    location_bucket()
+                )),
+                "case {name:?}: {operation} must announce the auxiliary file on this \
+                 emulator, got {location:?}"
+            );
+            let (status, served) = fetch_announced(&router, &location).await;
+            assert_eq!(
+                status, 200,
+                "case {name:?}: a fetch of {operation}'s {location:?} answered {status} {}",
+                String::from_utf8_lossy(&served)
+            );
+            let text = String::from_utf8_lossy(&served).to_string();
+            let rows: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
+            assert_eq!(
+                rows.first().copied(),
+                Some("Number,Warning"),
+                "case {name:?}: the auxiliary file's first row names its columns, got {text:?}"
+            );
+            assert_eq!(
+                i64::try_from(rows.len() - 1).unwrap_or_default(),
+                case.skipped,
+                "case {name:?}: expected one row per skipped row of the input file, \
+                 got {text:?}"
+            );
+        }
+    }
+}
+
+/// RULE: a deleted terminology serves nothing where its locations pointed: the
+/// resource is gone, so the file behind the address it announced is withdrawn
+/// with it.
+#[tokio::test]
+async fn deleting_a_terminology_withdraws_the_file_its_location_named() {
+    let router = locations_router();
+    for case in LOCATION_CASES {
+        let name = case.name;
+        location_ok(&router, "ImportTerminology", &case.import(), name).await;
+        let read = location_ok(&router, "GetTerminology", &json!({"Name": name}), name).await;
+        let location = string_at(&read, "/TerminologyDataLocation/Location");
+        let (status, _) = fetch_announced(&router, &location).await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: the location must serve the file before the delete"
+        );
+
+        location_ok(&router, "DeleteTerminology", &json!({"Name": name}), name).await;
+        let (status, body) = fetch_announced(&router, &location).await;
+        assert_eq!(
+            status, 404,
+            "case {name:?}: a withdrawn file must answer 404, got {status} {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+}
+
+/// The `X-Amz-Target` prefix Amazon Comprehend's operations are named under,
+/// from that crate's `OPERATIONS.md`.
+const COMPREHEND_TARGET_PREFIX: &str = "Comprehend_20171127";
+
+/// One emulator carrying this service and Amazon Comprehend over ONE shared
+/// engine, as the production router builds them.
+fn language_router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(
+        service_com_amazonaws_comprehend_comprehend_20171127::EmulatedService::new(engine),
+    );
+    router
+}
+
+/// Which language Amazon Comprehend reads `text` as: the first element of its
+/// `Languages` list, which "is sorted in descending order of the score (the
+/// dominant language is always the first element in the array)".
+async fn dominant_language(router: &MultiServiceRouter, case: &str, text: &str) -> String {
+    let payload = Bytes::from(
+        serde_json::to_vec(&json!({"Text": text})).expect("the request body serializes"),
+    );
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/comprehend/\
+                 aws4_request, SignedHeaders=host;x-amz-target, Signature=0000"
+            ),
+        )
+        .header("host", format!("comprehend.{REGION}.amazonaws.com"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .header(
+            "x-amz-target",
+            format!("{COMPREHEND_TARGET_PREFIX}.DetectDominantLanguage"),
+        )
+        .body(payload)
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let body: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DetectDominantLanguage must answer 200, got {status} {body}"
+    );
+    string_at(&body, "/Languages/0/LanguageCode")
+}
+
+/// The text one `TranslateText` call answers with, asserted to be a success that
+/// echoes the pair it was asked for.
+async fn answered_translation(
+    router: &MultiServiceRouter,
+    case: &str,
+    text: &str,
+    source: &str,
+    target: &str,
+) -> String {
+    let body = json!({
+        "Text": text,
+        "SourceLanguageCode": source,
+        "TargetLanguageCode": target,
+    });
+    let answered = location_ok(router, "TranslateText", &body, case).await;
+    assert_eq!(
+        string_at(&answered, "/TargetLanguageCode"),
+        target,
+        "case {case:?}: the answer echoes the target language, got {answered}"
+    );
+    string_at(&answered, "/TranslatedText")
+}
+
+/// RULE: the text a served translation answers with is written in the language
+/// `TargetLanguageCode` names — not in the source language — which is what Amazon
+/// Comprehend's own identification engine reads it as. Which language a text is
+/// in cannot be asserted by writing the expected sentence down: that would pin
+/// one rendering rather than the rule, so each row asks THAT service, in the same
+/// emulator, which language the translation came back in.
+///
+/// The rows span what the rule generalises over: the target language, the
+/// direction of the pair, the text itself, and the case and punctuation it is
+/// written in.
+#[tokio::test]
+async fn a_translation_comes_back_in_the_language_it_was_asked_for() {
+    struct Row {
+        case: &'static str,
+        text: &'static str,
+        source: &'static str,
+        target: &'static str,
+    }
+
+    let rows = [
+        Row {
+            case: "an OCR'd English page line into Spanish",
+            text: "the harbor lights glow at night and the parcel arrives on the sixth of \
+                   august",
+            source: "en",
+            target: "es",
+        },
+        Row {
+            case: "a longer English sentence into Spanish",
+            text: "The old farmer walked slowly across the green field to feed his hungry \
+                   brown cows.",
+            source: "en",
+            target: "es",
+        },
+        Row {
+            case: "the source language detected rather than declared",
+            text: "the old bridge crosses a wide river near the village and the market is \
+                   quiet in the morning",
+            source: "auto",
+            target: "es",
+        },
+        Row {
+            case: "English into French",
+            text: "The young teacher reads a new book in the small garden behind the old \
+                   house every evening.",
+            source: "en",
+            target: "fr",
+        },
+        Row {
+            case: "English into German",
+            text: "The farmer brings bread and milk to the village market before the first \
+                   train arrives.",
+            source: "en",
+            target: "de",
+        },
+        Row {
+            case: "English into Italian",
+            text: "The family eats fruit and bread in the kitchen while the rain falls on the \
+                   quiet street.",
+            source: "en",
+            target: "it",
+        },
+        Row {
+            case: "English into Portuguese",
+            text: "The doctor and the student wait for the bus near the hospital on a cold \
+                   winter morning.",
+            source: "en",
+            target: "pt",
+        },
+    ];
+
+    let router = language_router();
+    for row in &rows {
+        let answer = answered_translation(&router, row.case, row.text, row.source, row.target).await;
+        let read = dominant_language(&router, row.case, &answer).await;
+        assert_eq!(
+            read, row.target,
+            "case {:?}: expected a translation read as {:?}, got {read:?}: {answer:?}",
+            row.case, row.target
+        );
+        assert_ne!(
+            answer.to_lowercase(),
+            row.text.to_lowercase(),
+            "case {:?}: the source text is not its own translation, got {answer:?}",
+            row.case
+        );
+    }
+}
+
+/// RULE: the rule holds in both directions of a pair, so a text answered in the
+/// target language is read back into English — and what comes back carries the
+/// content words the English text was written with rather than the intermediate.
+#[tokio::test]
+async fn a_translation_read_back_recovers_the_english_it_was_made_from() {
+    /// The content words a round trip must recover, each of which the lexicon
+    /// holds for both legs.
+    const CONTENT_WORDS: [&str; 4] = ["parcel", "arrives", "harbor", "night"];
+
+    let english = "the parcel arrives at the harbor on a cold night";
+    let router = language_router();
+    for target in ["es", "fr", "it", "pt"] {
+        let case = format!("en -> {target} -> en");
+        let forward = answered_translation(&router, &case, english, "en", target).await;
+        let back = answered_translation(&router, &case, &forward, target, "en").await;
+        let back_lowered = back.to_lowercase();
+        for word in CONTENT_WORDS {
+            assert!(
+                back_lowered.contains(word),
+                "case {case:?}: the round trip must recover {word:?}, got {back:?} from \
+                 {forward:?}"
+            );
+        }
+        let read = dominant_language(&router, &case, &back).await;
+        assert_eq!(
+            read, "en",
+            "case {case:?}: the back translation is read as English, got {read:?}: {back:?}"
+        );
+    }
 }

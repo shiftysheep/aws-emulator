@@ -205,8 +205,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `resources` (each with its `logicalResourceId`, `type`, `name` and
 /// `additionalInfo`), `appComponents` (each with its `id`, `name`, `type`,
 /// `resourceNames` and `additionalInfo`), `excludedResources` (the
-/// `logicalResourceIds` of the resources kept out of the application) and
-/// `version`.
+/// `logicalResourceIds` of the resources kept out of the application), `version`
+/// and the application-wide `additionalInfo`.
 ///
 /// `version` is the TEMPLATE DOCUMENT's version — [`APP_TEMPLATE_VERSION`] — and no
 /// part of the request: this body is the same document
@@ -219,11 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// last write to that version persisted: a published version's body cannot change,
 /// because the version it is rendered from is a frozen copy.
 ///
-/// Every member of the structure is ALWAYS rendered, including the ones the
+/// Every member of the STRUCTURE is ALWAYS rendered, including the ones the
 /// addressed version has nothing under: the body is a document clients parse,
 /// edit and write back, so a reader can read `excludedResources.logicalResourceIds`
 /// or a component's `id` without first testing whether this particular version
-/// happened to have one.
+/// happened to have one. The application-wide `additionalInfo` is the exception:
+/// it states configuration PARAMETERS rather than structure, so it is rendered
+/// only by a version that carries some.
 ///
 /// The rendered body is bounded by what one version can hold —
 /// [`crate::state::MAX_RESOURCES_PER_APP_VERSION`] resources and
@@ -282,18 +284,34 @@ fn app_template_body(contents: &crate::state::AppVersionContents) -> String {
     // the included ones are rendered with. Always present, as an empty list when
     // the version excludes nothing.
     let excluded: Vec<::serde_json::Value> = contents
-        .excluded_resources()
+        .excluded_logical_resource_ids()
         .iter()
-        .map(|resource| logical_resource_id(&resource.logical_resource_id))
+        .map(logical_resource_id)
         .collect();
 
-    ::serde_json::json!({
-        "resources": resources,
-        "appComponents": app_components,
-        "excludedResources": {"logicalResourceIds": excluded},
-        "version": APP_TEMPLATE_VERSION,
-    })
-    .to_string()
+    let mut document = ::serde_json::Map::new();
+    document.insert("resources".to_string(), ::serde_json::Value::Array(resources));
+    document.insert(
+        "appComponents".to_string(),
+        ::serde_json::Value::Array(app_components),
+    );
+    document.insert(
+        "excludedResources".to_string(),
+        ::serde_json::json!({"logicalResourceIds": excluded}),
+    );
+    document.insert(
+        "version".to_string(),
+        ::serde_json::json!(APP_TEMPLATE_VERSION),
+    );
+    // The APPLICATION-WIDE configuration, rendered only by a version that carries
+    // one: it is the document's one OPTIONAL member — a version nobody configured
+    // has no application-wide parameters to state, as against the four members
+    // above, which describe the version's structure and are therefore always
+    // rendered.
+    if let Some(info) = additional_info(contents.additional_info.as_ref()) {
+        document.insert("additionalInfo".to_string(), info);
+    }
+    ::serde_json::Value::Object(document).to_string()
 }
 
 /// The version of the app-template DOCUMENT every body is rendered in — the

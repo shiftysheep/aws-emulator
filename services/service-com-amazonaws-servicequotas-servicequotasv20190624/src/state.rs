@@ -3925,6 +3925,11 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         service("m2", "AWS Mainframe Modernization", m2_quotas()),
         service("macie2", "Amazon Macie", macie2_quotas()),
         service(
+            "marketplaceagreement",
+            "AWS Marketplace Agreement Service",
+            marketplaceagreement_quotas(),
+        ),
+        service(
             "mediaconnect",
             "AWS Elemental MediaConnect",
             mediaconnect_quotas(),
@@ -3971,8 +3976,14 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Migration Hub Orchestrator",
             migrationhuborchestrator_quotas(),
         ),
+        service(
+            "migrationhubstrategy",
+            "Migration Hub Strategy Recommendations",
+            migrationhubstrategy_quotas(),
+        ),
         service("monitoring", "Amazon CloudWatch", monitoring_quotas()),
         service("mq", "Amazon MQ", mq_quotas()),
+        service("neptune", "Amazon Neptune", neptune_quotas()),
         service(
             "neptune-graph",
             "Amazon Neptune Analytics",
@@ -3993,6 +4004,18 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Network Insights",
             networkinsights_quotas(),
         ),
+        service("networkmonitor", "Amazon CloudWatch Network Monitor", networkmonitor_quotas()),
+        service("oam", "Amazon CloudWatch Observability Access Manager", oam_quotas()),
+        service(
+            "observabilityadmin",
+            "Amazon CloudWatch Observability Admin",
+            observabilityadmin_quotas(),
+        ),
+        service("omics", "AWS HealthOmics", omics_quotas()),
+        service("opensearch", "OpenSearch Application", opensearch_quotas()),
+        service("osm", "Amazon OpenSearch Memory", osm_quotas()),
+        service("outposts", "AWS Outposts", outposts_quotas()),
+        service("panorama", "AWS Panorama", panorama_quotas()),
         service(
             "notifications-contacts",
             "AWS User Notifications Contacts",

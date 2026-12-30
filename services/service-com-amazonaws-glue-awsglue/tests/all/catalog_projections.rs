@@ -763,14 +763,16 @@ async fn a_projected_table_listing_reports_every_entrys_catalog_and_database_ide
     }
 }
 
-/// A PROJECTED `GetDatabases` page reports, on every entry, the catalog that owns the
-/// database and the identity the Data Catalog wrote onto it — the same rule one level up —
-/// while the DEFINITION members the projection did not name stay absent.
+/// A PROJECTED `GetDatabases` page answers every entry for the attributes the request
+/// named: beside them the catalog the database belongs to and an EMPTY
+/// `CreateTableDefaultPermissions`, and nothing else the catalog holds — neither the
+/// definition members the projection left out nor the identity members the catalog writes
+/// onto the database a single read answers with.
 ///
 /// The rows differ along the projection asked for (`NAME`, and `NAME` with
 /// `TARGET_DATABASE` in both orders) and whether the page was narrowed by `MaxResults`.
 #[tokio::test]
-async fn a_projected_database_listing_reports_every_entrys_catalog_identity() {
+async fn a_projected_database_listing_answers_only_the_attributes_it_was_asked_for() {
     let router = emulator();
     let mut made: Vec<String> = Vec::new();
     for database in ["projected_db_one", "projected_db_two"] {
@@ -840,18 +842,20 @@ async fn a_projected_database_listing_reports_every_entrys_catalog_identity() {
                 "case {case}: {name} must carry CatalogId {ACCOUNT_ID}, got {:?}",
                 entry["CatalogId"]
             );
-            for member in ["CatalogIdentifier", "DatabaseId"] {
-                assert!(
-                    entry.get(member).is_some_and(|held| !held.is_null()),
-                    "case {case}: {name} must carry {member}, got {entry:?}"
-                );
-            }
+            assert_eq!(
+                entry["CreateTableDefaultPermissions"],
+                json!([]),
+                "case {case}: {name} must carry an empty CreateTableDefaultPermissions, got \
+                 {:?}",
+                entry["CreateTableDefaultPermissions"]
+            );
             for member in [
+                "CatalogIdentifier",
+                "DatabaseId",
                 "Description",
                 "LocationUri",
                 "Parameters",
                 "CreateTime",
-                "CreateTableDefaultPermissions",
             ] {
                 assert!(
                     entry.get(member).is_none_or(Value::is_null),

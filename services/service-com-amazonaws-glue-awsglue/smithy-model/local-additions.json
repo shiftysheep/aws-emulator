@@ -1274,6 +1274,109 @@
         "ScriptLocation": { "target": "com.amazonaws.glue#GenericString" }
       }
     },
+    "com.amazonaws.glue#GetJobUpgradeAnalysisResponse": {
+      "type": "structure",
+      "members": {
+        "jobName": {
+          "target": "com.amazonaws.glue#Name",
+          "traits": { "smithy.api#required": {} }
+        },
+        "analysisId": {
+          "target": "com.amazonaws.glue#Id",
+          "traits": { "smithy.api#required": {} }
+        },
+        "status": {
+          "target": "com.amazonaws.glue#Status",
+          "traits": { "smithy.api#required": {} }
+        },
+        "sourceVersion": { "target": "smithy.api#String" },
+        "targetVersion": {
+          "target": "smithy.api#String",
+          "traits": { "smithy.api#required": {} }
+        },
+        "analysisType": { "target": "com.amazonaws.glue#AnalysisType" },
+        "autoUpgradeEvaluationSummary": { "target": "smithy.api#String" },
+        "errorMessage": { "target": "smithy.api#String" },
+        "autoUpgradeEligibilitySummary": { "target": "smithy.api#String" },
+        "createdOn": { "target": "com.amazonaws.glue#TimestampValue" },
+        "lastModifiedOn": { "target": "com.amazonaws.glue#TimestampValue" },
+        "currentVersion": { "target": "smithy.api#String" },
+        "resultPath": { "target": "smithy.api#String" },
+        "encryptionSettings": {
+          "target": "com.amazonaws.glue#UpgradeAnalysisEncryptionSettings"
+        },
+        "logConfiguration": { "target": "com.amazonaws.glue#UpgradeAnalysisLogConfiguration" },
+        "runConfiguration": { "target": "com.amazonaws.glue#UpgradeAnalysisRunConfiguration" },
+        "validationConfigurations": {
+          "target": "com.amazonaws.glue#UpgradeAnalysisValidationConfigurations"
+        }
+      }
+    },
+    "com.amazonaws.glue#UpgradeAnalysisEncryptionSettings": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.glue#UpgradeAnalysisLogConfiguration": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#UpgradeAnalysisRunConfiguration": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#UpgradeAnalysisValidationConfigurations": {
+      "type": "structure",
+      "members": {
+        "DataQualityCheckType": { "target": "smithy.api#String" }
+      }
+    },
+    "com.amazonaws.glue#Name": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*$"
+      }
+    },
+    "com.amazonaws.glue#Id": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 39, "max": 39 },
+        "smithy.api#pattern": "^ja-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      }
+    },
+    "com.amazonaws.glue#Status": {
+      "type": "enum",
+      "members": {
+        "OBSERVING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "OBSERVING" }
+        },
+        "WAITING_FOR_CONSENT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "WAITING_FOR_CONSENT" }
+        },
+        "UPGRADING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UPGRADING" }
+        },
+        "SUCCEEDED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SUCCEEDED" }
+        },
+        "FAILED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "FAILED" } },
+        "TIMEOUT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TIMEOUT" }
+        },
+        "STOPPED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STOPPED" }
+        }
+      }
+    },
+    "com.amazonaws.glue#AnalysisType": {
+      "type": "enum",
+      "members": {
+        "AUTO_UPGRADE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AUTO_UPGRADE" }
+        }
+      }
+    },
     "com.amazonaws.glue#Job": {
       "type": "structure",
       "members": {

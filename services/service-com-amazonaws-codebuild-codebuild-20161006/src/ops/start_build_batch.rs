@@ -849,6 +849,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // build whose state changes a client watching CodeBuild through EventBridge reacts
         // to: published with the guard no longer held (`crate::state::build_events`).
         crate::state::publish_build_state_changes(ctx.callback(), &state, &region).await;
+        // The builds this batch fanned out into RUN, one level of them per provisioning span
+        // (`crate::state::build_run::settle_due_builds_in_the_background`).
+        crate::state::settle_due_builds_in_the_background(ctx, &self.engine, &state, &region);
 
         Ok(StartBuildBatchOutput {
             build_batch: Some(build_batch),

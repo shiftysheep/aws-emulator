@@ -177,12 +177,18 @@ impl<Eng> RestoreGraphFromSnapshot<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for RestoreGraphFromSnapshot<Eng>
 {
-    type Input = RestoreGraphFromSnapshotInput;
+    /// The request as the boundary reads it: the modelled input with
+    /// `computeConfiguration` read as the member a caller MAY omit, since the deprecated
+    /// `provisionedMemory` beside it names the same quantity and a restore that names
+    /// neither keeps the compute the snapshot captured. See
+    /// [`crate::service::types_local::graph_compute_boundary`].
+    type Input = crate::service::types_local::BoundaryRestoreGraphFromSnapshotInput;
     type Output = RestoreGraphFromSnapshotOutput;
     type Error = RestoreGraphFromSnapshotError;
 
     const NAME: &'static str = "RestoreGraphFromSnapshot";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::RESTORE_GRAPH_FROM_SNAPSHOT_INPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        crate::service::types_local::BOUNDARY_RESTORE_GRAPH_FROM_SNAPSHOT_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::RESTORE_GRAPH_FROM_SNAPSHOT_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 201u16;
 

@@ -11,14 +11,13 @@
 //! address is the only one a client on the machine this process runs on resolves, so a URL
 //! announced anywhere else is one no caller of this emulator can reach.
 //!
-//! It is NOT the reading for a URL that names someone else's page. An action type's published
-//! `entityUrlTemplate` is "[t]he URL returned to the CodePipeline console that provides a deep
-//! link to the resources of the external system", a template whose console substitution point
-//! stands for the AWS management console: a listing publishes it as the catalog holds it
-//! ([`crate::state::CATALOG_CONSOLE_PLACEHOLDER`]), and the link an action's state resolves
-//! from it opens on that console ([`crate::state::action_urls`]), while a template a partner or
-//! a caller wrote keeps the host its own text names. What this module addresses is the URLs
-//! this emulator itself answers.
+//! The deep link an action's state reports reads the same address: a template of this
+//! service's own catalog writes its origin as a substitution point rather than as a host
+//! ([`crate::state::CATALOG_CONSOLE_PLACEHOLDER`]), so the authority of the resolved link is
+//! this service's to compose and it composes the one a follower of the link can dial
+//! ([`crate::state::action_urls`]). A listing publishes that template as the catalog holds it,
+//! point and all, and a template a partner or a caller wrote keeps the host its own text
+//! names, because that text is reported rather than composed.
 //!
 //! The reading is `service_common::data_plane_addressing`'s, in the order every data plane
 //! served at the front door announces an address in, so this service cannot drift from the
@@ -60,4 +59,20 @@ pub fn announced_authority(ctx: &OperationContext<'_>) -> String {
     )
     .or_else(|| served_endpoint_authority(base.as_str()))
     .unwrap_or_else(|| url_authority(base.as_str()).trim_end_matches('/').to_string())
+}
+
+/// The scheme every address this emulator announces is dialled over: each listener of this
+/// process presents the core's certificate, so an address it publishes is an HTTPS one
+/// whatever the endpoint base is written as.
+const ANNOUNCED_SCHEME: &str = "https";
+
+/// The ORIGIN this emulator is reached at for the request `ctx` is answering:
+/// [`announced_authority`] with the scheme in front and no trailing slash, so whatever a
+/// publisher appends to it — a path, a query, a fragment — follows unchanged.
+///
+/// The reading for a URL whose own text supplies everything after the authority, which is what
+/// a resolved deep link is ([`crate::state::action_urls`]).
+#[must_use]
+pub fn announced_origin(ctx: &OperationContext<'_>) -> String {
+    format!("{ANNOUNCED_SCHEME}://{}", announced_authority(ctx))
 }

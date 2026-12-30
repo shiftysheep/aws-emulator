@@ -9,9 +9,10 @@
 //!
 //! * a page never exceeds the size the caller asked for, and paging yields the
 //!   result set exactly once, in one order, however the set is cut into pages;
-//! * a SEARCH carries a cursor only while matches remain PAST the page it
-//!   served, so the answer that exhausted the matches ends the walk — a page
-//!   holding every match (nothing included) carries no continuation;
+//! * a SEARCH mints its cursor from the page it SERVED, so an answer whose page
+//!   came back full is resumable and the walk ends on the first short page — a
+//!   page holding fewer matches than asked for (nothing included) carries no
+//!   continuation;
 //! * a plan's rate card, which reports a cursor only while results remain, keeps
 //!   that answer: sharing the window changed no cursor.
 //!
@@ -51,7 +52,7 @@ const MAX_PAGES: usize = 4_096;
 
 /// Whether `token` satisfies the model's `PaginationToken` (length 0..1024,
 /// pattern `^[A-Za-z0-9/=\+]+$`).
-fn is_pagination_token(token: &str) -> bool {
+pub(crate) fn is_pagination_token(token: &str) -> bool {
     !token.is_empty()
         && token.len() <= 1024
         && token
@@ -70,7 +71,7 @@ fn row_key(row: &Value) -> String {
 ///
 /// `request` is sent as supplied, with `maxResults` set for every page and
 /// `nextToken` added for each page after the first.
-async fn walk(
+pub(crate) async fn walk(
     emulator: &Emulator,
     case: &str,
     operation: &str,
@@ -133,7 +134,7 @@ async fn whole_set(
 /// A small set is walked at the sharpest sizes, one row at a time included; a
 /// larger one at a size that halves it, so a row stays a handful of calls while
 /// still spanning several pages.
-fn page_sizes(n: usize) -> Vec<i64> {
+pub(crate) fn page_sizes(n: usize) -> Vec<i64> {
     let size = i64::try_from(n).unwrap_or(LARGEST_PAGE).clamp(1, LARGEST_PAGE);
     let mut sizes = vec![size, size.saturating_add(1), LARGEST_PAGE];
     if n <= 32 {
@@ -149,10 +150,11 @@ fn page_sizes(n: usize) -> Vec<i64> {
 
 /// How many calls a SEARCH's walk takes to serve `n` rows at `page_size`.
 ///
-/// The walk serves the set in pages of `page_size` and ends on the page that
-/// exhausts it, so a set that fits in one page (`n == 0` included) is one call.
+/// The walk serves the set in pages of `page_size` and ends on the first page
+/// that comes back SHORT of it, so a set the page size divides exactly — `n ==
+/// 0` included — costs one final, short answer beyond its full pages.
 fn expected_search_pages(n: usize, page_size: usize) -> usize {
-    n.div_ceil(page_size).max(1)
+    n / page_size + 1
 }
 
 /// Assert one walk served `whole` once, in order, in pages no larger than asked
@@ -197,8 +199,8 @@ fn assert_cursor_ends_the_walk(case: &str, pages: &[(Vec<Value>, Option<String>)
 }
 
 /// Both catalog searches page by the one shared rule: an answer carries the
-/// cursor its walk reached only while matches remain past the page it served,
-/// and the set comes back once in order whatever page size cuts it.
+/// cursor its walk reached exactly when the page it served came back full, and
+/// the set comes back once in order whatever page size cuts it.
 #[tokio::test]
 async fn both_catalog_searches_page_by_the_same_cursor_rule() {
     let emulator = Emulator::new();
@@ -280,9 +282,9 @@ async fn both_catalog_searches_page_by_the_same_cursor_rule() {
 
             assert_eq!(
                 pages[0].1.is_some(),
-                whole.len() > size,
-                "case {case:?}: a first answer carries a cursor only while matches remain past \
-                 its page ({} matches in all), got {:?} beside {} rows",
+                whole.len() >= size,
+                "case {case:?}: a first answer carries a cursor exactly when its page came back \
+                 full ({} matches in all), got {:?} beside {} rows",
                 whole.len(),
                 pages[0].1,
                 pages[0].0.len()

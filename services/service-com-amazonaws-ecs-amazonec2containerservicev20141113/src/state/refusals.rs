@@ -1736,14 +1736,24 @@ pub const PRINCIPAL_ARN_ROOT_ONLY_MESSAGE: &str =
 /// view or modify the account settings of ([`PRINCIPAL_ARN_ROOT_ONLY_MESSAGE`]), `None`
 /// when it may.
 ///
-/// A caller reaches its OWN principal (the identity every request of this emulator is
-/// authenticated as, [`caller_identity_arn`]) — and the ROOT user reaches every principal
-/// of the account, which is what makes its own setting the account-wide default. Shared by
-/// every account-setting operation that takes a `principalArn`, so the same request is
-/// refused by all of them alike, whether it reads or writes.
-pub fn account_setting_principal_refusal(principal_arn: &str) -> Option<String> {
-    let caller = caller_identity_arn();
-    let reachable = principal_arn == caller || caller == root_principal_arn();
+/// "In order to use this parameter, you must be the root user, or the principal"
+/// (`ListAccountSettings$principalArn`, and the same sentence on the write of a setting): a
+/// request may name the principal the credential it was signed with SPEAKS FOR, and a request
+/// signed with the ACCOUNT's own published credential may name any principal of the account —
+/// that credential is the account itself rather than one principal of it, which is why nothing
+/// in the account bounds what it may do
+/// ([`crate::service::authorization::CallingPrincipal`]). Every other caller reaches its own
+/// principal and no other.
+///
+/// Shared by every account-setting operation that takes a `principalArn`, so the same request
+/// is refused by all of them alike, whether it reads or writes.
+pub fn account_setting_principal_refusal(
+    caller: &crate::service::authorization::CallingPrincipal,
+    principal_arn: &str,
+) -> Option<String> {
+    let reachable = caller.speaks_for_the_account
+        || principal_arn == caller.arn
+        || caller.arn == root_principal_arn();
     (!reachable).then(|| PRINCIPAL_ARN_ROOT_ONLY_MESSAGE.to_string())
 }
 

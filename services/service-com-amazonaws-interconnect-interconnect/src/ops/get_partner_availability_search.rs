@@ -165,8 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whether or not anybody called.
         let now = ::std::time::Instant::now();
         let found = {
-            let mut store = state.lock();
-            store.materialise_due_transitions(now);
+            let store = crate::state::settled_store(&state, now);
             store
                 .search_in(&region, &input.search_identifier)
                 .map(|stored| {

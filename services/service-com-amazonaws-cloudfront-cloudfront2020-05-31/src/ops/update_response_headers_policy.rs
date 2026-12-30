@@ -20,7 +20,12 @@
 //! [`crate::state::HEADERS_A_RESPONSE_HEADERS_POLICY_CANNOT_REMOVE`]), on more response
 //! headers of the policy's own than CloudFront's published quota per policy
 //! (`TooManyCustomHeadersInResponseHeadersPolicy`,
-//! [`crate::state::MAX_CUSTOM_HEADERS_IN_RESPONSE_HEADERS_POLICY`]), on a `Name` carrying a
+//! [`crate::state::MAX_CUSTOM_HEADERS_IN_RESPONSE_HEADERS_POLICY`]), on more headers taken OFF a
+//! response than that same published quota (`TooManyRemoveHeadersInResponseHeadersPolicy`,
+//! [`crate::state::MAX_REMOVE_HEADERS_IN_RESPONSE_HEADERS_POLICY`]), on a response header of the
+//! policy's own whose name or value is longer than CloudFront publishes for it (`InvalidArgument`
+//! naming the `CustomHeaders` parameter, [`crate::state::custom_header_too_big`]), on a `Name`
+//! carrying a
 //! character CloudFront does not admit in a policy name (`InvalidArgument` naming the
 //! parameter, [`crate::state::is_policy_name`]) and on a `Name` another
 //! policy of the account already holds (`ResponseHeadersPolicyAlreadyExists`) — the same
@@ -28,11 +33,9 @@
 //! cannot store a configuration a create would have refused. Each of them leaves the stored
 //! configuration and its version token exactly as they were.
 //!
-//! The model declares one further refusal that nothing here raises
-//! (`TooManyRemoveHeadersInResponseHeadersPolicy`, the quota on how many headers one policy
-//! may take OFF a response, which no recorded refusal words) and one that is unreachable here
-//! (`AccessDenied`, since this emulator authorizes no caller) — exactly as
-//! `CreateResponseHeadersPolicy` records for the same configuration.
+//! The model declares one further refusal that is unreachable here (`AccessDenied`, since this
+//! emulator authorizes no caller) — exactly as `CreateResponseHeadersPolicy` records for the same
+//! configuration.
 //!
 //! ## Shape of an operation
 //!
@@ -315,6 +318,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+
+        // The same published quota over the headers a policy takes OFF a response, and the
+        // published LENGTHS of one header it adds: both hold on every payload that states a
+        // configuration, so an update cannot store what the create would have refused.
+        if crate::state::response_headers_policy_remove_headers_over_quota(&config) {
+            return Err(
+                UpdateResponseHeadersPolicyErrorModeled::TooManyRemoveHeadersInResponseHeadersPolicy(
+                    crate::state::too_many_remove_headers_in_response_headers_policy(),
+                )
+                .into(),
+            );
+        }
+        if let Some(header) = crate::state::response_headers_policy_oversize_custom_header(&config) {
+            return Err(UpdateResponseHeadersPolicyErrorModeled::InvalidArgument(
+                crate::state::custom_header_too_big(&header),
+            )
+            .into());
         }
 
         // A policy name is written in the characters CloudFront admits in one, and the name

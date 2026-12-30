@@ -130,14 +130,23 @@ pub(super) fn register_omni_syntax(connection: &Connection) -> ::rusqlite::Resul
 /// named as the engine's own document BEFORE its expansion is named as the rows the engine
 /// reads out of that document.
 pub(super) fn as_engine_productions(statement: &mut Statement) {
-    let _ = ::sqlparser::ast::visit_expressions_mut(statement, |expression: &mut Expr| {
-        if let Some(production) = production_for(expression) {
-            *expression = production;
-        }
-        ControlFlow::<()>::Continue(())
-    });
-    let mut expansion = RowExpansion { expanded: 0 };
-    let _ = VisitMut::visit(statement, &mut expansion);
+    let _ = VisitMut::visit(statement, &mut Rewrite::pass(Pass::Productions));
+    let _ = VisitMut::visit(statement, &mut Rewrite::pass(Pass::Expansions));
+}
+
+/// `statement` with every name the store resolved for this reading — `resolved` — rendered as
+/// the ONE identifier it names.
+///
+/// A name the store did NOT resolve is one the statement defined for itself (a common table
+/// expression), which is left exactly as it was written.
+pub(super) fn as_resolved_names(statement: &mut Statement, resolved: &[String]) {
+    let _ = VisitMut::visit(
+        statement,
+        &mut Rewrite {
+            resolved,
+            ..Rewrite::pass(Pass::Names)
+        },
+    );
 }
 
 /// The production that names `expression` where the engine has one, and `None` for every other
@@ -172,46 +181,121 @@ fn divides(op: &BinaryOperator) -> bool {
     matches!(op, BinaryOperator::Divide | BinaryOperator::Modulo)
 }
 
-/// Replaces each expansion of an array in a select list with a read of the rows the engine's
-/// own table function answers for it.
+/// Which pass of the rewriting a walk is.
 ///
-/// The expansion is a relation of the statement rather than a value of its select list, which
+/// Every pass is driven with ONE visitor ([`Rewrite`]) because each is a walk of the same kind
+/// of parse tree, and the parser's walk is compiled once per visitor type it is driven with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// Name every form the engine has no production for where it has one.
+    Productions,
+    /// Read each expansion of an array as the rows the engine answers for it.
+    Expansions,
+    /// Replace, in ONE select list's expression, each expansion call with the column the rows
+    /// of that expansion carry — the inner half of [`Pass::Expansions`].
+    Replacements,
+    /// Render each name the store resolved as the one identifier it names.
+    Names,
+}
+
+/// The rewriting of one parse tree, in whichever [`Pass`] it is driven for: the engine's own
+/// productions, the arrays a select list expands read as rows, and the names the store
+/// resolved.
+///
+/// An expansion is a relation of the statement rather than a value of its select list, which
 /// is what makes it ROWS: the elements are crossed with whatever the statement already reads,
 /// so a select list that expands an array over a grouping-free sub-select answers one row per
 /// element.
 #[derive(Debug)]
-struct RowExpansion {
+struct Rewrite<'a> {
+    /// Which pass this walk is.
+    pass: Pass,
     /// How many expansions have been named, so each is one relation of its own.
     expanded: usize,
+    /// The relations the select whose expression this walk reads then reads
+    /// ([`Pass::Replacements`]).
+    relations: Vec<TableWithJoins>,
+    /// The names the store resolved for this reading — the account's datastores and the views
+    /// it holds ([`Pass::Names`]).
+    resolved: &'a [String],
 }
 
-impl VisitorMut for RowExpansion {
+impl Rewrite<'_> {
+    /// A walk of `pass`, having rewritten nothing yet.
+    fn pass(pass: Pass) -> Self {
+        Self {
+            pass,
+            expanded: 0,
+            relations: Vec::new(),
+            resolved: &[],
+        }
+    }
+}
+
+impl VisitorMut for Rewrite<'_> {
     /// The walk never stops early: every select list of the statement is read.
     type Break = ();
 
+    fn pre_visit_expr(&mut self, expression: &mut Expr) -> ControlFlow<Self::Break> {
+        match self.pass {
+            Pass::Productions => {
+                if let Some(production) = production_for(expression) {
+                    *expression = production;
+                }
+            }
+            Pass::Replacements => self.replace_expansion(expression),
+            Pass::Expansions | Pass::Names => {}
+        }
+        ControlFlow::Continue(())
+    }
+
     fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<Self::Break> {
-        self.expand_in(&mut query.body);
+        if self.pass == Pass::Expansions {
+            self.expand_in(&mut query.body);
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_relation(&mut self, relation: &mut ObjectName) -> ControlFlow<Self::Break> {
+        if self.pass == Pass::Names {
+            let named = super::super::dotted_name(relation);
+            if self.resolved.contains(&named) {
+                *relation = ObjectName(vec![ObjectNamePart::Identifier(Ident::with_quote(
+                    '"', named,
+                ))]);
+            }
+        }
         ControlFlow::Continue(())
     }
 }
 
-impl RowExpansion {
+impl Rewrite<'_> {
     /// Expand every select list `body` is built from: each branch of a set operation carries a
     /// select list of its own, and a sub-query is reached by the walk itself.
+    ///
+    /// Read over an explicit list of the branches still to read rather than by calling itself,
+    /// so however many branches a statement chains — the count is the submitter's — each costs
+    /// one entry of that list instead of one stack frame.
     fn expand_in(&mut self, body: &mut SetExpr) {
-        match body {
-            SetExpr::Select(select) => self.expand_select(select),
-            SetExpr::SetOperation { left, right, .. } => {
-                self.expand_in(left);
-                self.expand_in(right);
+        let mut unread: Vec<&mut SetExpr> = vec![body];
+        while let Some(body) = unread.pop() {
+            match body {
+                SetExpr::Select(select) => self.expand_select(select),
+                SetExpr::SetOperation { left, right, .. } => {
+                    unread.push(left);
+                    unread.push(right);
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 
     /// Expand every array one select list expands, reading each as one relation of that select.
     fn expand_select(&mut self, select: &mut Select) {
-        let mut relations: Vec<TableWithJoins> = Vec::new();
+        let mut replacing = Rewrite {
+            expanded: self.expanded,
+            ..Rewrite::pass(Pass::Replacements)
+        };
         for item in &mut select.projection {
             let projected = match item {
                 SelectItem::UnnamedExpr(expression)
@@ -221,56 +305,40 @@ impl RowExpansion {
                 // A wildcard projects what the relations carry; it expands nothing itself.
                 _ => continue,
             };
-            let mut replacing = Expansion {
-                relations: &mut relations,
-                expanded: &mut self.expanded,
-            };
             let _ = VisitMut::visit(projected, &mut replacing);
         }
+        self.expanded = replacing.expanded;
         // Crossed with whatever the select already reads, which is what one row per element of
         // the array means for a statement that also reads a relation.
-        select.from.extend(relations);
+        select.from.extend(replacing.relations);
     }
-}
 
-/// Replaces each expansion call it walks with the column the rows of that expansion carry,
-/// recording the relation those rows are read from.
-struct Expansion<'a> {
-    /// The relations the select this expression belongs to then reads.
-    relations: &'a mut Vec<TableWithJoins>,
-    /// How many expansions have been named in the whole statement.
-    expanded: &'a mut usize,
-}
-
-impl VisitorMut for Expansion<'_> {
-    /// The walk never stops early: every expansion of the expression is named.
-    type Break = ();
-
-    fn pre_visit_expr(&mut self, expression: &mut Expr) -> ControlFlow<Self::Break> {
+    /// Replace `expression` with the column the rows of its expansion carry, where it IS an
+    /// expansion call, recording the relation those rows are read from.
+    fn replace_expansion(&mut self, expression: &mut Expr) {
         let Expr::Function(function) = expression else {
-            return ControlFlow::Continue(());
+            return;
         };
         if !call_named(function, ROW_EXPANSION) {
-            return ControlFlow::Continue(());
+            return;
         }
         // One array, read as rows on its own. A call of any other shape is left as the
         // statement wrote it, so the run reports the failure rather than reading other rows.
         let Some(array) = sole_argument(function) else {
-            return ControlFlow::Continue(());
+            return;
         };
-        let named = format!("{EXPANSION_RELATION}{}", *self.expanded);
+        let named = format!("{EXPANSION_RELATION}{}", self.expanded);
         // The relation is built FIRST: nothing of the select list is replaced unless the rows
         // it would then read are a relation the engine can be handed.
         let Some(relation) = elements_relation(&array, &named) else {
-            return ControlFlow::Continue(());
+            return;
         };
         self.relations.push(relation);
-        *self.expanded = self.expanded.saturating_add(1);
+        self.expanded = self.expanded.saturating_add(1);
         *expression = Expr::CompoundIdentifier(vec![
             Ident::with_quote('"', named),
             Ident::new(ELEMENT_COLUMN),
         ]);
-        ControlFlow::Continue(())
     }
 }
 

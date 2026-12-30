@@ -33,13 +33,11 @@ use crate::channel_messaging::encode;
 /// implementation could not tell a changed sentence from an unchanged one.
 const TARGET_NOT_A_MEMBER: &str = "Target must be a member of the channel.";
 
-/// The sentence this service answers a value that names no app instance identity where the
-/// member needs one, stated here for the same reason.
-const INVALID_APP_INSTANCE_USER_ARN: &str =
-    "An invalid app instance user ARN was supplied for the input parameter.";
-/// The same for a value that names a CHANNEL where an identity belongs.
+/// The sentence a value that names a CHANNEL where an identity belongs is refused with,
+/// stated here for the same reason.
 const INVALID_CHANNEL_ARN: &str = "An invalid Channel ARN was supplied for the input parameter.";
-/// The same for a value that names no resource of this service's app-instance scope at all.
+/// The same for every other value an identity-typed member cannot be read from: the API words
+/// a sentence of its own for the CHANNEL kind alone.
 const INVALID_ARN: &str = "An invalid ARN was supplied for the input parameter.";
 
 /// `POST /channels/{ChannelArn}/messages` as `sender`, carrying `target` verbatim as the
@@ -309,7 +307,7 @@ async fn a_target_that_names_no_app_instance_identity_is_refused_on_the_input() 
         (
             "the app instance's own ARN",
             json!([{ "MemberArn": APP_INSTANCE }]),
-            INVALID_APP_INSTANCE_USER_ARN,
+            INVALID_ARN,
         ),
         (
             "a channel of the app instance",
@@ -319,7 +317,7 @@ async fn a_target_that_names_no_app_instance_identity_is_refused_on_the_input() 
         (
             "a channel flow of the app instance",
             json!([{ "MemberArn": format!("{APP_INSTANCE}/channel-flow/f1") }]),
-            INVALID_APP_INSTANCE_USER_ARN,
+            INVALID_ARN,
         ),
         (
             "another vendor's ARN of the same shape",

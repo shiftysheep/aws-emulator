@@ -167,6 +167,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides this call before anything of this service is read
+        // (`crate::service::authorization`). This action addresses the ACCOUNT's own setting
+        // rather than a resource, so the decision is taken over every resource.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::EVERY_RESOURCE,
+        )
+        .map_err(GetDefaultKeyReplicationRegionsErrorModeled::AccessDeniedException)?;
         // This operation "returns the current Multi-Region key replication
         // configuration" (its own documentation) and takes no input: a pure report,
         // so nothing here writes to the store.

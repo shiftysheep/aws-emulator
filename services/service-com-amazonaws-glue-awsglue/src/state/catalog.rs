@@ -1054,6 +1054,10 @@ impl DatabaseEntry {
     /// listing is the same ([`TableEntry::to_table`], pinned by
     /// `tests/all/catalog_projections.rs`), so a client correlating a resource across Lake
     /// Formation and Athena has the same keys to work from whichever call answered it.
+    ///
+    /// A request that PROJECTS the listing with `AttributesToGet` asks for something else:
+    /// the entry it is answered with carries the attributes it named and what the catalog
+    /// answers beside them ([`projected_database`]), and not this whole database.
     pub fn to_listed_database(&self) -> Database {
         self.to_database()
     }
@@ -2612,23 +2616,33 @@ impl TableEntry {
     }
 }
 
-/// The members of a returned `Database` the CATALOG answers about the element it is
-/// serving rather than taking from the client: the catalog that owns the database
-/// (`Database$CatalogId` and `Database$CatalogIdentifier`) and the id it assigned the
-/// database (`Database$DatabaseId`). `AttributesToGet` names ATTRIBUTES of the database
-/// definition, so a projected listing narrows that definition and never this attribution —
-/// the same rule the table listing's own projection follows
-/// (`crate::ops::get_databases::Projection`, `crate::ops::get_tables::Projection`).
+/// What a PROJECTED entry of a database listing carries BESIDE the attributes
+/// `AttributesToGet` named.
 ///
-/// `answered` is the whole `Database` as [`DatabaseEntry::to_database`] rebuilt it, so
-/// these members are never recomputed here and a projected entry can never disagree with
-/// the unprojected read of the same database. The returned `Database` carries ONLY them —
-/// its `Name` and the projected attributes are filled in by the caller.
-pub fn database_identity(answered: &Database) -> Database {
+/// A projected entry is not the stored database with members hidden: it is a database
+/// answered for the attributes the request asked for, so what travels with those attributes
+/// is the catalog the database belongs to (`Database$CatalogId`) and an EMPTY
+/// `CreateTableDefaultPermissions` — the member is answered definitely, and a projection
+/// that did not ask for the grants answers none rather than the grants the database carries.
+/// Nothing else of the database comes back: neither the definition members the projection
+/// left out, nor the two identity members the catalog writes onto the database a SINGLE read
+/// answers with (`CatalogIdentifier` and `DatabaseId`, neither of them modelled, both served
+/// by [`DatabaseEntry::to_database`]), so what a projected entry says is what was asked for
+/// and not everything the catalog holds.
+///
+/// The TABLE listing's projection is a different projection and keeps its own rule: a
+/// projected table carries the catalog and database identity the catalog wrote onto it
+/// (`crate::ops::get_tables::Projection`).
+///
+/// `answered` is the whole `Database` as [`DatabaseEntry::to_database`] rebuilt it, so the
+/// catalog an entry is attributed to is never recomputed here and a projected entry can
+/// never disagree with the unprojected read of the same database about it. The returned
+/// `Database` carries ONLY these members — its `Name` and the projected attributes are
+/// filled in by the caller.
+pub fn projected_database(answered: &Database) -> Database {
     Database {
         catalog_id: answered.catalog_id.clone(),
-        catalog_identifier: answered.catalog_identifier.clone(),
-        database_id: answered.database_id.clone(),
+        create_table_default_permissions: Some(Vec::new()),
         ..Database::default()
     }
 }

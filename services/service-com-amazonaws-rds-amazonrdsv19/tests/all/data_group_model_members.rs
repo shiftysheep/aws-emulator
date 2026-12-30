@@ -164,7 +164,21 @@ async fn every_engine_version_reports_the_data_group_capabilities_of_its_engine(
             // publishes offers it — so it is reported, and reported false, on every version
             // of every engine. The DB CLUSTER GROUP capability beside it is the ENGINE's.
             assert_flag(&case, entry, "SupportsDataGroups", false);
-            assert_flag(&case, entry, "SupportsDBClusterGroup", row.holds_data_groups);
+            // The DB CLUSTER GROUP capability is a member of THIS view's own model: a record
+            // of a sibling control plane's engine carries that plane's own member set, which
+            // declares none
+            // (`describe_db_engine_versions::record_is_the_document_control_planes`).
+            match row.engine == ::service_common::docdb_engine_catalog::ENGINE {
+                true => assert_eq!(
+                    optional_text(entry, "SupportsDBClusterGroup"),
+                    None,
+                    "case {case:?}: a record of a sibling control plane's engine carries no \
+                     SupportsDBClusterGroup, got {entry}"
+                ),
+                false => {
+                    assert_flag(&case, entry, "SupportsDBClusterGroup", row.holds_data_groups)
+                }
+            }
             // Every upgrade target reports the capability of the version it would leave the
             // caller running, which is a version of this same engine.
             for target in subtrees(entry, "UpgradeTarget") {

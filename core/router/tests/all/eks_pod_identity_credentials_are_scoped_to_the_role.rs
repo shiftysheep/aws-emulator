@@ -506,10 +506,10 @@ pub(crate) fn session_arn(role_name: &str, session_name: &str) -> String {
 /// details of the request, where they do not.
 #[test]
 fn a_pod_identity_credential_from_the_published_endpoint_carries_the_roles_permissions() {
-    std::thread::Builder::new()
-        .name("eks-pod-identity-credential-scope".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "eks-pod-identity-credential-scope",
+        BOOT_STACK_SIZE,
+        || {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
             let mut router = build_router(engine);
             router.set_request_authentication(false);
@@ -665,8 +665,6 @@ fn a_pod_identity_credential_from_the_published_endpoint_carries_the_roles_permi
                     }
                 }
             }
-        })
-        .expect("spawn the eks pod-identity credential-scope thread")
-        .join()
-        .expect("the eks pod-identity credential-scope thread");
+        },
+    );
 }

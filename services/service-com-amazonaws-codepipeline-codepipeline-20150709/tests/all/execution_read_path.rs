@@ -667,8 +667,8 @@ async fn a_missing_branch_fails_with_the_providers_configuration_error_sentence(
 /// RULE: `ActionState$entityUrl` names the resource the action's type publishes a deep
 /// link to (`ActionTypeSettings$entityUrlTemplate`) with every `{Config:<property>}`
 /// reference replaced by the action's configuration value for that property, on the
-/// management console of the partition the Region read for belongs to; an action type that
-/// publishes no template reports no URL at all.
+/// endpoint the read reached this emulator at; an action type that publishes no template
+/// reports no URL at all.
 ///
 /// The template is read back from `ListActionTypes` rather than written out here, so the
 /// assertion is that the state resolves the PUBLISHED template for the action rather than
@@ -730,12 +730,17 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
         // console is read in and the action's configuration are all substitution points a
         // reader fills in, and the listing publishes all three as they stand. The link an
         // action's state reports is that same published page with all three resolved for
-        // this read — the Region every call of this suite is signed for is `us-east-1`, whose
-        // partition is administered through the commercial console.
+        // this read — the Region every call of this suite is signed for is `us-east-1`, and
+        // every call addresses one of AWS's own hostnames on an emulator served on no port,
+        // so the origin is the base this emulator publishes for itself.
         let resolved = crate::reported_action_links::reported_from(
             &template,
             &json!({"RepositoryName": repository, "BranchName": branch}),
             "us-east-1",
+            &crate::reported_action_links::announced_origin(
+                None,
+                Some("codepipeline.us-east-1.amazonaws.com"),
+            ),
         );
         assert!(
             !resolved.contains("{Config:")

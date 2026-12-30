@@ -50,6 +50,9 @@ pub mod retry_policy_bounds;
 /// The documented floor of the delivery RATE a delivery policy document's throttle policy
 /// asks for.
 pub mod throttle_policy_bounds;
+/// The content type a TOPIC's delivery policy document may ask its HTTP/S notifications to
+/// be POSTed under.
+pub mod request_policy_bounds;
 /// What a topic configured with delivery-status feedback roles LOGS about each delivery
 /// it attempted.
 pub mod delivery_status;
@@ -265,6 +268,17 @@ pub const SUBSCRIPTION_ATTRIBUTE_NAMES: &[&str] = &[
 /// refused with `InvalidParameterException`.
 pub const MAX_ATTRIBUTE_BYTES_PER_RECORD: usize = 64 * 1024;
 
+/// The total attribute bytes ONE SUBSCRIPTION record may hold.
+///
+/// A subscription's `FilterPolicy` has a published size of its own
+/// ([`filter_policy::MAX_FILTER_POLICY_BYTES`]) that is larger than the ceiling above, so a
+/// subscription holding a policy at that size still has room for every other attribute it
+/// may carry: the ceiling is that policy's size plus what the rest of the map may hold. It
+/// is the same guard the other records have — what stops a caller growing a single record
+/// without limit — measured against what this record's own documented values come to.
+pub const MAX_SUBSCRIPTION_ATTRIBUTE_BYTES: usize =
+    filter_policy::MAX_FILTER_POLICY_BYTES + MAX_ATTRIBUTE_BYTES_PER_RECORD;
+
 /// The total tag bytes (keys plus values) one topic may hold — the same ceiling as
 /// [`MAX_ATTRIBUTE_BYTES_PER_RECORD`] applied to the other caller-sized map on a
 /// topic record, whose entry COUNT is capped at 50 by SNS's own documented tag limit.
@@ -303,8 +317,8 @@ pub fn attribute_bytes(attributes: &HashMap<String, String>) -> usize {
         .sum()
 }
 
-/// The refusal reason for an attribute map that would cross
-/// [`MAX_ATTRIBUTE_BYTES_PER_RECORD`], or `None` when it fits.
+/// The refusal reason for an attribute map that would cross the ceiling its record is held
+/// to ([`attribute_ceiling`]), or `None` when it fits.
 ///
 /// `holder` names the record the map belongs to ("a topic", "a subscription"), so ONE
 /// ceiling check serves every record this service stores and each caller lifts the
@@ -313,13 +327,25 @@ pub fn attribute_bytes_refusal(
     holder: &str,
     attributes: &HashMap<String, String>,
 ) -> Option<String> {
+    let ceiling = attribute_ceiling(holder);
     let held = attribute_bytes(attributes);
-    (held > MAX_ATTRIBUTE_BYTES_PER_RECORD).then(|| {
+    (held > ceiling).then(|| {
         format!(
             "Invalid parameter: Attributes - {holder} holds at most \
-             {MAX_ATTRIBUTE_BYTES_PER_RECORD} bytes of Attributes: {held}"
+             {ceiling} bytes of Attributes: {held}"
         )
     })
+}
+
+/// How many attribute bytes a record of `holder` may hold: a SUBSCRIPTION's own ceiling
+/// ([`MAX_SUBSCRIPTION_ATTRIBUTE_BYTES`], which leaves room for a filter policy at its
+/// published size), and [`MAX_ATTRIBUTE_BYTES_PER_RECORD`] for every other record.
+fn attribute_ceiling(holder: &str) -> usize {
+    if holder == SUBSCRIPTION_RECORD {
+        MAX_SUBSCRIPTION_ATTRIBUTE_BYTES
+    } else {
+        MAX_ATTRIBUTE_BYTES_PER_RECORD
+    }
 }
 
 /// The same check for a write of ONE attribute: measured on the map the write WOULD
@@ -1388,8 +1414,11 @@ impl ConfiguredRetryPolicy {
     pub fn bounds_reason(&self, path: &str) -> Option<String> {
         if let (Some(min), Some(max)) = (self.min_delay_target, self.max_delay_target) {
             if min > max {
+                // The service states the constraint from the side of the member that must be
+                // the LARGER one, and names the smaller one by its bare member name: the
+                // delay targets are two members of one policy, so the path is stated once.
                 return Some(format!(
-                    "{path}minDelayTarget must be less than or equal to {path}maxDelayTarget"
+                    "{path}maxDelayTarget must be greater than or equal to minDelayTarget"
                 ));
             }
         }
@@ -1405,10 +1434,12 @@ impl ConfiguredRetryPolicy {
             .saturating_add(self.num_max_delay_retries.unwrap_or(0));
         if let Some(retries) = self.num_retries {
             if phases > retries {
+                // Stated from the side of the member that must be the larger one as well,
+                // with the three phase counts it is the total of named by their bare member
+                // names.
                 return Some(format!(
-                    "{path}numNoDelayRetries, {path}numMinDelayRetries and \
-                     {path}numMaxDelayRetries together must be less than or equal to \
-                     {path}numRetries"
+                    "{path}numRetries must be greater than or equal to total of \
+                     numMinDelayRetries, numNoDelayRetries and numMaxDelayRetries"
                 ));
             }
         }
@@ -2255,12 +2286,18 @@ pub fn clears_attribute(name: &str, value: &str) -> bool {
 /// one SNS can use configures the archive, and one it cannot is refused
 /// ([`topic_attributes::topic_attribute_refusal`]) with the topic keeping what it held — so
 /// the member's presence is what this reads, never its value.
+///
+/// A document carrying a FIELD the policy does not define is not this condition either: the
+/// reader refuses such a document before anything it says is read, so it is judged as the
+/// document it is rather than taken for an instruction to stop archiving.
 pub fn archive_policy_stops_archiving(value: &str) -> bool {
     if value.is_empty() {
         return true;
     }
-    json_object(value)
-        .is_some_and(|members| !members.contains_key(MESSAGE_RETENTION_PERIOD_MEMBER))
+    json_object(value).is_some_and(|members| {
+        members.keys().all(|key| key == MESSAGE_RETENTION_PERIOD_MEMBER)
+            && !members.contains_key(MESSAGE_RETENTION_PERIOD_MEMBER)
+    })
 }
 
 /// The policy-valued attributes whose document AWS requires a member of, so that a value
@@ -2408,7 +2445,15 @@ pub fn subscription_attribute_refusal(
         // "The simple JSON object that lets your subscriber receive only a subset of
         // messages" (`SetSubscriptionAttributesInput$AttributeName` doc): the policy is
         // matched property by property, so it has to be an object to match anything.
-        FILTER_POLICY_ATTRIBUTE => match serde_json::from_str::<serde_json::Value>(value) {
+        FILTER_POLICY_ATTRIBUTE => {
+            // The SIZE is a fact about the document rather than about what it says, so it
+            // is judged before the parse: a document past the published ceiling is refused
+            // for its size whether or not it reads as a policy at all
+            // ([`filter_policy::size_refusal`]).
+            if let Some(refusal) = filter_policy::size_refusal(value, member) {
+                return Some(refusal);
+            }
+            match serde_json::from_str::<serde_json::Value>(value) {
             // What SNS reports when its parse of the document failed, naming the
             // attribute, the parse and where in the document it stopped — never the
             // document the caller sent.
@@ -2435,7 +2480,8 @@ pub fn subscription_attribute_refusal(
                 "{name} - the value must be a filter policy document: a JSON object of \
                  the message properties to match"
             ))),
-        },
+            }
+        }
         // The SAME parse the stored, normalized document is computed with, so a
         // document the read path could not honour is never stored — then each bounded
         // member of the document against its own published bound, and last the rules
@@ -2543,24 +2589,25 @@ pub fn subscription_attribute_refusal(
 /// request member, so it is not nested in the `<member> Reason: <attribute>: ` frame this
 /// crate frames a member-level constraint failure in — reported under the member the
 /// attribute arrived in ([`AttributeMember::whole_sentence_refusal`]). Recorded evidence:
-/// enabling raw message delivery on a `lambda` subscription answers `400 InvalidParameter`
+/// raw message delivery on a `lambda` subscription answers `400 InvalidParameter`
 /// with exactly `Invalid parameter: Delivery protocol [lambda] does not support raw
 /// message delivery.` when the attribute was given by name, and that sentence under
 /// `Invalid parameter: Attributes Reason: ` when it arrived in a `Subscribe` request's
-/// attribute map.
+/// attribute map; a `Subscribe` over an email-family protocol carrying the attribute is
+/// refused the same way for EITHER value of the flag, so it is the attribute that is scoped
+/// to the protocol and not one of its values.
 pub fn subscription_attribute_protocol_refusal(
     name: &str,
-    value: &str,
     protocol: &str,
     member: AttributeMember,
 ) -> Option<String> {
     let (scoped, feature): (&[&str], &str) = match name {
-        // Raw delivery is a property of the envelope SNS puts a notification in, so
-        // only switching it ON is scoped: every protocol carries the JSON envelope by
-        // default, which is what the flag's other value asks for.
-        RAW_MESSAGE_DELIVERY_ATTRIBUTE
-            if flag_attribute_value(value) == Some(RAW_MESSAGE_DELIVERY_ENABLED) =>
-        {
+        // Raw delivery is a property of the ENVELOPE the endpoint receives, so the
+        // attribute belongs to the protocols whose endpoint can receive the published body
+        // itself — whichever way the flag is set. A protocol that always carries the JSON
+        // envelope has no raw delivery to switch either way, so a subscription of one takes
+        // no value of the attribute at all.
+        RAW_MESSAGE_DELIVERY_ATTRIBUTE => {
             (RAW_MESSAGE_DELIVERY_PROTOCOLS, "raw message delivery")
         }
         SUBSCRIPTION_ROLE_ARN_ATTRIBUTE => {

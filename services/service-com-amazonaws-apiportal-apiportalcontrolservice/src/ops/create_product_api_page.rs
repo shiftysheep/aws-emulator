@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProductApiPage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateProductApiPage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateProductApiPage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: mints an API page documenting one of the product's associated Managed
+//! APIs and persists it in this service's store, so `GetProductApiPage` and
+//! `ListProductApiPages` answer the same record and a `displayOrder` section can
+//! reference it.
 //!
 //! ## Shape of an operation
 //!
@@ -113,13 +108,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-apiportal-apiportalcont
 // here — hence the `CreateProductApiPageError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.apiportal#CreateProductApiPage")]
+//
+// One shape this SERVICE models that this OPERATION does not list is widened in:
+//
+// * `InternalServerException` (500) — the modelled server fault for a state store this
+//   handler cannot reach, which must never be reported as a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.apiportal#CreateProductApiPage",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum CreateProductApiPageErrorModeled {
     AccessDeniedException(AccessDeniedException),
     BadRequestException(BadRequestException),
     LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -173,18 +177,115 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateProductApiPage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateProductApiPageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateProductApiPage"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateProductApiPageErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        let tags: std::collections::BTreeMap<String, String> =
+            input.tags.unwrap_or_default().into_iter().collect();
+        let now = crate::state::now_millis();
+        let region = crate::state::request_region(ctx.parts());
+
+        let mut store = state.lock();
+        store.settle(now);
+
+        // The page is addressed under the product and documents a Managed API the product
+        // has associated, so the two resources the request names are resolved first and
+        // in that order: the refusal names the product when the product is the one that
+        // does not resolve, and the Managed API when it is.
+        let managed_api = store
+            .associated_managed_api(&input.product_id, &input.managed_api_id)
+            .map_err(|message| {
+                CreateProductApiPageErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: message.to_string(),
+                    },
+                )
+            })?
+            .clone();
+
+        let held = store
+            .product(&input.product_id)
+            .map(|product| product.api_pages.len())
+            .unwrap_or_default();
+        if held >= crate::state::MAX_API_PAGES_PER_PRODUCT {
+            return Err(CreateProductApiPageErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: format!(
+                        "A service quota was exceeded: a product can have up to {} API pages. \
+                         Reduce the number of resources and try again.",
+                        crate::state::MAX_API_PAGES_PER_PRODUCT
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // "To enable it, the page's API URL must use HTTPS": whether Try-It may be
+        // enabled is decided by the URL this page will show — the one the request
+        // overrode, or the one read off the Managed API — so it is read before an id is
+        // minted for a page that is not going to exist.
+        let api_url = crate::state::page_api_url(&managed_api, input.display_content.as_ref());
+        if input.try_it_state.as_deref() == Some(crate::state::TRY_IT_STATE_ENABLED)
+            && !api_url.starts_with("https://")
+        {
+            return Err(CreateProductApiPageErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: crate::state::TRY_IT_REQUIRES_HTTPS_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        let sequence = store.next_product_api_page_sequence();
+        let product_api_page_id = crate::state::product_api_page_id(sequence);
+        let product_api_page_arn =
+            crate::state::product_api_page_arn(&region, &input.product_id, &product_api_page_id);
+        let page = crate::state::ProductApiPage::new(
+            product_api_page_id,
+            product_api_page_arn,
+            &managed_api,
+            input.display_content,
+            input.try_it_state,
+            tags,
+            now,
+        );
+
+        // The response is the record that is about to be stored, so a later read of the
+        // same page answers exactly what this create reported — which holds only if the
+        // page really is stored, so the write goes through the SAME resolution the
+        // refusals above do rather than being skipped when it finds nothing.
+        let output = CreateProductApiPageOutput {
+            product_api_page_id: page.product_api_page_id.clone(),
+            product_api_page_arn: page.product_api_page_arn.clone(),
+            api_id: page.api_id.clone(),
+            display_content: page.display_content(),
+            try_it_state: page.try_it_state.clone(),
+            updated_at: page.updated_at(),
+            status: page.status.clone(),
+            status_exception: page.status_exception.clone(),
+            tags: page.tags(),
+        };
+        match store.product_mut(&input.product_id) {
+            Ok(product) => product.insert_api_page(page),
+            // The product resolved under this same lock a few lines above, so a store
+            // that no longer holds it is a fault of the store and never a client error.
+            Err(_) => {
+                return Err(CreateProductApiPageErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "The service encountered an internal error. Try the request again."
+                            .to_string(),
+                    },
+                )
+                .into())
+            }
+        }
+        Ok(output)
     }
 }

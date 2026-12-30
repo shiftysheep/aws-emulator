@@ -50,7 +50,7 @@ use crate::data_grants::{
 use crate::data_sets::{call, create_data_set, harness, seconds, Answer};
 use crate::event_actions::entitle_data_set;
 use crate::jobs::{
-    align_data_set_origin, create_job, data_set_with_revision, job_cases, stored_jobs,
+    align_data_set_for_job, create_job, data_set_with_revision, job_cases, stored_jobs,
     LAKE_FORMATION_TYPE,
 };
 
@@ -465,7 +465,7 @@ async fn a_request_whose_parameters_are_admitted_is_not_refused_for_them() {
     let (data_set_id, revision_id) = data_set_with_revision(&router, "admitted-parameters").await;
 
     for case in job_cases(&data_set_id, &revision_id) {
-        align_data_set_origin(&engine, &data_set_id, case.job_type);
+        align_data_set_for_job(&engine, &data_set_id, case.job_type);
         let created = create_job(
             &router,
             case.job_type,
@@ -685,6 +685,7 @@ async fn an_absent_required_parameter_is_stated_as_a_parameter_fault() {
     // The members the model does NOT require may be omitted: the sentence belongs to the
     // `@required` trait rather than to the member being absent.
     let detail = api_gateway_detail(&data_set_id, &revision_id);
+    align_data_set_for_job(&engine, &data_set_id, "IMPORT_ASSET_FROM_API_GATEWAY_API");
     for member in API_GATEWAY_OPTIONAL_MEMBERS {
         let created = create_job(
             &router,
@@ -708,9 +709,10 @@ async fn an_absent_required_parameter_is_stated_as_a_parameter_fault() {
 /// about the operation.
 #[tokio::test]
 async fn the_same_request_carrying_every_required_parameter_is_created() {
-    let (router, _engine) = harness();
+    let (router, engine) = harness();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "complete-parameters").await;
     let detail = api_gateway_detail(&data_set_id, &revision_id);
+    align_data_set_for_job(&engine, &data_set_id, "IMPORT_ASSET_FROM_API_GATEWAY_API");
 
     let created = create_job(
         &router,

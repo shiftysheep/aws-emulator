@@ -553,6 +553,12 @@ fn recorded_identity(execution: &DurableExecutionRecord, id: &str) -> RecordedId
 /// stopped or the clock timed out takes no further event — when it has already taken as many
 /// checkpoints as one may grow it by ([`MAX_STEP_EVENTS`]), or when the pair names no event.
 ///
+/// A PAUSED execution's history is NOT closed: the execution has not ended, and "while an
+/// execution is paused, Lambda doesn't invoke your function, but pending operations such as
+/// waits and callbacks continue to complete" (`PauseDurableExecution`) — so an operation that
+/// completes while the execution is paused, or while an accepted pause has not taken effect
+/// yet, is recorded where it happened ([`DurableExecutionRecord::is_live`]).
+///
 /// What one checkpoint can ADD to the store is bounded here, because a handler decides what
 /// it checkpoints: the payload and the error are each held to [`MAX_STEP_PAYLOAD_BYTES`] and
 /// the operation's name to the length the model gives one, and a value a ceiling cut is
@@ -562,7 +568,7 @@ pub fn append_checkpoint(
     checkpoint: &Checkpoint,
     now: SystemTime,
 ) -> bool {
-    if execution.status != EXECUTION_STATUS_RUNNING {
+    if !execution.is_live() {
         return false;
     }
     if execution.history.len() >= MAX_STEP_EVENTS {
@@ -1009,6 +1015,32 @@ impl DurableStepJournal {
         ::serde_json::Value::Object(answered).to_string()
     }
 
+    /// Whether the execution this journal writes to is PAUSED, as the document the runtime's
+    /// own durable SDK reads.
+    ///
+    /// "While an execution is paused, Lambda doesn't invoke your function" and "if an
+    /// invocation is in progress, the execution status changes to `PAUSING` until the
+    /// invocation reaches its next checkpoint, and then changes to `PAUSED`"
+    /// (`PauseDurableExecution`), so the run of a paused execution takes no further operation
+    /// until the execution is running again: this is the reading it asks before each
+    /// checkpoint it reports. Reading it is also what applies whatever the CLOCK already made
+    /// due, so a pause that fell due holds the run from that instant and a resume that fell
+    /// due lets it on from that one. An execution this store no longer holds pauses nothing.
+    #[must_use]
+    pub fn paused(&self) -> String {
+        let now = execution_instant(SystemTime::now());
+        let mut store = self.state.lock();
+        let paused = store
+            .functions
+            .get_mut(&self.function)
+            .and_then(|function| function.durable_executions.get_mut(&self.execution))
+            .is_some_and(|execution| {
+                execution.materialize(now);
+                execution.is_paused()
+            });
+        ::serde_json::json!({ PAUSED_ANSWER: paused }).to_string()
+    }
+
     /// Record the checkpoint `document` reports, as the history event it is.
     ///
     /// `document` is the JSON one `OperationUpdate` is reported as by the runtime's own
@@ -1126,6 +1158,28 @@ const CHAINED_INVOKE_TIMEOUT_ERROR_TYPE: &str = "ChainedInvoke.Timeout";
 /// `ExecutionStatus` under, and the document that answer is for a handle this endpoint holds
 /// no execution under: one carrying no status at all.
 const STATUS_ANSWER: &str = "status";
+
+/// The member the answer of [`DurableStepJournal::paused`] carries whether the execution the
+/// run belongs to is paused under.
+const PAUSED_ANSWER: &str = "paused";
+
+/// Whether the document [`DurableStepJournal::paused`] built reports an execution that is
+/// PAUSED: the one the run may not be let on from.
+///
+/// Read by the seam the run asks over ([`super::execution::python`]), which is what waits
+/// between two readings while the execution is paused — the EXECUTION's own wait rather than
+/// the invocation's, exactly as the wait between two readings of an open callback is
+/// ([`super::durable_callbacks::answer_is_still_waiting`]). An answer that reports no execution
+/// at all reports none paused.
+#[must_use]
+pub fn answer_is_paused(answered: &str) -> bool {
+    ::serde_json::from_str::<::serde_json::Value>(answered)
+        .ok()
+        .as_ref()
+        .and_then(|answer| answer.get(PAUSED_ANSWER))
+        .and_then(::serde_json::Value::as_bool)
+        == Some(true)
+}
 /// See [`STATUS_ANSWER`].
 const EMPTY_DOCUMENT: &str = "{}";
 

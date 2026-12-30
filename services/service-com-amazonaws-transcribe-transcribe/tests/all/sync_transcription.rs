@@ -729,17 +729,26 @@ async fn the_transcript_is_written_at_the_location_the_request_names() {
                     String::from_utf8_lossy(&served)
                 )
             });
+            // The stored document is the RESPONSE document: the transcript under the
+            // top-level `TranscriptResponse` member, carrying the results the file it
+            // was written at is named for.
+            let transcript = &document["TranscriptResponse"];
             assert_eq!(
-                document["Metadata"],
+                transcript["Metadata"],
                 json!({"MediaFormat": "wav", "MediaSampleRateHertz": 16_000}),
                 "case {case:?}: the stored document reports what the audio declared, got \
                  {document:?}"
             );
+            let member = if key.contains("redacted-") {
+                "RedactedResults"
+            } else {
+                "Results"
+            };
             assert_eq!(
-                document["Results"],
+                transcript[member],
                 empty_results(),
-                "case {case:?}: the stored document holds the same empty result, got \
-                 {document:?}"
+                "case {case:?}: the stored document holds the same empty result under \
+                 {member:?}, got {document:?}"
             );
         }
     }

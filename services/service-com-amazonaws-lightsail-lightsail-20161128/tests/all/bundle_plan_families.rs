@@ -30,6 +30,9 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use crate::instance_lifecycle::{wait_for_state, Emulator};
+// The reported-plan lookup this suite needs is the one the sibling suite
+// `published_catalog_reference_data.rs` exports, reused rather than copied.
+use crate::published_catalog_reference_data::plan_of;
 
 /// The two values of the modelled `InstancePlatform` enum
 /// (`smithy_query(query="shape",shape="InstancePlatform")`), one per column of the
@@ -50,6 +53,10 @@ const MEMORY_GENERATION: &str = "1_0";
 /// The token a Windows plan id carries between its size and its generation.
 const WINDOWS_TOKEN: &str = "win";
 
+/// The token an IPv6-only plan id carries between its size and its generation: the
+/// plan published without a public IPv4 address.
+const IPV6_ONLY_TOKEN: &str = "ipv6";
+
 /// The generation the general-purpose family's ids carry.
 const GENERAL_PURPOSE_GENERATION: &str = "3_0";
 
@@ -67,7 +74,8 @@ const GENERAL_PURPOSE_GENERATION: &str = "3_0";
 /// monthly figures are the ones `crate::state`'s catalog publishes for each
 /// column; the ones a recorded answer prices are this family's whole Linux/Unix
 /// column ($74, $144, $294, $584, $1,174, $1,764 and $2,344 from its smallest size
-/// up) and its 16 GB Windows row at $134.
+/// up) and its 16 GB Windows row at $134, its two largest Windows rows at $3,164
+/// and $4,204, and its 16 GB IPv6-only row at $70.
 struct MemoryPlan {
     size: &'static str,
     name: &'static str,
@@ -80,6 +88,9 @@ struct MemoryPlan {
     price: f64,
     /// The monthly price of this size in the dual-stack Windows column.
     windows_price: f64,
+    /// The monthly price of this size in the IPv6-only Linux/Unix column: the
+    /// Linux/Unix plan published without a public IPv4 address.
+    ipv6_price: f64,
 }
 
 /// Every size the catalog publishes for the family, smallest first — the rows
@@ -98,6 +109,7 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         power: 3_000,
         price: 74.0,
         windows_price: 134.0,
+        ipv6_price: 70.0,
     },
     MemoryPlan {
         size: "xlarge",
@@ -109,6 +121,7 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         power: 4_000,
         price: 144.0,
         windows_price: 264.0,
+        ipv6_price: 140.0,
     },
     MemoryPlan {
         size: "2xlarge",
@@ -120,6 +133,7 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         power: 5_000,
         price: 294.0,
         windows_price: 524.0,
+        ipv6_price: 290.0,
     },
     MemoryPlan {
         size: "4xlarge",
@@ -131,6 +145,7 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         power: 6_000,
         price: 584.0,
         windows_price: 1_044.0,
+        ipv6_price: 580.0,
     },
     MemoryPlan {
         size: "8xlarge",
@@ -142,6 +157,7 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         power: 7_000,
         price: 1_174.0,
         windows_price: 2_104.0,
+        ipv6_price: 1_170.0,
     },
     MemoryPlan {
         size: "12xlarge",
@@ -152,7 +168,8 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         transfer_per_month_in_gb: 10_240,
         power: 7_500,
         price: 1_764.0,
-        windows_price: 2_244.0,
+        windows_price: 3_164.0,
+        ipv6_price: 1_760.0,
     },
     MemoryPlan {
         size: "16xlarge",
@@ -163,7 +180,8 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         transfer_per_month_in_gb: 10_240,
         power: 8_000,
         price: 2_344.0,
-        windows_price: 2_984.0,
+        windows_price: 4_204.0,
+        ipv6_price: 2_340.0,
     },
 ];
 
@@ -188,12 +206,22 @@ impl MemoryPlan {
         format!("{}_{GENERAL_PURPOSE_GENERATION}", self.size)
     }
 
-    /// Both columns this size is published in: the id, the platform and the
-    /// monthly price of each.
-    fn columns(&self) -> [(String, &'static str, f64); 2] {
+    /// The id this plan is published under in the IPv6-only Linux/Unix column: the
+    /// Linux/Unix id with the addressing token between its size and its generation.
+    fn ipv6_bundle_id(&self) -> String {
+        format!(
+            "{MEMORY_PREFIX}_{}_{IPV6_ONLY_TOKEN}_{MEMORY_GENERATION}",
+            self.size
+        )
+    }
+
+    /// Every column this size is published in: the id, the platform, the monthly
+    /// price and the public IPv4 address count of each.
+    fn columns(&self) -> [(String, &'static str, f64, i64); 3] {
         [
-            (self.bundle_id(), LINUX_UNIX, self.price),
-            (self.windows_bundle_id(), WINDOWS, self.windows_price),
+            (self.bundle_id(), LINUX_UNIX, self.price, 1),
+            (self.windows_bundle_id(), WINDOWS, self.windows_price, 1),
+            (self.ipv6_bundle_id(), LINUX_UNIX, self.ipv6_price, 0),
         ]
     }
 }
@@ -244,14 +272,6 @@ async fn walk(emulator: &Emulator, request: Value) -> Vec<Value> {
     bundles
 }
 
-/// The reported plan whose id is `bundle_id`, or `None`.
-fn plan_of(bundles: &[Value], bundle_id: &str) -> Option<Value> {
-    bundles
-        .iter()
-        .find(|bundle| bundle["bundleId"].as_str() == Some(bundle_id))
-        .cloned()
-}
-
 /// RULE: a page reports every family the catalog publishes, every size of each
 /// family and every column of the plan table that prices the size — each row with
 /// its own family's figures and its own column's platform and price. So the whole
@@ -271,7 +291,7 @@ async fn the_catalog_reports_every_plan_of_the_memory_optimized_family() {
             .collect();
 
         for want in MEMORY_PLANS {
-            for (bundle_id, platform, price) in want.columns() {
+            for (bundle_id, platform, price, ipv4_count) in want.columns() {
                 let case = bundle_id.clone();
                 let found = plan_of(&bundles, &bundle_id).unwrap_or_else(|| {
                     panic!(
@@ -295,7 +315,7 @@ async fn the_catalog_reports_every_plan_of_the_memory_optimized_family() {
                     ("power", want.power, found["power"].as_i64()),
                     (
                         "publicIpv4AddressCount",
-                        1,
+                        ipv4_count,
                         found["publicIpv4AddressCount"].as_i64(),
                     ),
                 ] {
@@ -368,7 +388,7 @@ async fn the_catalog_reports_every_plan_of_the_memory_optimized_family() {
         "case the default page: the published catalog is answered whole, got {next:?}"
     );
     for want in MEMORY_PLANS {
-        for (bundle_id, _, _) in want.columns() {
+        for (bundle_id, _, _, _) in want.columns() {
             let case = bundle_id.clone();
             assert!(
                 plan_of(&first_page, &bundle_id).is_some(),
@@ -495,8 +515,8 @@ async fn a_plan_of_a_family_carries_that_family_s_profile_not_its_namesake_s() {
 
 /// RULE: a family is reported in the columns the plan table prices it in and in no
 /// other — the memory-optimized family is sold with a public IPv4 address on both
-/// platforms, so each of its sizes is reported once on Linux/Unix and once on
-/// Windows, and no IPv6-only row of it is published.
+/// platforms and without one on Linux/Unix, so each of its sizes is reported once
+/// in each of those three columns and no IPv6-only WINDOWS row of it is published.
 #[tokio::test]
 async fn the_family_is_reported_in_every_column_the_plan_table_prices_it_in() {
     let emulator = Emulator::new();
@@ -511,11 +531,12 @@ async fn the_family_is_reported_in_every_column_the_plan_table_prices_it_in() {
 
     // The row set is exactly the published sizes in the published columns, in the
     // catalog's own order: every size of the Linux/Unix column first, then every
-    // size of the Windows column.
+    // size of the Windows column, then every size of the IPv6-only one.
     let want: Vec<String> = MEMORY_PLANS
         .iter()
         .map(MemoryPlan::bundle_id)
         .chain(MEMORY_PLANS.iter().map(MemoryPlan::windows_bundle_id))
+        .chain(MEMORY_PLANS.iter().map(MemoryPlan::ipv6_bundle_id))
         .collect();
     assert_eq!(
         family_ids, want,
@@ -528,15 +549,17 @@ async fn the_family_is_reported_in_every_column_the_plan_table_prices_it_in() {
         // a plan priced like a column that is sold would announce one the service
         // does not sell.
         assert!(
-            !id.contains("_ipv6_"),
-            "case {id}: the plan table prices this family in no IPv6-only column, so no such plan \
-             may be reported"
+            !id.contains(&format!("_{WINDOWS_TOKEN}_{IPV6_ONLY_TOKEN}_")),
+            "case {id}: the plan table prices this family in no IPv6-only Windows column, so no \
+             such plan may be reported"
         );
         let reported = plan_of(&bundles, id).unwrap_or_else(|| panic!("case {id}: just reported"));
+        let expected_ipv4 = i64::from(!id.contains(&format!("_{IPV6_ONLY_TOKEN}_")));
         assert_eq!(
             reported["publicIpv4AddressCount"].as_i64(),
-            Some(1),
-            "case {id}: a plan of this family includes the one public IPv4 address, got {reported:?}"
+            Some(expected_ipv4),
+            "case {id}: expected the public IPv4 address count of this row's column, \
+             {expected_ipv4}, got {reported:?}"
         );
     }
 }

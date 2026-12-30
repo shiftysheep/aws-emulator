@@ -103,15 +103,17 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            if !self.admits(ctx) {
-                // The service's model-derived half is read inside this block and not held
-                // past it: `&dyn ErasedServiceDefinition` is not `Sync`, and the future
-                // returned here is `Send`.
-                return region_not_enabled_response(svc, req);
-            }
-            self.operation.run(svc, req, ctx).await
-        })
+        // The admission is READ here, where the engine's own type is in scope, and handed to the
+        // one body below as the plain answer it is: that body names neither the engine nor the
+        // wrapped dispatch's type, so a binary linking every service of this workspace carries
+        // one copy of it rather than one per operation this layer wraps.
+        Box::pin(served_if_admitted(
+            self.admits(ctx),
+            &self.operation,
+            svc,
+            req,
+            ctx,
+        ))
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
@@ -119,6 +121,27 @@ where
         // operation.
         self.operation.auth_schemes()
     }
+}
+
+/// Serve `operation`'s request, for a request the Region it addresses `admitted`, and refuse
+/// every other one as the endpoint it reached refuses it.
+///
+/// Names no type of its own, so one copy of it serves every operation this layer wraps (see
+/// [`RegionAdmitted::run`]).
+async fn served_if_admitted<'r>(
+    admitted: bool,
+    operation: &'r dyn ErasedOperation,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+) -> RtResponse {
+    if !admitted {
+        // The service's model-derived half is read inside this block and not held
+        // past it: `&dyn ErasedServiceDefinition` is not `Sync`, and the future
+        // returned here is `Send`.
+        return region_not_enabled_response(svc, req);
+    }
+    operation.run(svc, req, ctx).await
 }
 
 /// The answer this endpoint gives a request addressed to a Region the account has not turned

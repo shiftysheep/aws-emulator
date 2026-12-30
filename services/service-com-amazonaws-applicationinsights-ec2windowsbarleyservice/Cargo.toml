@@ -48,6 +48,11 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["time"] }
 sha2 = { workspace = true }
+# Mounted beside this service on one engine by the group-gate rule in
+# `tests/all/admission_checks.rs`: `CreateApplication` resolves the resource
+# group it is given against the service that OWNS resource groups, over the
+# in-process callback, so that rule needs an emulator carrying both.
+service-com-amazonaws-resourcegroups-ardi = { workspace = true }
 
 [lints]
 workspace = true

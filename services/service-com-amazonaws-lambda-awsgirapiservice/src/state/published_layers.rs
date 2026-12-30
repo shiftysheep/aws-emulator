@@ -262,6 +262,25 @@ pub fn published_layer_record(region: &str, name: &str) -> Option<LayerRecord> {
     })
 }
 
+/// Whether `layer_version_arn` names a published version of the AWS Cloud Extensions runtime
+/// — the layer whose presence in a function's `Layers` is what RUNS that runtime inside the
+/// function's execution environment, and so what makes the environment serve the local HTTP
+/// interface the runtime publishes for the extensions it loads
+/// ([`crate::state::execution::cloud_extensions_runtime`]).
+///
+/// Read off the layer the ARN NAMES, for the reason
+/// [`names_the_parameters_and_secrets_extension`] reads its own that way: the runtime is
+/// published as one build per instruction set architecture and into every Region, so each
+/// build's ARN in each Region names the same runtime.
+#[must_use]
+pub fn names_the_cloud_extensions_runtime(layer_version_arn: &str) -> bool {
+    match parse_layer_version_arn(layer_version_arn) {
+        Some(LayerVersionReference::Published { name, .. }) => published_layer(&name)
+            .is_some_and(|layer| layer.parameter_path == CLOUD_EXTENSIONS_RUNTIME_PATH),
+        Some(LayerVersionReference::AwsManaged) | None => false,
+    }
+}
+
 /// The report a by-ARN read answers for the published version `version` of `name` in
 /// `region`, or `None` when Lambda publishes no such version.
 #[must_use]

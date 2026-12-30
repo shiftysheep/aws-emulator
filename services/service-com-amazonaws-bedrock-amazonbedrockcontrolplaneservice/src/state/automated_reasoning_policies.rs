@@ -772,13 +772,12 @@ pub struct AutomatedReasoningPolicyRecord {
     /// `kmsKeyArn` — the customer managed key the create named, completed to a `KmsKeyArn`
     /// by [`kms_key_arn`], or `None` when the create named none (Amazon Bedrock then uses
     /// an AWS managed key, which is no key of this account to report).
+    ///
+    /// No authorization of this service's is held on it: a policy's key is used with the
+    /// CALLER's own permissions, which the create decides before it mints anything
+    /// ([`crate::state::kms_key_permission`]), rather than under a grant this service takes for
+    /// itself the way a guardrail's key carries one ([`Guardrail::kms_grants`]).
     pub kms_key_arn: Option<String>,
-    /// The KMS grants this policy holds on [`Self::kms_key_arn`]
-    /// ([`crate::state::kms_grant`]), as AWS KMS minted them — empty for a policy encrypted
-    /// under a key AWS manages, which is no key of this account to hold an authorization on.
-    /// Held on the record for the reason [`Guardrail::kms_grants`] is: deleting the policy
-    /// retires them, so nothing is left holding permission on a key for a policy that is gone.
-    pub kms_grants: Vec<KeyGrant>,
     /// `tags` — the tags the create request attached to the policy.
     ///
     /// The ONE copy of this DRAFT's tags: the list the create filled is the list

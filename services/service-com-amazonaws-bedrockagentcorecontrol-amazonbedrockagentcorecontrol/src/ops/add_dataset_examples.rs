@@ -208,11 +208,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // modelled 404 rather than an add onto a record on its way out.
             store.expire_deleted_datasets(arrived);
 
-            // A replayed request carrying the same `clientToken` answers with
-            // the examples that token first added to THIS dataset, rather than
-            // appending the batch a second time: "If this token matches a
-            // previous request, the service ignores the request, but doesn't
-            // return an error."
+            // A replayed request carrying the same `clientToken` adds nothing a
+            // second time: "If this token matches a previous request, the service
+            // ignores the request, but doesn't return an error." `exampleIds`
+            // reports what THIS call added, and an ignored request added nothing,
+            // so the replay hands back no id — while `addedCount` still reports
+            // what the batch that token carried added, and the dataset's own
+            // members report the dataset as it stands.
             if let Some(example_ids) = store.replayed_dataset_examples(
                 Self::NAME,
                 input.client_token.as_deref(),
@@ -221,7 +223,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // `replayed_dataset_examples` answers only for a dataset the
                 // store still holds, so this lookup cannot miss.
                 if let Some(record) = store.datasets.get(&input.dataset_id) {
-                    return Ok(record.add_examples_output(example_ids, arrived));
+                    return Ok(record.add_examples_output(
+                        Vec::new(),
+                        example_ids.len(),
+                        arrived,
+                    ));
                 }
             }
 
@@ -284,7 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `UPDATE_FAILED`, and the working copy is left as it was.
             crate::state::DatasetIngestion::Failed(reason) => {
                 record.fail_example_mutation(reason, now);
-                return Ok(record.add_examples_output(Vec::new(), now));
+                return Ok(record.add_examples_output(Vec::new(), 0, now));
             }
         };
 
@@ -314,7 +320,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        let output = record.add_examples_output(example_ids.clone(), now);
+        let output = record.add_examples_output(example_ids.clone(), example_ids.len(), now);
         store.remember_dataset_examples_client_token(
             Self::NAME,
             input.client_token,

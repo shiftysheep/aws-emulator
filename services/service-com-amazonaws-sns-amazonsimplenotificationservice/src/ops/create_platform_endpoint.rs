@@ -198,12 +198,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(refuse(message));
         }
-        if let Some(message) = input
-            .custom_user_data
-            .as_deref()
-            .and_then(state::custom_user_data_refusal)
-        {
-            return Err(refuse(message));
+        // The user data an endpoint may carry is the same size whichever member of this
+        // request carried it: its own, or the entry of the attribute map the registration
+        // reports it as. The refusal names the member it came from.
+        let offered: [(Option<&str>, state::AttributeMember); 2] = [
+            (input.custom_user_data.as_deref(), state::AttributeMember::Named),
+            (
+                input
+                    .attributes
+                    .as_ref()
+                    .and_then(|attributes| {
+                        attributes.get(state::ENDPOINT_CUSTOM_USER_DATA_ATTRIBUTE)
+                    })
+                    .map(String::as_str),
+                state::AttributeMember::Map,
+            ),
+        ];
+        for (data, member) in offered {
+            if let Some(message) = data.and_then(|data| state::custom_user_data_refusal(data, member))
+            {
+                return Err(refuse(message));
+            }
         }
 
         let Some(store) = state::service_state(&*self.engine) else {

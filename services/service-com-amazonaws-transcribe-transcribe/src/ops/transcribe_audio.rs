@@ -44,7 +44,10 @@
 //! A request carrying `OutputConfiguration` is answered with the location this service
 //! WROTE the transcript at — the document is stored at that very address in this
 //! emulator's own Amazon S3 over the in-process callback, so a client that follows the
-//! reported location fetches it.
+//! reported location fetches it. WHAT it fetches is this operation's own response
+//! document, the transcript that moved out of the answer rather than a second rendering of
+//! it ([`crate::state::sync_transcript_document`]), stored declaring the media type a
+//! transcript is written under ([`crate::state::SYNC_TRANSCRIPT_MEDIA_TYPE`]).
 //!
 //! The custom vocabularies and vocabulary filters an entry NAMES are this service's own
 //! records: a name this Region holds none of, one whose build has not produced something
@@ -609,38 +612,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has the redacted transcript written beside it, named as the member documents
         // ([`redacted_output_location`]); what the response reports is the unredacted
         // location where both were written, and the redacted one where that is the only
-        // file. Each file holds the results it is named for, exactly as the two locations
-        // a batch job reports do.
+        // file. Each file holds the results it is named for, under the member of
+        // `TranscriptResponse` the model names those results with, exactly as the two
+        // locations a batch job reports do.
         let redacted = redaction.map(|_| redacted_output_location(&location));
         let mut objects = Vec::new();
         if redaction.is_none() || both {
-            objects.push(crate::state::OutputObject {
-                bucket: location.bucket.clone(),
-                key: location.key.clone(),
-                body: crate::state::sync_transcript_document(&metadata, &unredacted_results),
-            });
+            objects.push(transcript_object(
+                &location,
+                &TranscriptResponse {
+                    metadata: Some(metadata.clone()),
+                    results: Some(unredacted_results.clone()),
+                    redacted_results: None,
+                },
+            )?);
         }
         if let Some(redacted) = redacted.as_ref() {
-            objects.push(crate::state::OutputObject {
-                bucket: redacted.bucket.clone(),
-                key: redacted.key.clone(),
-                body: crate::state::sync_transcript_document(&metadata, &redacted_results),
-            });
+            objects.push(transcript_object(
+                redacted,
+                &TranscriptResponse {
+                    metadata: Some(metadata.clone()),
+                    results: None,
+                    redacted_results: Some(redacted_results.clone()),
+                },
+            )?);
         }
         if !crate::state::store_job_outputs(ctx, &region, &objects).await {
-            // The whole answer to such a request is the location of a document, so a
-            // write the object store did not take leaves nothing to report: this operation
-            // keeps no record a later call could finish the write from.
-            return Err(TranscribeAudioErrorModeled::InternalFailureException(
-                InternalFailureException {
-                    message: Some(
-                        "The transcript couldn't be written to the Amazon S3 location you \
-                         specified. Try your request again."
-                            .to_string(),
-                    ),
-                },
-            )
-            .into());
+            return Err(transcript_not_written());
         }
         let reported = if both || redaction.is_none() {
             location
@@ -660,6 +658,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             transcript_response: None,
         })
     }
+}
+
+/// The object one reported location serves: the response document of THIS call
+/// ([`crate::state::sync_transcript_document`]) at that address, declaring the media type
+/// a transcript this path writes is stored under
+/// ([`crate::state::SYNC_TRANSCRIPT_MEDIA_TYPE`]).
+///
+/// A document that could not be rendered is nothing to store, which leaves the call with
+/// no location to report ([`transcript_not_written`]) rather than an address serving an
+/// object that is not the transcript.
+fn transcript_object(
+    location: &OutputLocation,
+    transcript: &TranscriptResponse,
+) -> Result<crate::state::OutputObject, TranscribeAudioError> {
+    let Some(body) = crate::state::sync_transcript_document(transcript) else {
+        return Err(transcript_not_written());
+    };
+    Ok(crate::state::OutputObject {
+        bucket: location.bucket.clone(),
+        key: location.key.clone(),
+        body,
+        media_type: Some(crate::state::SYNC_TRANSCRIPT_MEDIA_TYPE),
+    })
+}
+
+/// The `InternalFailureException` a request whose transcript never reached the location it
+/// named is answered with.
+///
+/// The whole answer to such a request is the location of a document, so a write the object
+/// store did not take leaves nothing to report: this operation keeps no record a later call
+/// could finish the write from.
+fn transcript_not_written() -> TranscribeAudioError {
+    TranscribeAudioErrorModeled::InternalFailureException(InternalFailureException {
+        message: Some(
+            "The transcript couldn't be written to the Amazon S3 location you specified. \
+             Try your request again."
+                .to_string(),
+        ),
+    })
+    .into()
 }
 
 /// A `BadRequestException` refusing a request this operation cannot serve — one whose

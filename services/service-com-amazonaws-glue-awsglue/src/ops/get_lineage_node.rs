@@ -177,9 +177,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(node) = store.lineage_node(&input.identifier) else {
             return Err(GetLineageNodeErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(crate::state::lineage_node_not_found_message(
-                        &input.identifier,
-                    )),
+                    // The lineage surface words no sentence for a node it holds nothing
+                    // under: the refusal carries the error class and no text, and the
+                    // identifier the request addressed is not echoed back
+                    // (`crate::state::LINEAGE_NODE_NOT_FOUND_MESSAGE`).
+                    message: Some(crate::state::LINEAGE_NODE_NOT_FOUND_MESSAGE.to_string()),
                     from_federation_source: None,
                 },
             )

@@ -506,10 +506,10 @@ fn assert_read(
 /// the tags its own assume attached.
 #[test]
 fn a_mapped_user_attribute_gates_the_vended_sessions_user_pool_read() {
-    std::thread::Builder::new()
-        .name("cognito-principal-tag-gated-pool-read".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
+    crate::sized_thread::on_a_sized_thread(
+        "cognito-principal-tag-gated-pool-read",
+        BOOT_STACK_SIZE,
+        || {
             const ROLE_NAME: &str = "xsvc-cognito-tag-gated-pool-reader";
             const POLICY_NAME: &str = "tag-gated-pool-read";
             const USERNAME: &str = "abac-user";
@@ -742,8 +742,6 @@ fn a_mapped_user_attribute_gates_the_vended_sessions_user_pool_read() {
                 first_served.is_some(),
                 "the admitted leg must have vended a session that could read"
             );
-        })
-        .expect("spawn the cognito-principal-tag-gated-pool-read thread")
-        .join()
-        .expect("a mapped user attribute must gate the vended session's user-pool read");
+        },
+    );
 }

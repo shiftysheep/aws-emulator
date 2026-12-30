@@ -3,9 +3,10 @@
 //! @op ListPointInTimeRecoveries
 //!
 //! Serves a page of the addressed pool's STORED recoveries as summaries
-//! (`RestorationDescriptionType`), in `RestoreId` order — the stable order this
-//! listing's pagination token indexes into — with the status each recovery's
-//! stored instants owe as of this call. A pure READ.
+//! (`RestorationDescriptionType`), MOST RECENT FIRST — "the response lists the
+//! most recent recoveries first" (this operation's own documentation), which is
+//! also the stable order this listing's pagination token indexes into — with the
+//! status each recovery's stored instants owe as of this call. A pure READ.
 //!
 //! ## Shape of an operation
 //!
@@ -189,16 +190,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .pool(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
 
-        // The pool's stored recoveries, keyed by `RestoreId` in ascending order —
-        // the stable order the pagination token indexes into. The model documents
-        // no order for this listing.
-        let restore_ids: Vec<String> = pool.restorations.keys().cloned().collect();
+        // The pool's stored recoveries, most recent first — the order this
+        // listing reports them in and the stable order the pagination token
+        // indexes into ([`crate::state::UserPool::restorations_most_recent_first`]).
+        let restore_ids: Vec<String> = pool
+            .restorations_most_recent_first()
+            .into_iter()
+            .map(|restoration| restoration.restore_id.clone())
+            .collect();
 
         // The listing a pagination token belongs to: this operation over the
         // recoveries of this pool, so a token one pool's listing issued names no
-        // page of another pool's listing or of another operation's.
+        // page of another pool's listing or of another operation's. The page is
+        // cut out of the order this listing REPORTS rather than out of the keys'
+        // own ascending order ([`crate::state::page_of_ordered`]).
         let scope = format!("{}|{}", Self::NAME, pool.id);
-        let page = crate::state::page_of(
+        let page = crate::state::page_of_ordered(
             &scope,
             &restore_ids,
             input.max_results,

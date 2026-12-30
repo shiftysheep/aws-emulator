@@ -164,27 +164,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The (ARN, FileFormat) pair is the identity of a price-list FILE — the ARN
         // ListPriceLists reported, published in one of the formats it listed. The lock
         // is scoped to this read: opening the file listener below awaits.
-        let file_path = {
+        let resolved = {
             let state = state_handle.lock();
-            state
-                .price_lists
-                .get(&input.price_list_arn)
-                .and_then(|record| record.path_for_format(&input.file_format))
-                .map(str::to_string)
+            state.price_lists.get(&input.price_list_arn).map(|record| {
+                record
+                    .path_for_format(&input.file_format)
+                    .map(str::to_string)
+            })
         };
 
-        // A pair that resolves to no file — an ARN the catalog does not hold, or a
-        // format the price list it names is not published in — is refused with the
-        // modelled NotFoundException (HTTP 400), not the 404 ResourceNotFoundException
-        // this operation also models: the message names the ARN and the format asked
-        // for, so a caller can tell which half of the pair it got wrong.
-        let Some(file_path) = file_path else {
+        // An ARN the catalog holds no price list for names a RESOURCE that does not
+        // resolve, which is the modelled NotFoundException (HTTP 400), not the
+        // ResourceNotFoundException this operation also models: the message names the ARN
+        // asked for, so a caller can tell which half of the pair it got wrong.
+        let Some(file_path) = resolved else {
             return Err(GetPriceListFileUrlErrorModeled::NotFoundException(
                 NotFoundException {
                     message: Some(format!(
                         "Price list file with arn {} and file format {} is not found.",
                         input.price_list_arn, input.file_format
                     )),
+                },
+            )
+            .into());
+        };
+
+        // A price list that DOES resolve, asked for in a format it is not published in, is
+        // the other outcome: the formats a price list is published in are the ones
+        // `ListPriceLists` reported for it, so a format outside that set is a file the
+        // caller is not entitled to rather than a missing resource. AWS answers it as an
+        // authorization outcome, with a fixed sentence carrying no request data.
+        let Some(file_path) = file_path else {
+            return Err(GetPriceListFileUrlErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(crate::state::PRICE_LIST_NOT_ELIGIBLE_MESSAGE.to_string()),
                 },
             )
             .into());
